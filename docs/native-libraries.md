@@ -29,7 +29,8 @@ thousands of things every frame:
   library hands the engine every sprite of a kind in one call.
 - **Heavy computation**, such as pathfinding over a large map, or procedural generation. For
   crowds among walls and buildings, a library can compile in
-  [`wingine-nav`](api/nav.md), the engine's index of obstacles and the ways round them.
+  [`wingine-nav`](api/nav.md), the engine's index of obstacles, the ways round them, and an
+  index of the bodies themselves.
 
 The [shmup example](../examples/shmup) has both: its bullets are in [`bullets.luau`](../examples/shmup/bullets.luau)
 and in the [`danmaku`](../examples/native-danmaku/src/lib.rs) library, behind one interface, and

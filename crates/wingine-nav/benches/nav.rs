@@ -6,17 +6,27 @@
 //! 1000 bodies, in rows of ten, and a point 260 metres up the field they're all headed for: a
 //! crowd ordered across a ground of walls and buildings. Each case reports the median of
 //! [`RUNS`] runs of what a frame of 1000 bodies would ask, or of making the ways.
+//!
+//! Then the index of bodies against a uniform grid, in cells of 2 metres: building each, and
+//! every body asking which are in the cells within 0.9 metres of it, as bodies pushing apart
+//! would. The bodies are 1000 in rows on a field 200 metres square, 2000 to 20000 scattered over
+//! a city's floor 2400 by 1340, and 20000 packed into five squares of that 150 across.
 
 use std::hint::black_box;
 use std::time::Instant;
 
-use wingine_nav::{Area, Obstacles, Point, Way, Ways};
+use wingine_nav::{Area, Bodies, Obstacles, Point, Way, Ways};
 
 const RUNS: usize = 31;
 const BODIES: usize = 1000;
 const RADIUS: f32 = 0.4;
 
 fn main() {
+    obstacles_and_ways();
+    index_of_bodies();
+}
+
+fn obstacles_and_ways() {
     println!("1000 bodies' questions, and the ways, the median of {RUNS} runs:");
     for count in [6, 20, 47, 100, 400] {
         let obstacles = field(count);
@@ -112,6 +122,160 @@ fn main() {
                 }
             }),
         );
+    }
+}
+
+/// The index of bodies against a uniform grid, as the module's docs say.
+fn index_of_bodies() {
+    const CELL: f32 = 2.0;
+    const APART: f32 = 0.9;
+    println!("Bodies, in cells of {CELL}, the median of {RUNS} runs:");
+    let stage = Area::from_corners(Point::new(-100.0, -100.0), Point::new(100.0, 100.0));
+    let city = Area::from_corners(Point::new(-1200.0, -600.0), Point::new(1200.0, 740.0));
+    let mut seed = 5_u32;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        (seed % 100_000) as f32 / 100_000.0
+    };
+    let mut scatter = |count: usize, over: Area| -> Vec<Point> {
+        (0..count)
+            .map(|_| {
+                let (x, y) = (next(), next());
+                Point::new(
+                    over.min.x + x * (over.max.x - over.min.x),
+                    over.min.y + y * (over.max.y - over.min.y),
+                )
+            })
+            .collect()
+    };
+    let rows: Vec<Point> = (0..1000)
+        .map(|index| Point::new((index % 40) as f32 * 1.2 - 24.0, (index / 40) as f32 * 1.2))
+        .collect();
+    let mut cases = vec![(
+        "1000 in rows on a field 200 across".to_string(),
+        stage,
+        rows,
+    )];
+    for count in [2_000, 5_000, 10_000, 20_000] {
+        cases.push((format!("{count} over a city"), city, scatter(count, city)));
+    }
+    let mut packed = Vec::new();
+    for square in 0..5 {
+        let x = -1000.0 + square as f32 * 450.0;
+        packed.extend(scatter(
+            4_000,
+            Area::from_corners(Point::new(x, 0.0), Point::new(x + 150.0, 150.0)),
+        ));
+    }
+    cases.push((
+        "20000 packed in five squares of a city".to_string(),
+        city,
+        packed,
+    ));
+
+    for (name, bounds, points) in &cases {
+        println!("{name}:");
+        let mut index = Bodies::new(*bounds, CELL);
+        report(
+            "building the index",
+            time(|| index.build(black_box(points))),
+        );
+        let mut grid = Grid::default();
+        report(
+            "building a uniform grid",
+            time(|| grid.build(*bounds, CELL, black_box(points))),
+        );
+        report(
+            "every body asking, of the index",
+            time(|| {
+                let mut found = 0;
+                for &centre in points {
+                    index.near(centre, APART, |other| {
+                        found += usize::from((points[other] - centre).length() < APART);
+                    });
+                }
+                black_box(found);
+            }),
+        );
+        report(
+            "every body asking, of the grid",
+            time(|| {
+                let mut found = 0;
+                for &centre in points {
+                    grid.near(centre, APART, |other| {
+                        found += usize::from((points[other] - centre).length() < APART);
+                    });
+                }
+                black_box(found);
+            }),
+        );
+    }
+}
+
+/// A uniform grid, rebuilt whole: where every cell's run of bodies starts, cell by cell.
+#[derive(Default)]
+struct Grid {
+    min: Point,
+    cell: f32,
+    columns: usize,
+    rows: usize,
+    cells: Vec<usize>,
+    starts: Vec<usize>,
+    next: Vec<usize>,
+    items: Vec<usize>,
+}
+
+impl Grid {
+    fn build(&mut self, bounds: Area, cell: f32, points: &[Point]) {
+        self.min = bounds.min;
+        self.cell = cell;
+        self.columns = ((bounds.max.x - bounds.min.x) / cell) as usize + 1;
+        self.rows = ((bounds.max.y - bounds.min.y) / cell) as usize + 1;
+        let count = self.columns * self.rows;
+        self.cells.clear();
+        for &point in points {
+            let (column, row) = self.coordinates(point);
+            self.cells.push(row * self.columns + column);
+        }
+        self.starts.clear();
+        self.starts.resize(count + 1, 0);
+        for &cell in &self.cells {
+            self.starts[cell + 1] += 1;
+        }
+        for cell in 0..count {
+            self.starts[cell + 1] += self.starts[cell];
+        }
+        self.next.clear();
+        self.next.extend_from_slice(&self.starts[..count]);
+        self.items.clear();
+        self.items.resize(points.len(), 0);
+        for (index, &cell) in self.cells.iter().enumerate() {
+            self.items[self.next[cell]] = index;
+            self.next[cell] += 1;
+        }
+    }
+
+    fn coordinates(&self, point: Point) -> (usize, usize) {
+        let column = ((point.x - self.min.x) / self.cell).max(0.0) as usize;
+        let row = ((point.y - self.min.y) / self.cell).max(0.0) as usize;
+        (column.min(self.columns - 1), row.min(self.rows - 1))
+    }
+
+    fn near(&self, centre: Point, radius: f32, mut visit: impl FnMut(usize)) {
+        let (low_column, low_row) =
+            self.coordinates(Point::new(centre.x - radius, centre.y - radius));
+        let (high_column, high_row) =
+            self.coordinates(Point::new(centre.x + radius, centre.y + radius));
+        for row in low_row..=high_row {
+            for column in low_column..=high_column {
+                let cell = row * self.columns + column;
+                for &item in &self.items[self.starts[cell]..self.starts[cell + 1]] {
+                    visit(item);
+                }
+            }
+        }
     }
 }
 

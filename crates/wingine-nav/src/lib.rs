@@ -1,5 +1,6 @@
-//! Obstacles on a plane, and the ways round them: for crowds of bodies that walk among walls and
-//! buildings, in games written in Rust and in native libraries, which compile it in.
+//! Obstacles on a plane, the ways round them, and the bodies on it: for crowds of bodies that
+//! walk among walls and buildings, in games written in Rust and in native libraries, which
+//! compile it in.
 //!
 //! - [`Obstacles`] indexes boxes with their sides along the axes, in square cells, and answers
 //!   what a body asks of them: the first it walks into on a way ([`Obstacles::first`]), those a
@@ -10,6 +11,9 @@
 //! - [`Ways`] finds the shortest way round them ([`Ways::find`]), as the corners to pass, which a
 //!   body walks with a [`Way`], and knows without searching when there's none
 //!   ([`Ways::reachable`]).
+//! - [`Bodies`] sorts bodies into square cells by where they stand, built whole again as they
+//!   move, and visits those in the cells near a place ([`Bodies::near`]) in the order a uniform
+//!   grid would: for a cost by how many bodies there are, however big the plane is.
 //!
 //! It's 2D: a game on the ground of a 3D view gives its `x` and `z` as a [`Point`]'s `x` and
 //! `y`. It uses `f32` and only `+`, `-`, `*`, `/` and `sqrt`, keeps every list in order, and
@@ -39,9 +43,11 @@
 //! ```
 
 mod area;
+mod bodies;
 mod obstacles;
 mod ways;
 
 pub use area::{Area, Point};
+pub use bodies::Bodies;
 pub use obstacles::Obstacles;
 pub use ways::{Way, Ways};

@@ -1,7 +1,7 @@
 # `wingine-nav`
 
-A Rust crate of obstacles on a plane and the ways round them, for crowds of bodies that walk
-among walls and buildings. A [native library](../native-libraries.md) compiles it in, as a game
+A Rust crate of obstacles on a plane, the ways round them, and the bodies on it, for crowds of
+bodies that walk among walls and buildings. A [native library](../native-libraries.md) compiles it in, as a game
 written in Rust can: it knows nothing of the engine, so nothing of it crosses into Luau, and a
 library's tests use it with no engine running. Luau can't reach it.
 
@@ -16,6 +16,7 @@ Everything below is in the crate's root, `wingine_nav`. For its full Rust docs, 
 - [`Point` and `Area`](#point-and-area): places and boxes, and what one box answers
 - [`Obstacles`](#obstacles): boxes indexed in cells, and what a body asks of them
 - [`Ways`](#ways) and [`Way`](#way): the shortest way round them, and walking it
+- [`Bodies`](#bodies): bodies indexed by where they stand, and those near a place
 - [The same on every platform](#the-same-on-every-platform)
 - [What it costs](#what-it-costs)
 
@@ -116,6 +117,38 @@ what's left of it, `end()` where it ends, `is_empty()` whether there's nowhere t
 further on, once the body is within `radius` of that point or sees the one after it. So a body
 pushed aside by the crowd still takes the straightest line it can, asking one question a frame.
 
+## `Bodies`
+
+```rust
+let field = Area::from_corners(Point::new(-1200.0, -600.0), Point::new(1200.0, 740.0));
+// Cells 2 across, about a body's reach and its neighbours'.
+let mut bodies = Bodies::new(field, 2.0);
+// Every frame, from where every body stands now: a body's index is its place in the list.
+bodies.build(&positions);
+bodies.near(positions[0], 0.9, |other| {
+    // The caller measures: `near` visits whoever is in the cells.
+    if other != 0 && (positions[other] - positions[0]).length() < 0.9 { /* .. */ }
+});
+```
+
+`Bodies::new(bounds, cell)` is an empty index over `bounds`, in square cells `cell` across, of at
+most 2³² cells; a body outside the bounds counts as in the nearest cell inside them.
+`reframe(bounds, cell)` changes both and empties it. `build(points)` sorts the points into their
+cells from scratch, keeping no positions, so a game keeps its own and builds again each frame as
+its bodies move. `len`, `is_empty`, `bounds` and `cell` read it back.
+
+`near(centre, radius, visit)` calls `visit(index)` with each body in a cell within `radius` of
+`centre`, **cell by cell, row by row, and within a cell by index: the bodies, and the order, a
+uniform grid of the same bounds and cells would give.** A game that sums what its bodies do to
+each other in that order, as pushing apart does, can move a grid of its own onto it and play the
+same, to the bit.
+
+A uniform grid lists where every cell's bodies start, so it costs by its cells: over a city's
+floor in cells of a body's width, most of a millisecond and more, however few bodies there are.
+`Bodies` sorts the bodies instead, each by its cell and then its index, and lists where each row's
+run starts, so it costs by the bodies, and a question searches only its own rows. Asking is about
+what a grid's is with bodies spread out, and up to twice where they're packed.
+
 ## The same on every platform
 
 The crate uses `f32` and only `+`, `-`, `*`, `/` and `sqrt`, keeps every list in order, and
@@ -148,3 +181,18 @@ And the ways, made, and found from each of the 1000 bodies:
 Making the ways asks of every two corners whether they see each other, so it grows with the
 square of the corners, and searches grow with their joins: past a hundred boxes, a game finds a
 way for a group, not for each of its bodies.
+
+And `Bodies`, in cells of 2, against a uniform grid of the same cells that keeps what it
+allocated between builds: building each, and every body asking which are in the cells within 0.9
+of it, as bodies pushing apart do. The bodies are 1000 in rows 1.2 apart on a field 200 across,
+2000 to 20000 scattered over a city's floor 2400 by 1340, and 20000 packed into five squares of it
+150 across:
+
+| Bodies | Building the index | Building a grid | Every body asking, of the index | Of the grid |
+|---|---:|---:|---:|---:|
+| 1000 in rows on a field 200 across | 0.009 ms | 0.012 ms | 0.045 ms | 0.028 ms |
+| 2000 over a city | 0.019 ms | 1.228 ms | 0.038 ms | 0.039 ms |
+| 5000 over a city | 0.050 ms | 1.337 ms | 0.138 ms | 0.140 ms |
+| 10000 over a city | 0.106 ms | 1.510 ms | 0.321 ms | 0.316 ms |
+| 20000 over a city | 0.234 ms | 1.875 ms | 0.722 ms | 0.675 ms |
+| 20000 packed in five squares | 0.232 ms | 1.446 ms | 1.273 ms | 0.743 ms |
