@@ -81,7 +81,10 @@
 //! the view begun last, whether the library or the script began it. Meshes come from
 //! [`Context::create_mesh`] or from scripts, and pass to and from them as [`Mesh`]es; Luau's
 //! vectors pass as [`Vec3`]s. [`Context::write_mesh`] moves a mesh's corners, for a shape that
-//! changes, such as a character posed each frame, which scripts can't do.
+//! changes, such as a character posed each frame, which scripts can't do. The engine leaves out
+//! of a view what's wholly out of its sight, and [`Canvas::sight`] says what that is, so a
+//! library drawing a crowd can skip those it would leave out before working out anything else
+//! for them ([`Sight::hides_billboard`]).
 //!
 //! A library says what its functions are as it registers them, so the engine can write a
 //! definitions file of it for a language server (`wingine definitions`), and nothing declares the
@@ -106,7 +109,7 @@ use std::{
 pub use wingine_abi as abi;
 pub use wingine_abi::{
     Affine3, BillboardDraw, Blend, Camera3d, Color, Lighting, MeshDraw, MeshVertex, Projection,
-    Rect, Size, SpriteDraw, Vec3, View3d,
+    Rect, Sight, Size, SpriteDraw, Vec3, View3d,
 };
 
 pub use call::{Buffer, Call, FromArg, FromArgs, IntoResult, IntoResults};

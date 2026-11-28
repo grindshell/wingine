@@ -4,6 +4,7 @@ use std::{
 };
 
 use bytemuck::{Pod, Zeroable};
+use wingine_abi as abi;
 
 use super::{
     Align, Blend, Camera3d, Canvas, Color, Font, Mesh, Model, Projection, Ray, Sprite, Texture,
@@ -716,41 +717,9 @@ pub(crate) struct Sight {
     /// How far off the fog hides everything, in a view with a sky, past which a mesh shows as
     /// the very sky that shows without it. `None` without fog or a sky, or both.
     hidden: Option<f32>,
-    /// The sides again, as billboards are tested against them.
-    billboards: BillboardSides,
-    /// How far a billboard reaching 1 along the way the view's billboards' right points reaches
-    /// along each axis.
-    right: [f32; 3],
-}
-
-/// How many sides a billboard is tested against at once: the six a view has, and two more that
-/// are nothing, which leave nothing outside them, so the test is a few instructions for all of
-/// them.
-const LANES: usize = 8;
-
-/// The sides of what a view sees, as [`Sight::hides_billboard`] tests a billboard against them.
-#[derive(Clone, Copy, Debug)]
-struct BillboardSides {
-    /// Every side's `a`, then every side's `b`, `c` and `d`.
-    terms: [[f32; LANES]; 4],
-    /// How far a billboard reaching 1 either way along the view's billboards' right reaches
-    /// across each side, whichever way it faces.
-    across: [f32; LANES],
-    /// How far one reaching 1 up and down reaches across each side.
-    up: [f32; LANES],
-    /// How far a box reaching 1 along each axis reaches across each side, which roundoff is
-    /// allowed for by.
-    every: [f32; LANES],
-}
-
-impl BillboardSides {
-    /// Sides that leave nothing out.
-    const NOTHING: Self = Self {
-        terms: [[0.0; LANES]; 4],
-        across: [0.0; LANES],
-        up: [0.0; LANES],
-        every: [0.0; LANES],
-    };
+    /// The same, as billboards are tested against it, and as a native library is handed it, so
+    /// it leaves out what the view would: the ABI's, whose test is the engine's.
+    billboards: abi::Sight,
 }
 
 /// How much of a box a view's [`Sight`] takes in.
@@ -775,8 +744,7 @@ impl Sight {
         eye: [0.0; 3],
         ahead: None,
         hidden: None,
-        billboards: BillboardSides::NOTHING,
-        right: [0.0; 3],
+        billboards: abi::Sight::EVERYTHING,
     };
 
     /// What `view` can show.
@@ -788,27 +756,25 @@ impl Sight {
         };
         let sides = sides_of(view);
         let terms = [0, 1, 2, 3].map(|term| sides.map(|side| side[term]));
+        let hidden = view.sky().and(view.fog()).map(|fog| fog.far);
         // A billboard's right points across the ground, as the view's do, or the other way, as
         // it's turned about to face a camera that sees it from behind.
         let (right, _) = camera.billboard_axes();
-        let mut billboards = BillboardSides::NOTHING;
-        for (side, [a, b, c, d]) in sides.into_iter().enumerate() {
-            billboards.terms[0][side] = a;
-            billboards.terms[1][side] = b;
-            billboards.terms[2][side] = c;
-            billboards.terms[3][side] = d;
-            billboards.across[side] = (a * right[0] + b * right[1] + c * right[2]).abs();
-            billboards.up[side] = b.abs();
-            billboards.every[side] = a.abs() + b.abs() + c.abs();
-        }
+        let vec3 = |[x, y, z]: [f32; 3]| abi::Vec3::new(x, y, z);
+        let billboards = abi::Sight::new(
+            sides,
+            vec3(camera.position),
+            ahead.map(vec3),
+            hidden,
+            vec3(right),
+        );
         Self {
             sides: terms,
             spans: [0, 1, 2].map(|term| terms[term].map(f32::abs)),
             eye: camera.position,
             ahead,
-            hidden: view.sky().and(view.fog()).map(|fog| fog.far),
+            hidden,
             billboards,
-            right: right.map(f32::abs),
         }
     }
 
@@ -821,52 +787,17 @@ impl Sight {
     /// than [`sees_placed`](Self::sees_placed), with the sides tested all at once, which a
     /// crowd's many billboards drawn in a frame, most of them in sight, would feel. It's grown
     /// by a little of how far it is from the world's origin, as a mesh's box is, for roundoff.
+    /// The test is the ABI's ([`abi::Sight::hides_billboard`]), so a native library handed the
+    /// view's sight ([`Sight::for_libraries`]) leaves out what the view would.
     pub(crate) fn hides_billboard(&self, [x, y, z]: [f32; 3], [width, height]: [f32; 2]) -> bool {
-        // Its middle, and how far it reaches from there along its right and up.
-        let y = y + height / 2.0;
-        let (wide, tall) = (width.abs() / 2.0, height.abs() / 2.0);
-        let off = (x.abs() + y.abs() + z.abs() + wide + tall) * ROUNDOFF;
-        let (wide, tall) = (wide + off, tall + off);
-        let sides = &self.billboards;
-        let [a, b, c, d] = &sides.terms;
-        // Every side at once, with nothing to stop for.
-        let mut outside = false;
-        for side in 0..LANES {
-            let inside = a[side] * x + b[side] * y + c[side] * z + d[side];
-            let across =
-                sides.across[side] * wide + sides.up[side] * tall + sides.every[side] * off;
-            outside |= inside + across < 0.0;
-        }
-        if outside {
-            return true;
-        }
-        let Some(hidden) = self.hidden else {
-            return false;
-        };
-        // How far it reaches along each axis, as the box round it does.
-        let reach = [
-            self.right[0] * wide + off,
-            tall + off,
-            self.right[2] * wide + off,
-        ];
-        let past = hidden * (1.0 + ROUNDOFF);
-        let away = sub3([x, y, z], self.eye);
-        match self.ahead {
-            // How far ahead of the camera its nearest corner is.
-            Some(ahead) => {
-                let across: f32 = (0..3).map(|i| ahead[i].abs() * reach[i]).sum();
-                dot3(away, ahead) - across > past
-            }
-            // How far from the camera the nearest point of the box round it is.
-            None => {
-                let mut nearest = 0.0f32;
-                for i in 0..3 {
-                    let near = (away[i].abs() - reach[i]).max(0.0);
-                    nearest += near * near;
-                }
-                nearest > past * past
-            }
-        }
+        let position = abi::Vec3::new(x, y, z);
+        self.billboards
+            .hides_billboard(position, abi::Size::new(width, height))
+    }
+
+    /// What it is, as a native library is handed it.
+    pub(crate) fn for_libraries(&self) -> abi::Sight {
+        self.billboards
     }
 
     /// How much of `bounds`, a box in the world, it takes in.
@@ -1477,6 +1408,16 @@ impl Canvas3d<'_> {
     /// The view being drawn, with its rect in canvas pixels.
     pub fn view(&self) -> &View3d {
         &self.canvas.segments.last().expect("begin_3d adds one").view
+    }
+
+    /// What the view can show, which what's wholly outside it is left out of.
+    pub(crate) fn sight(&self) -> &Sight {
+        &self
+            .canvas
+            .segments
+            .last()
+            .expect("begin_3d adds one")
+            .sight
     }
 }
 

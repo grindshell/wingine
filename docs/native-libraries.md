@@ -118,8 +118,9 @@ lends them to scripts:
   from triangles, and writing a mesh's corners again where they've moved to.
 - **The canvas**, in `draw`: its size, filling rectangles, drawing sprites, one at a time or many
   in one call, setting the [blend mode](api/graphics.md#blend-modes), and
-  [3D views](api/native.md#3d): beginning one, and drawing batches of a mesh or of billboards in
-  the view begun last, whether the library or the script began it.
+  [3D views](api/native.md#3d): beginning one, drawing batches of a mesh or of billboards in
+  the view begun last, whether the library or the script began it, and asking what it can show,
+  so as to skip what's out of sight.
 
 Update hooks receive the context, and draw hooks the canvas. A function or method asks for
 whichever the script that called it could use: a function called from `draw` gets the canvas,

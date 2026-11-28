@@ -246,6 +246,31 @@ impl Library for Probe {
                 canvas.draw_billboards_glowing(&probe.white, &[billboard], glow)?;
                 canvas.draw_meshes(&mesh, None, &[green])
             })
+            // Whether each of `points` would be out of sight of the view begun last, as a
+            // billboard `width` by `height`.
+            .function(
+                "hides",
+                |_, call, (points, width, height): (Vec<Vec3>, f32, f32)| {
+                    let sight = call.canvas()?.sight()?;
+                    let size = Size::new(width, height);
+                    Ok(points
+                        .into_iter()
+                        .map(|point| sight.hides_billboard(point, size))
+                        .collect::<Vec<bool>>())
+                },
+            )
+            // A billboard `width` by `height` at each of `points`, in the view begun last.
+            .function(
+                "billboards",
+                |probe, call, (points, width, height): (Vec<Vec3>, f32, f32)| {
+                    let size = Size::new(width, height);
+                    let draws: Vec<BillboardDraw> = points
+                        .into_iter()
+                        .map(|point| BillboardDraw::new(point, size))
+                        .collect();
+                    call.canvas()?.draw_billboards(&probe.white, &draws)
+                },
+            )
             .function("reversed", |_, _, bytes: Buffer| {
                 Ok(Buffer(bytes.0.into_iter().rev().collect()))
             })
@@ -682,6 +707,42 @@ fn libraries_make_meshes_and_draw_in_3d_views() {
         .expect("the game stopped")
         .to_string();
     assert!(err.contains("begin one first"), "{err}");
+}
+
+/// Billboards all round a camera in perspective, near and far, in a view with fog and a sky: a
+/// library's sight of the view hides just those the view leaves out, which aren't recorded.
+#[test]
+fn libraries_see_what_the_view_leaves_out() {
+    let mut simulation = probe_game(
+        "sight",
+        "local wg = require('@wingine')
+        points = {}
+        for i = 0, 299 do
+            local angle = i / 300 * 2 * math.pi
+            local far = 3 + (i % 11) * 9
+            table.insert(points, vector.create(far * math.cos(angle), (i % 5) - 2, far * math.sin(angle)))
+        end
+        function draw()
+            _, not_open = pcall(probe.hides, points, 1, 2)
+            wg.graphics.begin_3d({
+                camera = { position = vector.create(0, 1, 0), target = vector.create(3, 0, -10) },
+                fog = { near = 10, far = 60 },
+                sky = { horizon = '#8090a0' },
+            })
+            hidden = probe.hides(points, 1, 2)
+            probe.billboards(points, 1, 2)
+        end",
+    );
+    simulation.step();
+    assert_eq!(simulation.game().error().map(ToString::to_string), None);
+    let hidden: Vec<bool> = simulation.eval("hidden");
+    let left_out = hidden.iter().filter(|&&hidden| hidden).count() as u32;
+    assert!((150..290).contains(&left_out), "{left_out} hidden");
+    let stats = simulation.context().frame_stats();
+    assert_eq!(stats.out_of_sight, left_out);
+    assert_eq!(stats.triangles, 2 * (300 - left_out));
+    let not_open: String = simulation.eval("tostring(not_open)");
+    assert!(not_open.contains("begin one first"), "{not_open}");
 }
 
 #[test]

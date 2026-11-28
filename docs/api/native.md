@@ -24,7 +24,7 @@ Everything below is in the crate's root, `wingine_native`. For its full Rust doc
   [`Sprite`](#sprite), [`SpriteDraw`](#spritedraw), [`Color`](#color), [`Rect`](#rect)
 - [3D](#3d): [`Mesh`](#mesh), [`Vec3`](#vec3), [`Affine3`](#affine3),
   [`MeshVertex`](#meshvertex), [`View3d`, `Camera3d` and `Lighting`](#view3d-camera3d-and-lighting),
-  [`MeshDraw`](#meshdraw), [`BillboardDraw`](#billboarddraw)
+  [`MeshDraw`](#meshdraw), [`BillboardDraw`](#billboarddraw), [`Sight`](#sight)
 - [Errors and logging](#errors-and-logging): [`Error`](#error-and-result), [`log`](#log)
 - [Linking a library in](#linking-a-library-in): [`library`](#library-1)
 
@@ -611,6 +611,7 @@ set, or canvas pixels without one.
 | `fn draw_billboards(&mut self, sprite: &Sprite, draws: &[BillboardDraw]) -> Result<()>` | Draws `sprite` standing upright as each of [`draws`](#billboarddraw) says, facing the camera, in the 3D view begun last, leaving out those wholly [out of sight](graphics.md#whats-out-of-sight). |
 | `fn draw_meshes_glowing(&mut self, mesh: &Mesh, sprite: Option<&Sprite>, draws: &[MeshDraw], glow: Color) -> Result<()>` | Draws `mesh` as `draw_meshes` does, [glowing](graphics.md#glow): each shows `glow` of its own colors whatever lights it, white as full light would show them, black none. |
 | `fn draw_billboards_glowing(&mut self, sprite: &Sprite, draws: &[BillboardDraw], glow: Color) -> Result<()>` | Draws `sprite` as `draw_billboards` does, glowing the same way. |
+| `fn sight(&mut self) -> Result<Sight>` | What the 3D view begun last can [show](#sight), whoever began it, for leaving out what's out of sight before working anything out for it. Fails if no view is open. |
 
 `draw_sprites` draws any number of sprites for the cost of one call into the engine, so it's how
 to draw many. Keep a `Vec<SpriteDraw>` in the library's state, fill it each frame, and pass it,
@@ -850,6 +851,35 @@ registry.function("draw_3d", |particles, call, ()| {
         })
         .collect();
     call.canvas()?.draw_billboards(&particles.white, &draws)
+});
+```
+
+### `Sight`
+
+What a 3D view can show, from [`Canvas::sight`](#canvas): the sides of what its camera sees, and
+in a view with a [sky](graphics.md#sky), how far its fog lets anything show. The engine leaves
+out of a view the billboards wholly [out of sight](graphics.md#whats-out-of-sight), and
+`sight.hides_billboard(position, size)` is its own test of one, a `BillboardDraw`'s position and
+size, so a library that skips what it says is hidden leaves out just what the engine would have.
+It's a few nanoseconds; working out each one's sprite and pose, and handing the engine its draw,
+may be much more, so a library drawing a crowd, most of it beside the camera, behind it or past
+the fog, skips those first. Ask for the sight once a view, after beginning it, not once a
+billboard. Its fields are numbers the engine worked out; read them only through its test.
+
+```rust
+// crowd.draw(): its people, but those out of sight.
+registry.function("draw", |crowd, call, ()| {
+    let canvas = call.canvas()?;
+    let sight = canvas.sight()?;
+    crowd.draws.clear();
+    for person in &crowd.people {
+        let size = Size::new(0.6, 1.8);
+        if sight.hides_billboard(person.position, size) {
+            continue;
+        }
+        crowd.draws.push(BillboardDraw::new(person.position, size));
+    }
+    canvas.draw_billboards(&crowd.sprite, &crowd.draws)
 });
 ```
 

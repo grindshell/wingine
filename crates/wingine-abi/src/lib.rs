@@ -39,8 +39,9 @@ pub const ABI_MAJOR: u16 = 0;
 /// in, from [`Host::create_mesh`] on. 4: [`Host::set_blend`]. 5: lists: buffers and arrays, from
 /// [`Host::arg_buffer`] on. 6: what a library's definitions say, from
 /// [`Host::describe_function`] on. 7: glow, [`Host::draw_meshes_glowing`] and
-/// [`Host::draw_billboards_glowing`]. 8: [`Host::write_mesh`].
-pub const ABI_MINOR: u16 = 8;
+/// [`Host::draw_billboards_glowing`]. 8: [`Host::write_mesh`]. 9: what a view sees,
+/// [`Host::view_sight`] and [`Sight`].
+pub const ABI_MINOR: u16 = 9;
 
 /// The name of the function a library exports, an [`Entry`].
 pub const ENTRY_SYMBOL: &[u8] = b"wingine_library\0";
@@ -500,6 +501,151 @@ impl BillboardDraw {
     }
 }
 
+/// How many sides [`Sight`] tests a billboard against at once: a view's six, and two more that
+/// are nothing, which leave nothing outside them, so the test is a few instructions for all of
+/// them.
+pub const SIGHT_LANES: usize = 8;
+
+/// How much more a billboard takes up than it does, as a part of how far it is from the world's
+/// origin and how far it reaches, and how far past where a view's fog is whole it must be, as a
+/// part of that, to be out of sight: room for the roundoff between its corners worked out on the
+/// CPU and placed by the GPU, as Wingine allows a mesh's box.
+const ROUNDOFF: f32 = 1e-5;
+
+/// What a 3D view can show, as [`Host::view_sight`] gives it: the sides of what its camera sees,
+/// and in a view with a sky, how far its fog lets anything show. It's the engine's own, and
+/// [`hides_billboard`](Self::hides_billboard) the engine's own test of a billboard, so a library
+/// that leaves out what it says is out of sight leaves out what the engine would have, no more,
+/// before working out anything else for it.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sight {
+    /// The sides, each facing inward: left and right, bottom and top, near and far, and two that
+    /// are nothing; by their terms, every side's `a`, then every side's `b`, `c` and `d`, a point
+    /// `[x, y, z]` being inside a side where `a * x + b * y + c * z + d` is 0 or more.
+    pub sides: [[f32; SIGHT_LANES]; 4],
+    /// How far a billboard reaching 1 either way along `right` reaches across each side.
+    pub across: [f32; SIGHT_LANES],
+    /// How far one reaching 1 up and down reaches across each side.
+    pub up: [f32; SIGHT_LANES],
+    /// How far a box reaching 1 along every axis reaches across each side, which roundoff is
+    /// allowed for by.
+    pub every: [f32; SIGHT_LANES],
+    /// Where the camera is.
+    pub eye: Vec3,
+    /// For a camera without perspective, the way it looks, of length 1, which its fog measures
+    /// how far ahead along; with perspective, nothing.
+    pub ahead: Vec3,
+    /// Whether the camera sees in perspective, its fog measuring how far from it things are.
+    pub perspective: bool,
+    /// How far off the fog hides everything, in a view with a sky: past it, a billboard would
+    /// show as the very sky that shows without it. Infinite in a view without fog or a sky.
+    pub hidden: f32,
+    /// The way the view's billboards' right points, across the ground, of length 1, or the
+    /// other way, as a billboard a camera sees from behind turns about.
+    pub right: Vec3,
+}
+
+impl Sight {
+    /// What a view sees that leaves nothing out.
+    pub const EVERYTHING: Self = Self {
+        sides: [[0.0; SIGHT_LANES]; 4],
+        across: [0.0; SIGHT_LANES],
+        up: [0.0; SIGHT_LANES],
+        every: [0.0; SIGHT_LANES],
+        eye: Vec3::ZERO,
+        ahead: Vec3::ZERO,
+        perspective: true,
+        hidden: f32::INFINITY,
+        right: Vec3::ZERO,
+    };
+
+    /// What a view sees whose sides are `sides`, each `[a, b, c, d]`, from a camera at `eye`,
+    /// looking `ahead` without perspective or in perspective with `None`, whose fog hides
+    /// everything past `hidden` if it does, and whose billboards' right points `right`.
+    pub fn new(
+        sides: [[f32; 4]; 6],
+        eye: Vec3,
+        ahead: Option<Vec3>,
+        hidden: Option<f32>,
+        right: Vec3,
+    ) -> Self {
+        let mut sight = Self {
+            eye,
+            ahead: ahead.unwrap_or(Vec3::ZERO),
+            perspective: ahead.is_none(),
+            hidden: hidden.unwrap_or(f32::INFINITY),
+            right,
+            ..Self::EVERYTHING
+        };
+        for (side, [a, b, c, d]) in sides.into_iter().enumerate() {
+            sight.sides[0][side] = a;
+            sight.sides[1][side] = b;
+            sight.sides[2][side] = c;
+            sight.sides[3][side] = d;
+            sight.across[side] = (a * right.x + b * right.y + c * right.z).abs();
+            sight.up[side] = b.abs();
+            sight.every[side] = a.abs() + b.abs() + c.abs();
+        }
+        sight
+    }
+
+    /// Whether a billboard `size` wide and tall standing at `position`, as a
+    /// [`BillboardDraw`] places it, is wholly out of sight, so it would show nothing: wholly
+    /// outside one of the sides, or past where the fog hides everything.
+    ///
+    /// It's tested as it stands, a flat quad across the way the view's billboards face: by how
+    /// far its middle is inside each side and how far it reaches across it, the sides tested all
+    /// at once. It's grown by a little of how far it is from the world's origin, for roundoff,
+    /// so one that might show a sliver is kept.
+    pub fn hides_billboard(&self, position: Vec3, size: Size) -> bool {
+        let Vec3 { x, y, z } = position;
+        // Its middle, and how far it reaches from there along its right and up.
+        let y = y + size.height / 2.0;
+        let (wide, tall) = (size.width.abs() / 2.0, size.height.abs() / 2.0);
+        let off = (x.abs() + y.abs() + z.abs() + wide + tall) * ROUNDOFF;
+        let (wide, tall) = (wide + off, tall + off);
+        let [a, b, c, d] = &self.sides;
+        // Every side at once, with nothing to stop for.
+        let mut outside = false;
+        for side in 0..SIGHT_LANES {
+            let inside = a[side] * x + b[side] * y + c[side] * z + d[side];
+            let across = self.across[side] * wide + self.up[side] * tall + self.every[side] * off;
+            outside |= inside + across < 0.0;
+        }
+        if outside {
+            return true;
+        }
+        if !self.hidden.is_finite() {
+            return false;
+        }
+        // How far it reaches along each axis, as the box round it does.
+        let reach = [
+            self.right.x.abs() * wide + off,
+            tall + off,
+            self.right.z.abs() * wide + off,
+        ];
+        let past = self.hidden * (1.0 + ROUNDOFF);
+        let away = [x - self.eye.x, y - self.eye.y, z - self.eye.z];
+        if self.perspective {
+            // How far from the camera the nearest point of the box round it is.
+            let mut nearest = 0.0f32;
+            for i in 0..3 {
+                let near = (away[i].abs() - reach[i]).max(0.0);
+                nearest += near * near;
+            }
+            nearest > past * past
+        } else {
+            // How far ahead of the camera its nearest corner is.
+            let ahead = [self.ahead.x, self.ahead.y, self.ahead.z];
+            let along = away[0] * ahead[0] + away[1] * ahead[1] + away[2] * ahead[2];
+            let across =
+                ahead[0].abs() * reach[0] + ahead[1].abs() * reach[1] + ahead[2].abs() * reach[2];
+            along - across > past
+        }
+    }
+}
+
 macro_rules! opaque {
     ($($(#[$doc:meta])* $name:ident;)*) => {
         $(
@@ -834,4 +980,9 @@ pub struct Host {
         vertices: *const MeshVertex,
         vertex_count: usize,
     ) -> Status,
+
+    /// Copies what the 3D view begun last can show into `out`, whoever began it, so a library
+    /// can leave out what's out of sight before working anything out for it
+    /// ([`Sight::hides_billboard`]). Fails if no view is open, as `draw_meshes` does. Since 0.9.
+    pub view_sight: unsafe extern "C" fn(canvas: *mut Canvas, out: *mut Sight) -> Status,
 }

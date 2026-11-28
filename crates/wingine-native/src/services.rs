@@ -3,8 +3,8 @@
 use std::ptr::{self, NonNull};
 
 use crate::{
-    BillboardDraw, Blend, Color, Error, MeshDraw, MeshVertex, Rect, Result, SpriteDraw, View3d,
-    abi, check, host,
+    BillboardDraw, Blend, Color, Error, MeshDraw, MeshVertex, Rect, Result, Sight, SpriteDraw,
+    View3d, abi, check, host,
 };
 
 /// The engine's services, lent while a game loads and updates: input, the canvas size, and
@@ -157,6 +157,18 @@ impl Canvas {
     pub fn begin_3d(&mut self, view: &View3d) -> Result<()> {
         // SAFETY: lent for as long as `self` is, and the view is valid for the call.
         check(unsafe { (host().begin_3d)(self.raw, view) })
+    }
+
+    /// What the 3D view begun last can show, whether the library or the script began it, so the
+    /// library can leave out of what it draws what's wholly out of sight before working anything
+    /// else out for it: [`Sight::hides_billboard`] is the engine's own test, so what it leaves
+    /// out the engine would have. Ask once a view, not once a billboard. Fails if no view is
+    /// open: if none was begun this frame, or anything else was drawn since.
+    pub fn sight(&mut self) -> Result<Sight> {
+        let mut sight = Sight::EVERYTHING;
+        // SAFETY: lent for as long as `self` is, and `sight` is valid for the call.
+        check(unsafe { (host().view_sight)(self.raw, &mut sight) })?;
+        Ok(sight)
     }
 
     /// Draws `mesh` as each of `draws` says, showing `sprite`, or white without one, in the 3D

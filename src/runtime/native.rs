@@ -1039,6 +1039,7 @@ static HOST: abi::Host = abi::Host {
     draw_meshes_glowing: host::draw_meshes_glowing,
     draw_billboards_glowing: host::draw_billboards_glowing,
     write_mesh: host::write_mesh,
+    view_sight: host::view_sight,
 };
 
 /// The functions in [`HOST`]. Each trusts the library to pass what the ABI says: pointers the
@@ -2027,6 +2028,25 @@ mod host {
                 "draw_billboards_glowing",
             )
         }
+    }
+
+    pub(super) unsafe extern "C" fn view_sight(
+        canvas: *mut abi::Canvas,
+        out: *mut abi::Sight,
+    ) -> abi::Status {
+        // SAFETY: the library's promise.
+        let canvas = unsafe { canvas_mut(canvas) };
+        let Some(view) = canvas.open_view() else {
+            super::set_error(
+                "view_sight asks what the 3D view begun last can show: begin one first, and ask \
+                 before anything else is drawn, which ends it"
+                    .into(),
+            );
+            return abi::Status::ERROR;
+        };
+        // SAFETY: the library's promise.
+        unsafe { out.write(view.sight().for_libraries()) };
+        abi::Status::OK
     }
 
     pub(super) unsafe extern "C" fn set_blend(

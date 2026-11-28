@@ -127,9 +127,10 @@ references in their own right.
   and its fast path, and only a view with shadow maps arranges and uploads them, after its other
   instances, for its shadow maps alone (`shadow_runs`). A billboard, and so each glyph of 3D
   text, is left out the same way, but tested as the flat quad it is, against all the sides at
-  once (`Sight::hides_billboard`, eight lanes, two of them nothing): `sees_placed` cost a crowd
-  in sight half again what recording it did, and this costs a few nanoseconds. Particles
-  aren't tested. A unit test renders with and without leaving out (the canvas's test-only
+  once (`wingine_abi::Sight::hides_billboard`, eight lanes, two of them nothing): `sees_placed`
+  cost a crowd in sight half again what recording it did, and this costs a few nanoseconds.
+  The test is the ABI's so a native library handed the view's sight (`view_sight`) leaves out
+  what the engine would, to the bit. Particles aren't tested. A unit test renders with and without leaving out (the canvas's test-only
   `leaves_out`) and holds the frames to the same. `model_file::read` reads glTF without a GPU into `ModelData`, leaving out the lights of a file
   that requires them (`KHR_lights_punctual`) as of one that only uses them. Picking is by boxes
   (`Bounds3`, `Ray::hit_box`), and in Rust by triangles a game holds itself (`Ray::hit_triangle`):
@@ -300,7 +301,8 @@ references in their own right.
   getting state of its own. `Timing`, among the VM's app data, is what each cost the frame:
   its hooks timed, its calls counted, and timed only once `graphics.time_library_calls` asks,
   since two readings of the clock are a tenth of a call. A frame ends for it as the game's
-  `draw` returns. `crates/wingine-abi` is the C ABI (`ABI_MAJOR`, `ABI_MINOR`), and
+  `draw` returns. `crates/wingine-abi` is the C ABI (`ABI_MAJOR`, `ABI_MINOR`), plain
+  `#[repr(C)]` data but for `Sight`'s test, which the engine and libraries share, and
   `crates/wingine-native` the crate libraries are written with, which never depends on `wingine`.
   `crates/wingine-nav` is obstacles on a plane, the ways round them, and the bodies on it, which a
   library or a Rust game compiles in: it depends on nothing, uses only `+`, `-`, `*`, `/` and
