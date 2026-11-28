@@ -424,8 +424,10 @@ plugin runs in a Luau VM of its own, kept from the rest of the editor:
 - **Limits.** A call into a plugin that runs too long, as one stuck in a loop would, is stopped,
   and so is a plugin that takes more than 256 MiB.
 
-A plugin that fails to load, or whose screen fails, stops, and Output and its screen say why,
-naming the file and line. **Project > Read Files Again** loads every plugin again.
+Plugins load again whenever a file in the game's folder changes, `.editor` included, so a plugin
+that reads the game's modules shows them as they're saved. A plugin that fails to load, or whose
+screen fails, stops, and Output and its screens say why, naming the file and line, until it loads
+again. **Project > Read Files Again** loads every plugin again too.
 
 ## Saving, undo and playing
 

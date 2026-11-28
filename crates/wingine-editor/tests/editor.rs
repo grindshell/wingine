@@ -311,6 +311,63 @@ fn a_game_s_plugins_run_only_once_its_folder_is_trusted() {
     assert!(simulation.gui_rect("🔌 Items").is_some());
 }
 
+/// Runs frames as [`wait_for`] does, until the last laid out a widget labelled `label`.
+fn wait_for_gui(simulation: &mut Simulation<Editor>, label: &str) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while simulation.gui_rect(label).is_none() {
+        let lines = simulation.game().output().lines();
+        assert!(Instant::now() < deadline, "waited for {label}: {lines:?}");
+        if simulation.next_frame_in().is_some() {
+            simulation.step();
+        } else {
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+#[test]
+fn plugins_load_again_as_the_game_changes_showing_errors_until_fixed() {
+    let folder = copy_of("rpg", "plugins_reload");
+    let mut simulation = editor(Some(folder.clone()));
+    simulation.run_frames(2);
+    simulation.click_gui("Trust Folder");
+    simulation.run_frames(2);
+    simulation.click_gui("🔌 Items");
+    simulation.run_frames(2);
+    assert!(simulation.gui_rect("Swift Feather").is_some());
+
+    // The game's own module, which the plugin reads.
+    let items = folder.join("items.luau");
+    let original = fs::read_to_string(&items).unwrap();
+    fs::write(&items, original.replace("Swift Feather", "Swift Plume")).unwrap();
+    wait_for_gui(&mut simulation, "Swift Plume");
+
+    // An error in it shows in the screen's place, naming the file and line, until it's fixed.
+    let broken = original.replace("local items = {}", "local items = {} }");
+    assert_eq!(broken.lines().nth(4), Some("local items = {} }"));
+    fs::write(&items, broken).unwrap();
+    wait_for_gui(&mut simulation, "The plugin Items stopped:");
+    assert_eq!(simulation.game().screen(), MainScreen::Plugin(0));
+    let plugins = simulation.game().plugins().unwrap();
+    let error = plugins.loaded()[0].error().unwrap_or_default();
+    assert!(error.contains("items:5:"), "{error}");
+    fs::write(&items, &original).unwrap();
+    wait_for_gui(&mut simulation, "Swift Feather");
+    let lines = simulation.game().output().lines();
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.text == "The plugin Items runs again."),
+        "{lines:?}"
+    );
+
+    // The plugin's own files, in a folder the project's watcher leaves out.
+    let plugin = folder.join(".editor/items/plugin.luau");
+    let source = fs::read_to_string(&plugin).unwrap();
+    fs::write(&plugin, source.replace("Every Item", "All the Items")).unwrap();
+    wait_for_gui(&mut simulation, "All the Items");
+}
+
 #[test]
 fn plugins_are_kept_from_the_game_and_the_editor() {
     let folder = copy_of("rpg", "plugins_kept");

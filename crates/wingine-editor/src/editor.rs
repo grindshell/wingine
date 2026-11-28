@@ -34,7 +34,7 @@ use crate::{
     edit::{self, NodePath},
     music::{self, MusicEditor},
     play::Play,
-    plugins::{Plugins, Trust},
+    plugins::{self, Plugins, Trust},
     project::{self, AssetCache, Project},
     script_editor::{self, ScriptEditor},
     theme,
@@ -126,6 +126,9 @@ pub struct Editor {
     waker: Waker,
     /// What tells the editor files in the project's folder have changed.
     watcher: Option<Watcher>,
+    /// What tells it files in the folder of the project's plugins have changed, which `watcher`
+    /// leaves out, as its name starts with `.`.
+    plugin_watcher: Option<Watcher>,
 }
 
 impl Editor {
@@ -162,6 +165,7 @@ impl Editor {
             themed: false,
             waker: ctx.waker(),
             watcher: None,
+            plugin_watcher: None,
         };
         if let Some(folder) = folder
             && let Err(err) = editor.open_project(folder)
@@ -193,6 +197,8 @@ impl Editor {
         self.music.set_project(Some(project.folder.clone()));
         self.watcher = Some(project::watch(project.folder.clone(), self.waker.clone()));
         self.plugins = Some(Plugins::find(&project.folder));
+        let plugin_folder = project.folder.join(plugins::FOLDER);
+        self.plugin_watcher = Some(project::watch(plugin_folder, self.waker.clone()));
         if matches!(self.screen, MainScreen::Plugin(_)) {
             self.screen = MainScreen::TwoD;
         }
@@ -1225,9 +1231,19 @@ impl Game for Editor {
                 }
             }
         }
-        if self.watcher.as_ref().is_some_and(Watcher::take_changed)
-            && let Some(project) = &mut self.project
+        let changed = self.watcher.as_ref().is_some_and(Watcher::take_changed);
+        // Plugins load again as anything they read may have changed: the game's own modules, or
+        // their own.
+        let plugins_changed = self
+            .plugin_watcher
+            .as_ref()
+            .is_some_and(Watcher::take_changed);
+        if (changed || plugins_changed)
+            && let Some(plugins) = &mut self.plugins
         {
+            plugins.reload();
+        }
+        if changed && let Some(project) = &mut self.project {
             project.rescan();
             self.palette = None;
             // The scenes themselves may have changed, images and files they use, and scripts.

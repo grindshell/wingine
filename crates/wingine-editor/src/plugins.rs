@@ -97,13 +97,15 @@ struct Running {
     vm: PluginVm,
     /// The `editor` its functions are given.
     editor: Table,
+    /// What lays out each of its screens, in their order.
+    guis: Vec<Function>,
 }
 
 /// A main screen a plugin adds.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Screen {
     pub id: String,
     pub title: String,
-    gui: Function,
 }
 
 impl Plugins {
@@ -185,19 +187,32 @@ impl Plugins {
         }
     }
 
-    /// Loads every plugin found, each in a VM of its own, in place of those loaded before.
+    /// Loads every plugin found, each in a VM of its own, in place of those loaded before. One
+    /// that fails keeps the screens it had, which show why.
     fn load(&mut self, ctx: &Context) {
+        let before = std::mem::take(&mut self.loaded);
         self.loaded = self
             .found
             .iter()
             .map(|folder| {
-                let plugin = Plugin::load(ctx, &self.folder, folder, &self.messages, &self.redraw);
-                if let Err(err) = &plugin.state {
-                    let name = &plugin.name;
-                    self.messages
-                        .borrow_mut()
-                        .push((Level::Error, format!("The plugin {name} failed: {err}")));
-                }
+                let before = before.iter().find(|plugin| plugin.folder == *folder);
+                let plugin = Plugin::load(
+                    ctx,
+                    &self.folder,
+                    folder,
+                    before,
+                    &self.messages,
+                    &self.redraw,
+                );
+                let name = &plugin.name;
+                let message = match &plugin.state {
+                    Err(err) => Some((Level::Error, format!("The plugin {name} failed: {err}"))),
+                    Ok(_) if before.is_some_and(|before| before.state.is_err()) => {
+                        Some((Level::Info, format!("The plugin {name} runs again.")))
+                    }
+                    Ok(_) => None,
+                };
+                self.messages.borrow_mut().extend(message);
                 plugin
             })
             .collect();
@@ -224,11 +239,14 @@ impl Plugins {
             return;
         };
         let plugin = &mut self.loaded[p];
-        let gui = plugin.screens[screen].gui.clone();
         let result = match &plugin.state {
             Ok(running) => running
                 .vm
-                .call_gui::<()>(ui, &gui, (running.editor.clone(), LuaValue::Nil))
+                .call_gui::<()>(
+                    ui,
+                    &running.guis[screen],
+                    (running.editor.clone(), LuaValue::Nil),
+                )
                 .map_err(|err| err.to_string()),
             Err(err) => {
                 show_error(ui, &plugin.name, err);
@@ -258,19 +276,26 @@ impl Plugins {
 
 impl Plugin {
     /// Loads the plugin in `folder`, a folder of the game's in `game`, sending what it prints
-    /// to `messages`, and noting in `redraw` when it asks for a frame.
+    /// to `messages`, and noting in `redraw` when it asks for a frame. If it fails, it keeps the
+    /// name and screens it had `before`, if it was loaded before.
     fn load(
         ctx: &Context,
         game: &Path,
         folder: &str,
+        before: Option<&Plugin>,
         messages: &Rc<RefCell<Vec<(Level, String)>>>,
         redraw: &Rc<Cell<bool>>,
     ) -> Self {
         let mut plugin = Self {
             folder: folder.to_owned(),
-            name: folder.rsplit('/').next().unwrap_or(folder).to_owned(),
+            name: before.map_or_else(
+                || folder.rsplit('/').next().unwrap_or(folder).to_owned(),
+                |before| before.name.clone(),
+            ),
             state: Err(String::new()),
-            screens: Vec::new(),
+            screens: before
+                .map(|before| before.screens.clone())
+                .unwrap_or_default(),
         };
         let path = format!("{folder}/plugin.luau");
         let loaded = PluginVm::load(ctx, game, &path)
@@ -288,10 +313,11 @@ impl Plugin {
                 let (name, screens) =
                     read_plugin(&table).map_err(|err| format!("{path}: {err}"))?;
                 plugin.name = name.clone();
+                let (screens, guis) = screens.into_iter().unzip();
                 plugin.screens = screens;
                 let editor =
                     editor_api(vm.lua(), &name, messages, redraw).map_err(|err| err.to_string())?;
-                Ok(Running { vm, editor })
+                Ok(Running { vm, editor, guis })
             });
         plugin.state = loaded;
         plugin
@@ -303,8 +329,9 @@ impl Plugin {
     }
 }
 
-/// The name and screens of the plugin whose `plugin.luau` returned `table`.
-fn read_plugin(table: &Table) -> Result<(String, Vec<Screen>), String> {
+/// The name of the plugin whose `plugin.luau` returned `table`, and its screens, with what lays
+/// out each.
+fn read_plugin(table: &Table) -> Result<(String, Vec<(Screen, Function)>), String> {
     let err = |err: mlua::Error| err.to_string();
     for pair in table.pairs::<LuaValue, LuaValue>() {
         let (key, _) = pair.map_err(err)?;
@@ -343,7 +370,7 @@ fn read_plugin(table: &Table) -> Result<(String, Vec<Screen>), String> {
             let gui: Option<Function> = screen.get("gui").map_err(at)?;
             let gui = gui.ok_or_else(|| format!("`screens.{id}` has no `gui` to lay it out"))?;
             let title = title.unwrap_or_else(|| id.clone());
-            screens.insert(id.clone(), Screen { id, title, gui });
+            screens.insert(id.clone(), (Screen { id, title }, gui));
         }
     }
     Ok((name, screens.into_values().collect()))
@@ -389,7 +416,7 @@ fn show_error(ui: &mut egui::Ui, name: &str, err: &str) {
         format!("The plugin {name} stopped:"),
     );
     ui.monospace(err);
-    ui.weak("It runs again once it's loaded again: Project ▸ Read Files Again.");
+    ui.weak("It loads again as the game's files change, or from Project > Read Files Again.");
 }
 
 /// The plugins' folders in the game's `folder`: each folder in its `.editor` with a
