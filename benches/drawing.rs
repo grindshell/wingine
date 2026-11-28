@@ -4,7 +4,8 @@
 //! Each case draws [`SPRITES`] sprites, or characters, a frame in a [`Simulation`], and reports
 //! the median time `draw` took over [`FRAMES`] frames, per sprite, from the frame stats. The last
 //! cases render the frames too, for what rendering that many quads, billboards and meshes costs,
-//! and what one blended particle among meshes of many kinds adds to it; and the last draws a
+//! billboards all in sight and most out of it, and what one blended particle among meshes of
+//! many kinds adds to it; and the last draws a
 //! city of models all round the camera, as a game set in one would, most of them out of sight,
 //! each block loaded from a file of its own storing the same few images as the rest.
 
@@ -182,6 +183,10 @@ fn main() {
     for (what, shape) in [
         ("sprites", Shape::Sprite),
         ("billboards in a 3D view", Shape::Billboard),
+        (
+            "billboards all round the camera, most out of sight",
+            Shape::BillboardsAround,
+        ),
         ("cubes in a 3D view", Shape::Cube),
         ("cubes and posts in turn in a 3D view", Shape::CubesAndPosts),
         ("cubes of 1,000 meshes in turn in a 3D view", Shape::Kinds),
@@ -196,13 +201,15 @@ fn main() {
         let draw = draw_time(&mut simulation);
         let render = median(&mut simulation, |stats| stats.render);
         let frame = median(&mut simulation, |stats| stats.frame);
-        let draw_calls = simulation.context().frame_stats().draw_calls;
+        let stats = simulation.context().frame_stats();
         println!(
             "Rendering {SPRITES} {what}: {:.3} ms drawing, {:.3} ms rendering on the CPU, \
-             {:.3} ms for the whole frame waiting for the GPU, {draw_calls} draw calls",
+             {:.3} ms for the whole frame waiting for the GPU, {} draw calls, {} out of sight",
             draw * 1000.0,
             render * 1000.0,
-            frame * 1000.0
+            frame * 1000.0,
+            stats.draw_calls,
+            stats.out_of_sight,
         );
     }
     // Its blocks are model files, which the engine reads with its `models` feature.
@@ -468,6 +475,9 @@ enum Shape {
     Rect,
     /// The sprite standing in a 3D view, as particles do.
     Billboard,
+    /// As [`Shape::Billboard`], seen from the middle of the grid they stand on, as a crowd round
+    /// the camera is: most of them beside it or behind it, out of sight.
+    BillboardsAround,
     /// A cube showing the sprite in a 3D view.
     Cube,
     /// Cubes and posts, a mesh of their own, in turn, as tables of two parts would be.
@@ -611,19 +621,26 @@ impl Game for RustGame {
             return;
         }
         if let Shape::Billboard
+        | Shape::BillboardsAround
         | Shape::Cube
         | Shape::CubesAndPosts
         | Shape::Kinds
         | Shape::KindsAndParticle = self.shape
         {
-            // A grid on the ground, 100 by 100, seen from above at an angle.
-            let camera = Camera3d::perspective([50.0, 60.0, 130.0], [50.0, 0.0, 50.0], 0.8);
+            // A grid on the ground, 100 by 100, seen from above at an angle, or from its middle
+            // at a person's height, looking along it.
+            let camera = match self.shape {
+                Shape::BillboardsAround => {
+                    Camera3d::perspective([50.0, 1.7, 50.0], [50.0, 1.7, 0.0], 0.8)
+                }
+                _ => Camera3d::perspective([50.0, 60.0, 130.0], [50.0, 0.0, 50.0], 0.8),
+            };
             let view = View3d::new(camera, Rect::new(0.0, 0.0, 320.0, 180.0));
             let mut world = canvas.begin_3d(view);
             for i in 0..SPRITES {
                 let at = [(i % 100) as f32, 0.0, (i / 100) as f32];
                 match self.shape {
-                    Shape::Billboard => {
+                    Shape::Billboard | Shape::BillboardsAround => {
                         world.draw_billboard(&self.sprite, at, [0.8, 0.8], Color::WHITE);
                     }
                     Shape::CubesAndPosts if i % 2 == 1 => {
@@ -673,6 +690,7 @@ impl Game for RustGame {
                 }
                 Shape::Rect => canvas.fill_rect(dest, tint),
                 Shape::Billboard
+                | Shape::BillboardsAround
                 | Shape::Cube
                 | Shape::CubesAndPosts
                 | Shape::Kinds

@@ -211,11 +211,12 @@
 //! - `graphics.draw_billboard(sprite, position, tint, width, height)` draws a sprite standing
 //!   upright in the view begun last, the middle of its bottom edge at `position`, turned to face
 //!   the camera across the ground: `height` tall (1 by default) and `width` wide (by default, as
-//!   its shape makes it).
+//!   its shape makes it). One wholly out of sight is left out, as a mesh is.
 //! - `graphics.draw_text_3d(font, text, position, { height, align, color, glow })` draws text in
 //!   the view begun last as a sign, standing upright and facing the camera as a billboard does,
 //!   its lines `height` apart (1 by default), with the middle of its bottom edge at `position`,
-//!   or its left or right end as `align` says. Each glyph is a billboard of the font's texture.
+//!   or its left or right end as `align` says. Each glyph is a billboard of the font's texture,
+//!   left out wholly out of sight as one is.
 //! - `graphics.project(view, point)` returns where `point` shows on the canvas through `view`, or
 //!   nothing if it's nearer than the near plane or beyond the far one. `graphics.ray(view, x, y)`
 //!   returns the ray through `x`, `y` into the view: its origin, on the near plane, and its

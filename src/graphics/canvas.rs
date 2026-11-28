@@ -166,7 +166,8 @@ impl Canvas {
             .sum()
     }
 
-    /// How many meshes the 3D views drawn so far this frame left out for being out of sight.
+    /// How many meshes and billboards the 3D views drawn so far this frame left out for being out
+    /// of sight.
     pub(crate) fn out_of_sight_count(&self) -> u32 {
         self.segments
             .iter()

@@ -731,7 +731,8 @@ pub struct Host {
     ) -> Status,
     /// Draws `sprite` as a billboard for each of the `count` draws at `draws`, in the view begun
     /// last, as `draw_meshes` does. Pixels of the sprite less than half opaque aren't drawn; the
-    /// rest are drawn opaque. Since 0.3.
+    /// rest are drawn opaque. One wholly out of what the view shows is left out, as a mesh is.
+    /// Since 0.3.
     pub draw_billboards: unsafe extern "C" fn(
         canvas: *mut Canvas,
         sprite: *const Sprite,

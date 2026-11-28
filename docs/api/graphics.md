@@ -447,7 +447,7 @@ seconds, measured on the CPU:
 | `quads` | How many quads the frame drew: sprites, rectangles and glyphs of text. |
 | `triangles` | How many triangles of meshes and billboards the frame drew in [3D views](#3d-views), less those [out of sight](#whats-out-of-sight). |
 | `draw_calls` | How many draw calls those took: one for each run of quads with the same texture and blend mode, one for each kind of mesh, or billboard, each 3D view drew: the same mesh showing the same texture, and one for each view's sky. |
-| `out_of_sight` | How many meshes, and parts of models, the frame's 3D views left out for being [out of sight](#whats-out-of-sight). |
+| `out_of_sight` | How many meshes, parts of models, billboards and glyphs of 3D text the frame's 3D views left out for being [out of sight](#whats-out-of-sight). |
 | `lights` | How many [lights at places](#lights) lit the frame's 3D views. |
 | `lights_left_out` | How many lights reached what a 3D view saw but didn't light it, there being more than the 32 that light a view at once. |
 | `shadow_maps` | How many [shadow maps](#shadows) those lights took, and one for each 3D view whose [sun cast shadows](#the-suns-shadows). Each draws its view's meshes that cast shadows again, from a light or along the sun's, in draw calls `draw_calls` doesn't count. |
@@ -1486,8 +1486,11 @@ and one partly in sight, part by part.
 Nothing that shows changes: what's left out would have shown nothing. One that casts shadows
 still shades what's in sight, from a light or the sun with `shadows`, since a shadow can fall in
 sight from outside it: it's drawn into the view's shadow maps, and left out of the view itself.
-Billboards, text and particles are drawn whatever, a quad each among many of their kind in one
-draw call. [`frame_stats`](#graphicsframe_stats) counts what's left out as `out_of_sight`.
+A [billboard](#graphicsdraw_billboard) wholly out of sight is left out too, tested as the flat
+quad it's drawn as, and so is each glyph of [3D text](#graphicsdraw_text_3d), so a game can draw a
+city's crowds and pay little for those beside the camera, behind it or past the fog; they cast no
+shadows to keep. Particles are drawn whatever. [`frame_stats`](#graphicsframe_stats) counts
+what's left out as `out_of_sight`.
 
 ### `graphics.draw_mesh`
 
@@ -1590,7 +1593,8 @@ since a billboard has no side to turn away. Meshes shade it from lights with `sh
 casts no shadow itself. It hides what's behind it as meshes do, its pixels less than half opaque
 left out, and its colors are multiplied by `tint`, white by default. It shows `glow` of its own
 colors whatever lights it, black, none, by default, as a mesh's [`glow`](#glow)
-does. Drawing one when no view is open is an error.
+does. One wholly [out of sight](#whats-out-of-sight) is left out, as a mesh is. Drawing one when
+no view is open is an error.
 
 ```lua
 -- The player, a tile tall, facing the way they last walked.

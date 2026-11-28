@@ -698,8 +698,8 @@ fn sides_of(view: &View3d) -> [[f32; 4]; 6] {
 const ROUNDOFF: f32 = 1e-5;
 
 /// What a 3D view can show: the sides of what its camera sees, and in a view with a sky, how far
-/// its fog lets anything show. A mesh wholly outside it is left out of the view, having nothing
-/// that would show (see [`Canvas3d`]).
+/// its fog lets anything show. A mesh or billboard wholly outside it is left out of the view,
+/// having nothing that would show (see [`Canvas3d`]).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Sight {
     /// The sides, as [`sides_of`] gives them, by their terms: every side's `a`, then every
@@ -716,6 +716,41 @@ pub(crate) struct Sight {
     /// How far off the fog hides everything, in a view with a sky, past which a mesh shows as
     /// the very sky that shows without it. `None` without fog or a sky, or both.
     hidden: Option<f32>,
+    /// The sides again, as billboards are tested against them.
+    billboards: BillboardSides,
+    /// How far a billboard reaching 1 along the way the view's billboards' right points reaches
+    /// along each axis.
+    right: [f32; 3],
+}
+
+/// How many sides a billboard is tested against at once: the six a view has, and two more that
+/// are nothing, which leave nothing outside them, so the test is a few instructions for all of
+/// them.
+const LANES: usize = 8;
+
+/// The sides of what a view sees, as [`Sight::hides_billboard`] tests a billboard against them.
+#[derive(Clone, Copy, Debug)]
+struct BillboardSides {
+    /// Every side's `a`, then every side's `b`, `c` and `d`.
+    terms: [[f32; LANES]; 4],
+    /// How far a billboard reaching 1 either way along the view's billboards' right reaches
+    /// across each side, whichever way it faces.
+    across: [f32; LANES],
+    /// How far one reaching 1 up and down reaches across each side.
+    up: [f32; LANES],
+    /// How far a box reaching 1 along each axis reaches across each side, which roundoff is
+    /// allowed for by.
+    every: [f32; LANES],
+}
+
+impl BillboardSides {
+    /// Sides that leave nothing out.
+    const NOTHING: Self = Self {
+        terms: [[0.0; LANES]; 4],
+        across: [0.0; LANES],
+        up: [0.0; LANES],
+        every: [0.0; LANES],
+    };
 }
 
 /// How much of a box a view's [`Sight`] takes in.
@@ -740,6 +775,8 @@ impl Sight {
         eye: [0.0; 3],
         ahead: None,
         hidden: None,
+        billboards: BillboardSides::NOTHING,
+        right: [0.0; 3],
     };
 
     /// What `view` can show.
@@ -751,12 +788,84 @@ impl Sight {
         };
         let sides = sides_of(view);
         let terms = [0, 1, 2, 3].map(|term| sides.map(|side| side[term]));
+        // A billboard's right points across the ground, as the view's do, or the other way, as
+        // it's turned about to face a camera that sees it from behind.
+        let (right, _) = camera.billboard_axes();
+        let mut billboards = BillboardSides::NOTHING;
+        for (side, [a, b, c, d]) in sides.into_iter().enumerate() {
+            billboards.terms[0][side] = a;
+            billboards.terms[1][side] = b;
+            billboards.terms[2][side] = c;
+            billboards.terms[3][side] = d;
+            billboards.across[side] = (a * right[0] + b * right[1] + c * right[2]).abs();
+            billboards.up[side] = b.abs();
+            billboards.every[side] = a.abs() + b.abs() + c.abs();
+        }
         Self {
             sides: terms,
             spans: [0, 1, 2].map(|term| terms[term].map(f32::abs)),
             eye: camera.position,
             ahead,
             hidden: view.sky().and(view.fog()).map(|fog| fog.far),
+            billboards,
+            right: right.map(f32::abs),
+        }
+    }
+
+    /// Whether a billboard `size` wide and tall standing at `position`, as
+    /// [`Canvas3d::draw_billboard`] draws it, is wholly out of sight, so it would show nothing.
+    ///
+    /// It's tested as it stands, a flat quad across the way the view's billboards face, not by
+    /// the box round it, which takes up more when the view looks across the world's axes: by
+    /// how far its middle is inside each side and how far it reaches across it. That's cheaper
+    /// than [`sees_placed`](Self::sees_placed), with the sides tested all at once, which a
+    /// crowd's many billboards drawn in a frame, most of them in sight, would feel. It's grown
+    /// by a little of how far it is from the world's origin, as a mesh's box is, for roundoff.
+    pub(crate) fn hides_billboard(&self, [x, y, z]: [f32; 3], [width, height]: [f32; 2]) -> bool {
+        // Its middle, and how far it reaches from there along its right and up.
+        let y = y + height / 2.0;
+        let (wide, tall) = (width.abs() / 2.0, height.abs() / 2.0);
+        let off = (x.abs() + y.abs() + z.abs() + wide + tall) * ROUNDOFF;
+        let (wide, tall) = (wide + off, tall + off);
+        let sides = &self.billboards;
+        let [a, b, c, d] = &sides.terms;
+        // Every side at once, with nothing to stop for.
+        let mut outside = false;
+        for side in 0..LANES {
+            let inside = a[side] * x + b[side] * y + c[side] * z + d[side];
+            let across =
+                sides.across[side] * wide + sides.up[side] * tall + sides.every[side] * off;
+            outside |= inside + across < 0.0;
+        }
+        if outside {
+            return true;
+        }
+        let Some(hidden) = self.hidden else {
+            return false;
+        };
+        // How far it reaches along each axis, as the box round it does.
+        let reach = [
+            self.right[0] * wide + off,
+            tall + off,
+            self.right[2] * wide + off,
+        ];
+        let past = hidden * (1.0 + ROUNDOFF);
+        let away = sub3([x, y, z], self.eye);
+        match self.ahead {
+            // How far ahead of the camera its nearest corner is.
+            Some(ahead) => {
+                let across: f32 = (0..3).map(|i| ahead[i].abs() * reach[i]).sum();
+                dot3(away, ahead) - across > past
+            }
+            // How far from the camera the nearest point of the box round it is.
+            None => {
+                let mut nearest = 0.0f32;
+                for i in 0..3 {
+                    let near = (away[i].abs() - reach[i]).max(0.0);
+                    nearest += near * near;
+                }
+                nearest > past * past
+            }
         }
     }
 
@@ -885,7 +994,9 @@ pub(crate) fn shadows_of(
 /// out of it is tested once, by its box ([`Model::bounds`]), and one partly in sight part by
 /// part. What's left out would have shown nothing, so the view looks the same; one that casts
 /// shadows still draws into the view's shadow maps, since its shadow may fall in sight, and is
-/// left out of the view itself. Billboards, text and particles are drawn whatever.
+/// left out of the view itself. A billboard wholly out of sight is left out too, tested as the
+/// flat quad it's drawn as, and so is each glyph of text, which is drawn as billboards; particles
+/// are drawn whatever.
 /// [`FrameStats::out_of_sight`](crate::FrameStats::out_of_sight) counts what's left out.
 pub struct Canvas3d<'a> {
     pub(super) canvas: &'a mut Canvas,
@@ -1030,7 +1141,8 @@ impl Canvas3d<'_> {
     /// with the world in the view as the camera rolls. One a camera in perspective would see from
     /// behind, as below one looking steeply down, turns around to face it. A negative width
     /// mirrors it. It's lit as the ground is, whichever way it faces, and hides what's behind it as
-    /// meshes do, so pixels of the sprite less than half opaque aren't drawn.
+    /// meshes do, so pixels of the sprite less than half opaque aren't drawn. One wholly out of
+    /// sight is left out, as a mesh is.
     pub fn draw_billboard(
         &mut self,
         sprite: &Sprite,
@@ -1038,7 +1150,7 @@ impl Canvas3d<'_> {
         size: [f32; 2],
         tint: Color,
     ) {
-        if size[0] == 0.0 || size[1] == 0.0 {
+        if size[0] == 0.0 || size[1] == 0.0 || self.billboard_left_out(position, size) {
             return;
         }
         let axes = self.billboard_axes_at(position);
@@ -1050,7 +1162,8 @@ impl Canvas3d<'_> {
     /// at `position`, or its left or right end as `align` says, which lines its lines up too.
     /// `\n` starts a new line. Each glyph is a billboard showing the font's own texture,
     /// multiplied by `tint`, so the text hides what's behind it and is hidden by what's in front,
-    /// its pixels less than half opaque left out, and is lit as billboards are.
+    /// its pixels less than half opaque left out, and is lit as billboards are, and a glyph
+    /// wholly out of sight is left out as one is.
     pub fn draw_text(
         &mut self,
         font: &Font,
@@ -1081,6 +1194,15 @@ impl Canvas3d<'_> {
             if rect.w <= 0.0 || rect.h <= 0.0 {
                 continue;
             }
+            // The middle of its bottom edge, along the sign from where it's placed, and up from
+            // the sign's bottom.
+            let along = (rect.x + rect.w / 2.0 - from_left) * scale;
+            let up = (tall - rect.y - rect.h) * scale;
+            let at = add3(add3(position, scale3(right, along)), [0.0, up, 0.0]);
+            let quad = [rect.w * scale, rect.h * scale];
+            if self.billboard_left_out(at, quad) {
+                continue;
+            }
             if page
                 .as_ref()
                 .is_none_or(|(number, _)| *number != glyph.page)
@@ -1098,14 +1220,17 @@ impl Canvas3d<'_> {
                 (v1 - v0) * size[1],
             );
             let sprite = Sprite::new(texture.clone(), region);
-            // The middle of its bottom edge, along the sign from where it's placed, and up from
-            // the sign's bottom.
-            let along = (rect.x + rect.w / 2.0 - from_left) * scale;
-            let up = (tall - rect.y - rect.h) * scale;
-            let at = add3(add3(position, scale3(right, along)), [0.0, up, 0.0]);
-            let quad = [rect.w * scale, rect.h * scale];
             self.push_billboard(&sprite, at, (right, facing), quad, tint);
         }
+    }
+
+    /// Whether a billboard `size` wide and tall standing at `position` is wholly out of sight,
+    /// counting it if it is: it would show nothing, and casts no shadow, so it isn't recorded.
+    fn billboard_left_out(&mut self, position: [f32; 3], size: [f32; 2]) -> bool {
+        let segment = self.canvas.segments.last_mut().expect("begin_3d adds one");
+        let hidden = segment.sight.hides_billboard(position, size);
+        segment.out_of_sight += u32::from(hidden);
+        hidden
     }
 
     /// The ways a billboard at `position` has its right and its front point: the view's, turned
@@ -1139,14 +1264,14 @@ impl Canvas3d<'_> {
             z_axis: facing,
             translation: position,
         };
+        let segment = self.canvas.segments.last().expect("begin_3d adds one");
+        let how = How::of(segment);
         // Whichever way the quad faces, its normal points up, as the ground's do.
         let colors = Colors {
             tint,
             emission: Color::BLACK,
             emission_sprite: None,
         };
-        let segment = self.canvas.segments.last().expect("begin_3d adds one");
-        let how = How::of(segment);
         self.push(
             None,
             transform,
@@ -1378,15 +1503,16 @@ pub(crate) struct Segment3d {
     /// The ways its billboards' right and front point ([`Camera3d::billboard_axes`]), the same
     /// for all of them.
     pub billboard_axes: ([f32; 3], [f32; 3]),
-    /// What it can show, which meshes wholly outside are left out of.
+    /// What it can show, which meshes and billboards wholly outside are left out of.
     pub sight: Sight,
-    /// How many meshes it left out unrecorded, for being out of sight and casting no shadow.
+    /// How many meshes and billboards it left out unrecorded, for being out of sight and casting
+    /// no shadow.
     pub out_of_sight: u32,
 }
 
 impl Segment3d {
-    /// How many meshes it left out for being out of sight: those left unrecorded, and those
-    /// recorded only for their shadows.
+    /// How many meshes and billboards it left out for being out of sight: those left unrecorded,
+    /// and meshes recorded only for their shadows.
     pub fn out_of_sight_count(&self) -> u32 {
         self.out_of_sight + self.shadow_draws.len() as u32
     }
@@ -2738,6 +2864,102 @@ mod tests {
         assert_eq!(ortho.sees(&cube([0.0, 0.0, -42.0], 1.0)), Seen::Not);
     }
 
+    /// Billboards of every size, all round views of every kind, near and far: one a view says it
+    /// hides has every corner outside one of the view's sides, or past where its fog hides
+    /// everything, and one wholly a centimetre or more outside a side, it hides.
+    #[test]
+    fn a_view_hides_a_billboard_only_if_every_corner_is_out_of_sight() {
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let mut random = |low: f32, high: f32| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            low + (high - low) * ((state >> 40) as f32 / (1u64 << 24) as f32)
+        };
+        let (mut hidden, mut kept) = (0, 0);
+        for view in 0..200 {
+            let eye = [0; 3].map(|_| random(-50.0, 50.0));
+            let target = [0; 3].map(|_| random(-50.0, 50.0));
+            let camera = if view % 4 == 3 {
+                Camera3d::orthographic(eye, target, random(5.0, 50.0))
+            } else {
+                Camera3d::perspective(eye, target, random(0.3, 2.5))
+            };
+            let camera = Camera3d {
+                far: random(60.0, 400.0),
+                ..camera
+            };
+            let rect = Rect::new(0.0, 0.0, random(50.0, 400.0), random(50.0, 400.0));
+            let fog = Fog::new(Color::WHITE, 5.0, random(20.0, 120.0));
+            let sky = Sky {
+                zenith: Color::BLACK,
+                horizon: Color::WHITE,
+                ground: Color::BLACK,
+                band: 0.5,
+            };
+            let view = View3d {
+                fog: (view % 3 != 0).then_some(fog),
+                sky: (view % 2 == 0).then_some(sky),
+                ..View3d::new(camera, rect)
+            };
+            let sight = Sight::of(&view);
+            let sides = sides_of(&view);
+            let haze = view.sky().and(view.fog()).map(|fog| fog.far);
+            let (right, _) = camera.billboard_axes();
+            for _ in 0..200 {
+                let at = [0; 3].map(|_| random(-150.0, 150.0));
+                let size = [random(-4.0, 4.0), random(-6.0, 6.0)];
+                // Its corners, from its feet up its height, either way along its right.
+                let corners = [[-0.5, 0.0], [0.5, 0.0], [-0.5, 1.0], [0.5, 1.0]].map(|[u, v]| {
+                    add3(
+                        add3(at, scale3(right, u * size[0])),
+                        [0.0, v * size[1], 0.0],
+                    )
+                });
+                // How far inside each side each corner is, in world units.
+                let inside = |side: [f32; 4], corner: [f32; 3]| {
+                    let [a, b, c, d] = side;
+                    (a * corner[0] + b * corner[1] + c * corner[2] + d)
+                        / dot3([a, b, c], [a, b, c]).sqrt()
+                };
+                let beyond = |margin: f32| {
+                    sides
+                        .iter()
+                        .any(|&side| corners.iter().all(|&corner| inside(side, corner) < -margin))
+                };
+                let far_off = |hidden: f32| {
+                    corners.iter().all(|&corner| {
+                        let away = sub3(corner, eye);
+                        let distance = match camera.projection {
+                            Projection::Perspective { .. } => dot3(away, away).sqrt(),
+                            Projection::Orthographic { .. } => dot3(away, camera.forward()),
+                        };
+                        distance > hidden * 0.999
+                    })
+                };
+                let hides = sight.hides_billboard(at, size);
+                if hides {
+                    hidden += 1;
+                    assert!(
+                        beyond(-1e-3) || haze.is_some_and(far_off),
+                        "{at:?}, {size:?} has a corner in sight of {view:?}"
+                    );
+                } else {
+                    kept += 1;
+                    assert!(
+                        !beyond(0.01),
+                        "{at:?}, {size:?} is out of sight of {view:?}"
+                    );
+                }
+            }
+        }
+        // Most are out of sight, and some aren't.
+        assert!(
+            hidden > 20_000 && kept > 2_000,
+            "{hidden} hidden, {kept} kept"
+        );
+    }
+
     #[test]
     fn meshes_and_models_parts_out_of_sight_are_left_out_unless_they_cast_shadows() {
         use crate::{
@@ -2838,16 +3060,89 @@ mod tests {
         assert_eq!(canvas.draw_call_count(), 5);
     }
 
+    #[test]
+    fn billboards_and_glyphs_out_of_sight_are_left_out() {
+        use crate::headless::Headless;
+        let mut headless = Headless::new().expect("a GPU adapter is available");
+        let ctx = headless.context();
+        let sprite = ctx.create_texture(1, 1, &[255; 4]).unwrap().sprite();
+        let font = ctx.default_font().clone();
+        // Looking along `-z` from the origin: 10 ahead, it takes in 8.46 either way across and
+        // 4.23 up and down. With a sky, nothing past 45 shows, and without one, everything does.
+        let camera = Camera3d::perspective([0.0; 3], [0.0, 0.0, -1.0], 0.8);
+        let rect = Rect::new(0.0, 0.0, 200.0, 100.0);
+        let fog = Some(Fog::new(Color::WHITE, 10.0, 45.0));
+        let sky = Some(Sky {
+            zenith: Color::BLACK,
+            horizon: Color::WHITE,
+            ground: Color::BLACK,
+            band: 0.5,
+        });
+        let hazy = View3d {
+            fog,
+            sky,
+            ..View3d::new(camera, rect)
+        };
+        let foggy = View3d {
+            fog,
+            ..View3d::new(camera, rect)
+        };
+        let (white, size, mirrored) = (Color::WHITE, [1.0, 1.0], [-1.0, 1.0]);
+        let mut canvas = Canvas::new();
+        canvas.begin(200.0, 100.0);
+        {
+            let mut world = canvas.begin_3d(hazy);
+            // In sight; and partly, across its left side, its right, its top and its bottom.
+            for at in [
+                [0.0, 0.0, -10.0],
+                [-8.7, 0.0, -10.0],
+                [8.7, 0.0, -10.0],
+                [0.0, 3.8, -10.0],
+                [0.0, -4.6, -10.0],
+            ] {
+                world.draw_billboard(&sprite, at, size, white);
+            }
+            // Wholly out of it: behind, left, right, mirrored and right, above, below, and past
+            // the haze.
+            for (at, size) in [
+                ([0.0, 0.0, 10.0], size),
+                ([-9.5, 0.0, -10.0], size),
+                ([9.5, 0.0, -10.0], size),
+                ([9.5, 0.0, -10.0], mirrored),
+                ([0.0, 4.5, -10.0], size),
+                ([0.0, -5.5, -10.0], size),
+                ([0.0, 0.0, -50.0], size),
+            ] {
+                world.draw_billboard(&sprite, at, size, white);
+            }
+            // A sign behind the camera, every glyph of it.
+            world.draw_text(&font, "BEHIND", [0.0, 0.0, 10.0], 1.0, Align::Center, white);
+        }
+        {
+            // Without a sky, fog shows over what was drawn before, so what's past it is kept.
+            let mut world = canvas.begin_3d(foggy);
+            world.draw_billboard(&sprite, [0.0, 0.0, -50.0], size, white);
+        }
+        assert_eq!(canvas.segments[0].draws.len(), 5);
+        assert_eq!(canvas.segments[0].out_of_sight, 7 + 6);
+        assert_eq!(canvas.segments[1].draws.len(), 1);
+        assert_eq!(canvas.segments[1].out_of_sight, 0);
+        assert_eq!(canvas.instances.len(), 6);
+        assert_eq!(canvas.out_of_sight_count(), 13);
+        assert_eq!(canvas.triangle_count(), 12);
+    }
+
     /// How far a channel of a pixel may be off where a block past the fog was left out: the sky
     /// shows there, the same color by the same way it's seen, but the way worked out across the
     /// sky's triangle and not from where the block was, which may round differently. On an RTX
     /// 3080, it doesn't.
     const SKY_ROUNDOFF: u8 = 1;
 
-    /// A field of blocks all round the camera, near and far, some past where the fog is whole,
-    /// under a sun that casts shadows, and a slab over the view, out of sight, whose shadow falls
-    /// in it: leaving out what's out of sight leaves the same frame as drawing everything, with
-    /// the slab's shadow, and with no shadows, the same frame again.
+    /// A field of blocks and billboards all round the camera, near and far, some past where the
+    /// fog is whole, signs in front of it and behind, under a sun that casts shadows, and a slab
+    /// over the view, out of sight, whose shadow falls in it: leaving out what's out of sight
+    /// leaves the same frame as drawing everything, with the slab's shadow, and with no shadows,
+    /// the same frame again.
     #[test]
     fn leaving_out_what_is_out_of_sight_shows_the_same() {
         use crate::{graphics::MeshData, headless::Headless};
@@ -2856,6 +3151,8 @@ mod tests {
         let floor = ctx.create_mesh(&MeshData::plane([200.0, 200.0])).unwrap();
         let block = ctx.create_mesh(&MeshData::cuboid([2.0, 3.0, 2.0])).unwrap();
         let slab = ctx.create_mesh(&MeshData::cuboid([3.0, 0.2, 3.0])).unwrap();
+        let sprite = ctx.create_texture(1, 1, &[255; 4]).unwrap().sprite();
+        let font = ctx.default_font().clone();
         // A little over the floor, looking a little down along `-z`.
         let camera = Camera3d::perspective([0.0, 2.0, 0.0], [0.0, 0.0, -10.0], 0.8);
         let sky = Sky {
@@ -2888,8 +3185,19 @@ mod tests {
                             let tint = Color::rgb8(0xc0, (step * 15) as u8, 0x40);
                             world.set_casts_shadow(step % 2 == 0);
                             world.draw_mesh(&block, Affine3::from_translation(at), None, tint);
+                            // A billboard half a step on round the ring, every other mirrored,
+                            // wide enough that some are across the view's sides.
+                            let angle = angle + std::f32::consts::TAU / 32.0;
+                            let at = [ring * angle.cos(), 0.0, ring * angle.sin()];
+                            let width = if step % 2 == 0 { 3.0 } else { -3.0 };
+                            let tint = Color::rgb8(0x40, (step * 15) as u8, 0xc0);
+                            world.draw_billboard(&sprite, at, [width, 4.0], tint);
                         }
                     }
+                    // A sign in sight, across its left side, and one behind the camera.
+                    let (center, black) = (Align::Center, Color::BLACK);
+                    world.draw_text(&font, "IN SIGHT", [-9.0, 1.0, -12.0], 1.5, center, black);
+                    world.draw_text(&font, "BEHIND", [0.0, 1.0, 12.0], 1.5, center, black);
                     // Over the view, 8 ahead, its shadow falling 6 to its right, in sight.
                     world.set_casts_shadow(true);
                     if with_slab {
@@ -2905,7 +3213,8 @@ mod tests {
         let (everything, none_left_out) = render(shadows, false, true);
         assert_eq!(none_left_out, 0);
         let (frame, left_out) = render(shadows, true, true);
-        assert!(left_out > 32, "{left_out} left out");
+        // More than the blocks and the slab, so billboards and glyphs among them.
+        assert!(left_out > 65, "{left_out} left out");
         assert!(
             frame
                 .compare(&everything, SKY_ROUNDOFF)

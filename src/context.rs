@@ -75,8 +75,9 @@ pub struct FrameStats {
     /// The draw calls they took: one for each run of quads drawn with the same texture, and one
     /// for each kind of mesh each 3D view drew, the same mesh showing the same texture.
     pub draw_calls: u32,
-    /// The meshes, and models' parts, the 3D views left out for being out of sight: see
-    /// [`Canvas3d`](crate::graphics::Canvas3d). `triangles` and `draw_calls` don't count them.
+    /// The meshes, models' parts, billboards and glyphs of 3D text the 3D views left out for
+    /// being out of sight: see [`Canvas3d`](crate::graphics::Canvas3d). `triangles` and
+    /// `draw_calls` don't count them.
     pub out_of_sight: u32,
     /// The [lights](crate::graphics::Light) that lit 3D views.
     pub lights: u32,

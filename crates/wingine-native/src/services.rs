@@ -180,7 +180,9 @@ impl Canvas {
 
     /// Draws `sprite` standing upright as each of `draws` says, facing the camera across the
     /// ground, in the 3D view begun last, as [`draw_meshes`](Self::draw_meshes) does. Pixels of
-    /// the sprite less than half opaque aren't drawn; the rest are drawn opaque.
+    /// the sprite less than half opaque aren't drawn; the rest are drawn opaque. One wholly out of
+    /// what the view's camera sees, or in a view with a sky, past where its fog is whole, is left
+    /// out, as a mesh is.
     pub fn draw_billboards(&mut self, sprite: &Sprite, draws: &[BillboardDraw]) -> Result<()> {
         // SAFETY: lent for as long as `self` is, the sprite is alive, and the draws are valid for
         // the call.

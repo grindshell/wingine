@@ -248,7 +248,8 @@ export type FrameStats = {
     --- Draw calls: one for each run of quads with the same texture, and one for each kind of mesh,
     --- or billboard, each 3D view drew: the same mesh showing the same texture.
     draw_calls: number,
-    --- Meshes, and parts of models, that 3D views left out for being out of sight.
+    --- Meshes, parts of models, billboards and glyphs of 3D text that 3D views left out for
+    --- being out of sight.
     out_of_sight: number,
     --- Lights that lit 3D views.
     lights: number,
@@ -1698,7 +1699,8 @@ export type GraphicsApi = {
     --- Draws `sprite` standing upright in the 3D view begun last, facing the camera, with the
     --- middle of its bottom edge at `position`: `height` world units tall (1 by default), and
     --- `width` wide (by default, as its shape makes it). A negative `width` mirrors it. It shows
-    --- `glow` of its own colors whatever lights it, by default black: none.
+    --- `glow` of its own colors whatever lights it, by default black: none. One wholly out of
+    --- sight is left out, as a mesh is.
     draw_billboard: (sprite: Sprite, position: vector, tint: Color?, width: number?, height: number?, glow: Color?) -> (),
     --- Draws `text` in `font` standing upright in the 3D view begun last as a sign, facing the
     --- camera as a billboard does, with the middle of its bottom edge at `position`, or an end
