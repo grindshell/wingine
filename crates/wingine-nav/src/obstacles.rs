@@ -44,7 +44,8 @@ impl Obstacles {
     ///
     /// # Panics
     ///
-    /// If `cell` isn't more than 0, or `reach` is less than 0, or either isn't finite.
+    /// If `cell` isn't more than 0, or `reach` is less than 0, or either isn't finite, or the
+    /// bounds hold more than 2³² cells.
     pub fn new(bounds: Area, cell: f32, reach: f32) -> Self {
         assert!(
             cell > 0.0 && cell.is_finite(),
@@ -54,9 +55,7 @@ impl Obstacles {
             reach >= 0.0 && reach.is_finite(),
             "the reach can't be less than 0: {reach}"
         );
-        // Truncating a float to an integer is exact.
-        let columns = ((bounds.max.x - bounds.min.x) / cell) as usize + 1;
-        let rows = ((bounds.max.y - bounds.min.y) / cell) as usize + 1;
+        let (columns, rows) = bounds.cells(cell);
         let largest = bounds
             .min
             .x

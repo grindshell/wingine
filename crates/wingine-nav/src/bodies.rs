@@ -91,13 +91,7 @@ impl Bodies {
                 .all(|corner| corner.x.is_finite() && corner.y.is_finite()),
             "the bounds must be finite: {bounds:?}"
         );
-        // Truncating a float to an integer is exact.
-        let columns = ((bounds.max.x - bounds.min.x) / cell) as usize + 1;
-        let rows = ((bounds.max.y - bounds.min.y) / cell) as usize + 1;
-        assert!(
-            columns as u64 * rows as u64 <= 1 << 32,
-            "{columns} by {rows} cells are more than 2^32"
-        );
+        let (columns, rows) = bounds.cells(cell);
         self.bounds = bounds;
         self.cell = cell;
         self.columns = columns;
@@ -327,5 +321,14 @@ mod tests {
     fn refuses_more_cells_than_it_can_number() {
         let huge = Area::from_corners(Point::ZERO, Point::new(1.0e6, 1.0e6));
         Bodies::new(huge, 0.01);
+    }
+
+    #[test]
+    #[should_panic(expected = "more than 2^32")]
+    fn refuses_a_cell_too_small_to_count() {
+        // More cells than a `usize` holds, which a cast to one saturates at rather than says, so
+        // that a release build went on to index nothing.
+        let field = Area::from_corners(Point::ZERO, Point::new(100.0, 100.0));
+        Bodies::new(field, 1e-20);
     }
 }

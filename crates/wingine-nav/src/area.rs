@@ -177,11 +177,61 @@ impl Area {
             Point::new(low.x, high.y),
         ]
     }
+
+    /// How many square cells `cell` across `self` holds along each axis, `x` then `y`: as many
+    /// as its spans hold and one more, as the last cell takes whatever lies past its start, which
+    /// is how [`Obstacles`](crate::Obstacles) and [`Bodies`](crate::Bodies) place them. Panics,
+    /// saying how many, if there are more than 2³² together, as nothing could number them.
+    ///
+    /// Each span is divided in `f32`, as the cells are placed in `f32`, so the count is the one
+    /// they go by; it's added to and multiplied in `f64`, as a cell too small for the bounds
+    /// gives more cells than a `usize` holds, which a cast to one saturates at its most rather
+    /// than says.
+    pub(crate) fn cells(self, cell: f32) -> (usize, usize) {
+        let [across, down] = [self.max.x - self.min.x, self.max.y - self.min.y]
+            .map(|span| f64::from(span / cell) + 1.0);
+        assert!(
+            across * down <= (1u64 << 32) as f64,
+            "{across} by {down} cells are more than 2^32"
+        );
+        (across as usize, down as usize)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A field 200 metres square about the origin.
+    fn field() -> Area {
+        Area::from_corners(Point::new(-100.0, -100.0), Point::new(100.0, 100.0))
+    }
+
+    #[test]
+    fn cells_hold_the_spans_and_what_lies_past_the_last_start() {
+        assert_eq!(field().cells(8.0), (26, 26));
+        // As many as the spans hold and one more, whatever the cell: what placing them in `f32`
+        // and truncating gives, as it always has.
+        for cell in [0.25, 0.3, 1.0, 2.0, 7.0, 13.0, 100.0, 1000.0] {
+            let spans = [field().max.x - field().min.x, field().max.y - field().min.y];
+            let [across, down] = spans.map(|span| (span / cell) as usize + 1);
+            assert_eq!(field().cells(cell), (across, down), "{cell}");
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "more than 2^32")]
+    fn too_many_cells_to_number_are_refused() {
+        let huge = Area::from_corners(Point::ZERO, Point::new(1.0e6, 1.0e6));
+        huge.cells(0.01);
+    }
+
+    #[test]
+    #[should_panic(expected = "more than 2^32")]
+    fn a_cell_too_small_for_the_bounds_is_refused() {
+        // More cells than a `usize` holds, which a cast to one saturates at rather than says.
+        field().cells(1e-20);
+    }
 
     /// A wall 10 across and 1 deep, from the origin.
     fn wall() -> Area {

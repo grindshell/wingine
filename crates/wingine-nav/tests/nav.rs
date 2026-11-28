@@ -396,3 +396,20 @@ fn the_same_fields_give_the_same_ways_on_every_platform() {
     }
     assert_eq!(hash, 3_183_234_137_555_634_245);
 }
+
+/// The index lays out a list as long as its cells at once, so it refuses a field of more than
+/// 2³² of them, as `Bodies` does, rather than ask for the memory.
+#[test]
+#[should_panic(expected = "more than 2^32")]
+fn an_index_refuses_more_cells_than_it_can_number() {
+    let huge = Area::from_corners(Point::ZERO, Point::new(1.0e6, 1.0e6));
+    Obstacles::new(huge, 0.01, 8.0);
+}
+
+/// A cell so small that the count saturates a cast to `usize`, which went on to wrap to 0.
+#[test]
+#[should_panic(expected = "more than 2^32")]
+fn an_index_refuses_a_cell_too_small_to_count() {
+    let field = Area::from_corners(Point::ZERO, Point::new(100.0, 100.0));
+    Obstacles::new(field, 1e-20, 8.0);
+}
