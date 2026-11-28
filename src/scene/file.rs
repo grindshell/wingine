@@ -959,6 +959,30 @@ pub enum Value {
     Map(BTreeMap<String, Value>),
 }
 
+impl Value {
+    /// Reads plain values from `source`, the contents of a file of them, as a save or an editor
+    /// plugin's document is: Luau run with nothing in scope, as a scene file is, returning
+    /// booleans, finite numbers, strings, and tables that are lists or have strings for keys.
+    /// Errors name `path`, and where in the values what's wrong is.
+    pub fn parse(source: &str, path: impl AsRef<Path>) -> std::result::Result<Self, String> {
+        let path = path.as_ref();
+        evaluate_any(source, path).map_err(|message| format!("{}: {message}", path.display()))
+    }
+
+    /// `value`, from a Luau VM, as plain values, or why it isn't one, naming where in it, from
+    /// `what`, such as "the document".
+    pub fn from_luau(value: mlua::Value, what: &str) -> std::result::Result<Self, String> {
+        plain(value, what)
+    }
+
+    /// The text of a file returning these values, in the canonical layout saves are written in,
+    /// or why it can't be written: only finite numbers can. A table with strings for keys is
+    /// written in their order, so order that matters belongs in a list.
+    pub fn to_luau(&self) -> std::result::Result<String, String> {
+        super::writer::write_value(self)
+    }
+}
+
 impl SceneFile {
     /// Reads the scene file at `path`.
     pub fn read(path: impl AsRef<Path>) -> Result<Self> {

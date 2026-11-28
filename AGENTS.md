@@ -376,9 +376,12 @@ references in their own right.
   `Lent` never lent, whose errors are `NoGame`, which the tables of what needs a running game turn
   into errors naming the function; a `require` rooted at the game's folder (`FsRequirer::rooted`);
   the `Ui` refusing what restyles egui's whole context; and an interrupt counting each call.
-  Plugins load again on any change the project's watcher sees, or a watcher of `.editor/` of their
-  own, since the project's skips names starting with `.`. A plugin whose screen fails stops until
-  it loads again, keeping its screens, which show why.
+  Plugins load again when a Luau file other than their documents changes, which the project's
+  watcher, or one of `.editor/` of their own (the project's skips names starting with `.`), says
+  to look for. A plugin whose screen fails stops until it loads again, keeping its screens, which
+  show why. Their documents (`plugin_documents.rs`) are `scene::Value`s, held by the editor
+  through reloads, each with a `History`, and each screen keeps the order of the documents its
+  changes were in, which its undo follows; a plugin reaches one through a `Handle` userdata.
 - The Music screen (`music.rs`) edits `SongFile`s: a `SongDocument` (`song_document.rs`) holds
   one, what's selected in it by name, and the song it makes, made again only once the file
   changes. `history.rs`'s `History<S>`, undo of whole-file snapshots, is shared with `Document`.

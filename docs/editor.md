@@ -404,8 +404,46 @@ return {
   screens show in the order of their ids.
 
 What a plugin can ask of the editor is in `editor`: `editor.print(...)` writes a line to Output,
-and `editor.redraw()` asks for another frame, since the editor draws only when something changes,
-so a screen that animates asks for each frame it wants.
+`editor.redraw()` asks for another frame, since the editor draws only when something changes,
+so a screen that animates asks for each frame it wants, and `editor.open(path)` opens a file of
+the game's as a document to edit.
+
+### Documents
+
+A document is a file of plain values, by its path in the game's folder: booleans, finite numbers,
+strings, and tables that are lists or have strings for keys, read with nothing in scope, as a
+scene file is, and written in the canonical layout saves are. The editor holds one for each file,
+shared by every plugin, and keeps it as plugins load again, unsaved changes and all. A file that
+isn't there yet is an empty table until it's saved.
+
+```lua
+local layout = editor.open(".editor/story/layout.luau")
+local data = layout:data()
+layout:change(function(data)
+    data.camp = { x = 284, y = 367 }
+end)
+```
+
+- **`doc:data()`** returns a copy of its values, so changing it changes nothing.
+- **`doc:change(f)`** gives `f` a copy to change, and makes what `f` leaves, or returns, the
+  document's, if `f` doesn't fail, what it made is plain values, and the plugin's check for the
+  file finds nothing wrong. Otherwise the document stays as it was, Output says why, and `change`
+  returns false.
+- **`doc:save()`**, **`doc:is_dirty()`** and **`doc:path()`**.
+- **Checks**: a plugin's `checks`, by the pattern of the paths they check, `*` standing for any
+  run of characters, are given a document's data before each change the plugin makes to it, and
+  return why it's wrong, or nil.
+
+A change lasts until a frame with no button held and no field focused, as the editor's own do, so
+a drag that changes a document every frame is one change. **Ctrl+Z** on a plugin's screen undoes
+the last change made from it, in whichever document, and **Ctrl+Y** redoes it. While a document
+the screen has opened or changed has unsaved changes, its button in the top bar has a `*`, and
+**Ctrl+S** saves them; Play saves them, and closing asks first.
+
+A document with no unsaved changes is read again when its file changes on disk. One with unsaved
+changes is kept, and the screens that opened it show that its file changed, asking whether to
+**Replace the File** or **Read It Again**, so neither is lost until the person chooses. Saving
+doesn't choose for them.
 
 Plugins run in the editor, not the game: export and the web build leave out every name starting
 with `.`, so `.editor` never ships. They don't run until the person trusts the game's folder, as a
@@ -424,8 +462,8 @@ plugin runs in a Luau VM of its own, kept from the rest of the editor:
 - **Limits.** A call into a plugin that runs too long, as one stuck in a loop would, is stopped,
   and so is a plugin that takes more than 256 MiB.
 
-Plugins load again whenever a file in the game's folder changes, `.editor` included, so a plugin
-that reads the game's modules shows them as they're saved. A plugin that fails to load, or whose
+Plugins load again whenever a Luau file in the game's folder changes, `.editor` included, but for
+their documents, so a plugin that reads the game's modules shows them as they're saved. A plugin that fails to load, or whose
 screen fails, stops, and Output and its screens say why, naming the file and line, until it loads
 again. **Project > Read Files Again** loads every plugin again too.
 

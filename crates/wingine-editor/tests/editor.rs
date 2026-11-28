@@ -368,6 +368,200 @@ fn plugins_load_again_as_the_game_changes_showing_errors_until_fixed() {
     wait_for_gui(&mut simulation, "All the Items");
 }
 
+/// A plugin editing two documents: buttons that change the first, and a canvas whose drags
+/// change the second, a change each frame.
+const NOTES_PLUGIN: &str = r#"
+local function gui(ui, editor)
+    local a = editor.open("notes/a.luau")
+    local b = editor.open("notes/b.luau")
+    if ui:button("Add to A") then
+        a:change(function(data)
+            data.count = (data.count or 0) + 1
+        end)
+    end
+    if ui:button("Overflow A") then
+        a:change(function(data)
+            data.count = 100
+        end)
+    end
+    if ui:button("Mix A") then
+        a:change(function(data)
+            data[1] = "first"
+        end)
+    end
+    ui:canvas({ label = "Drag B", height = 200 }, function(paint, input)
+        if input.dragged_x ~= 0 then
+            b:change(function(data)
+                data.x = (data.x or 0) + input.dragged_x
+            end)
+        end
+    end)
+end
+
+return {
+    name = "Notes",
+    api = 1,
+    screens = { notes = { title = "Notes", gui = gui } },
+    checks = {
+        ["notes/*.luau"] = function(data)
+            if (data.count or 0) > 99 then
+                return "a count is at most 99"
+            end
+            return nil
+        end,
+    },
+}
+"#;
+
+/// The plain values of the plugins' document at `path`.
+fn document_value(simulation: &Simulation<Editor>, path: &str) -> Value {
+    let plugins = simulation.game().plugins().unwrap();
+    let documents = plugins.documents();
+    documents.get(path).unwrap().value().clone()
+}
+
+/// Plain values: a table with strings for keys.
+fn map(entries: &[(&str, f64)]) -> Value {
+    Value::Map(
+        entries
+            .iter()
+            .map(|(key, number)| (key.to_string(), Value::Number(*number)))
+            .collect(),
+    )
+}
+
+#[test]
+fn plugins_edit_documents_with_undo_saving_and_conflicts() {
+    let folder = copy_of("rpg", "plugins_documents");
+    let notes = folder.join(".editor/notes");
+    fs::create_dir_all(&notes).unwrap();
+    fs::write(notes.join("plugin.luau"), NOTES_PLUGIN).unwrap();
+    let mut simulation = editor(Some(folder.clone()));
+    simulation.run_frames(2);
+    simulation.click_gui("Trust Folder");
+    simulation.run_frames(2);
+    simulation.click_gui("🔌 Notes");
+    simulation.run_frames(2);
+    let empty = Value::List(Vec::new());
+    assert_eq!(document_value(&simulation, "notes/a.luau"), empty);
+
+    // A click is a change, and a drag, a change each frame, is one too.
+    simulation.click_gui("Add to A");
+    simulation.run_frames(2);
+    let canvas = middle(simulation.gui_rect("Drag B").unwrap());
+    drag(&mut simulation, canvas, [canvas[0] + 60.0, canvas[1]]);
+    let dragged = document_value(&simulation, "notes/b.luau");
+    assert!(
+        matches!(&dragged, Value::Map(map) if map.contains_key("x")),
+        "{dragged:?}"
+    );
+    assert_eq!(
+        document_value(&simulation, "notes/a.luau"),
+        map(&[("count", 1.0)])
+    );
+    assert!(simulation.gui_rect("🔌 Notes*").is_some());
+
+    // Undo on the screen undoes its last change, in whichever document, then the one before.
+    control(&mut simulation, Key::Z);
+    assert_eq!(document_value(&simulation, "notes/b.luau"), empty);
+    assert_eq!(
+        document_value(&simulation, "notes/a.luau"),
+        map(&[("count", 1.0)])
+    );
+    control(&mut simulation, Key::Z);
+    assert_eq!(document_value(&simulation, "notes/a.luau"), empty);
+    control(&mut simulation, Key::Y);
+    control(&mut simulation, Key::Y);
+    assert_eq!(document_value(&simulation, "notes/b.luau"), dragged);
+    assert_eq!(
+        document_value(&simulation, "notes/a.luau"),
+        map(&[("count", 1.0)])
+    );
+
+    // A change the plugin's check finds wrong, or that isn't plain values, isn't made.
+    simulation.click_gui("Overflow A");
+    simulation.click_gui("Mix A");
+    simulation.run_frames(2);
+    assert_eq!(
+        document_value(&simulation, "notes/a.luau"),
+        map(&[("count", 1.0)])
+    );
+    let errors = output_errors(&simulation);
+    assert!(
+        errors
+            .iter()
+            .any(|line| line == "notes/a.luau wasn't changed: a count is at most 99"),
+        "{errors:#?}"
+    );
+    assert!(
+        errors.iter().any(|line| line.contains("the change failed")),
+        "{errors:#?}"
+    );
+
+    // Saving writes both, in the canonical layout.
+    control(&mut simulation, Key::S);
+    simulation.run_frames(2);
+    let a = folder.join("notes/a.luau");
+    assert_eq!(
+        fs::read_to_string(&a).unwrap(),
+        "return {\n    count = 1,\n}\n"
+    );
+    assert!(folder.join("notes/b.luau").is_file());
+    assert!(simulation.gui_rect("🔌 Notes").is_some());
+    assert!(!simulation.game().has_unsaved_changes());
+
+    // A file changed on disk while its document has unsaved changes keeps both until the person
+    // chooses: reading it again drops the change here...
+    simulation.click_gui("Add to A");
+    simulation.run_frames(2);
+    fs::write(&a, "return { count = 10 }").unwrap();
+    wait_for_gui(&mut simulation, "Replace the File");
+    assert_eq!(
+        document_value(&simulation, "notes/a.luau"),
+        map(&[("count", 2.0)])
+    );
+    assert_eq!(fs::read_to_string(&a).unwrap(), "return { count = 10 }");
+    simulation.click_gui("Read It Again");
+    simulation.run_frames(2);
+    assert_eq!(
+        document_value(&simulation, "notes/a.luau"),
+        map(&[("count", 10.0)])
+    );
+    assert!(simulation.gui_rect("Replace the File").is_none());
+
+    // ...and replacing the file keeps it.
+    simulation.click_gui("Add to A");
+    simulation.run_frames(2);
+    fs::write(&a, "return { count = 20 }").unwrap();
+    wait_for_gui(&mut simulation, "Replace the File");
+    // Saving doesn't choose for the person.
+    control(&mut simulation, Key::S);
+    assert_eq!(fs::read_to_string(&a).unwrap(), "return { count = 20 }");
+    simulation.click_gui("Replace the File");
+    simulation.run_frames(2);
+    assert_eq!(
+        fs::read_to_string(&a).unwrap(),
+        "return {\n    count = 11,\n}\n"
+    );
+
+    // A document with no unsaved changes is read again as its file changes, and a game opened
+    // again reads its documents as they were saved.
+    fs::write(&a, "return { count = 30 }").unwrap();
+    wait_for(&mut simulation, "the document read again", |editor| {
+        let documents = editor.plugins().unwrap().documents();
+        documents.get("notes/a.luau").unwrap().value() == &map(&[("count", 30.0)])
+    });
+    simulation.game_mut().open_project(&folder).unwrap();
+    simulation.run_frames(2);
+    simulation.click_gui("🔌 Notes");
+    simulation.run_frames(2);
+    assert_eq!(
+        document_value(&simulation, "notes/a.luau"),
+        map(&[("count", 30.0)])
+    );
+    assert_eq!(document_value(&simulation, "notes/b.luau"), dragged);
+}
+
 #[test]
 fn plugins_are_kept_from_the_game_and_the_editor() {
     let folder = copy_of("rpg", "plugins_kept");

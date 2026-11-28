@@ -335,6 +335,7 @@ impl Editor {
         self.documents.iter().any(Document::is_dirty)
             || self.scripts.is_dirty()
             || self.music.is_dirty()
+            || self.plugins.as_ref().is_some_and(Plugins::is_dirty)
     }
 
     /// Plays games with `runner` instead of the editor's own executable, with `env` set: as tests
@@ -376,8 +377,15 @@ impl Editor {
                 self.output.push(level, message);
             }
             MainScreen::TwoD => self.save(),
-            // Plugins have nothing of their own to save yet.
-            MainScreen::Plugin(_) => {}
+            // The documents it has opened or changed.
+            MainScreen::Plugin(index) => {
+                if let Some(plugins) = &mut self.plugins {
+                    plugins.save(Some(index));
+                    for (level, message) in plugins.take_messages() {
+                        self.output.push(level, message);
+                    }
+                }
+            }
         }
     }
 
@@ -396,6 +404,12 @@ impl Editor {
         }
         for (level, message) in self.music.save_all() {
             self.output.push(level, message);
+        }
+        if let Some(plugins) = &mut self.plugins {
+            plugins.save(None);
+            for (level, message) in plugins.take_messages() {
+                self.output.push(level, message);
+            }
         }
     }
 
@@ -584,11 +598,23 @@ impl Editor {
         if pressed(ui, Modifiers::NONE, Key::F8) {
             self.stop();
         }
-        if typing || matches!(self.screen, MainScreen::Script | MainScreen::Plugin(_)) {
+        if typing || self.screen == MainScreen::Script {
             return;
         }
         let redo = pressed(ui, Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)
             || pressed(ui, Modifiers::COMMAND, Key::Y);
+        // A plugin's screen undoes the last change made from it, in whichever document.
+        if let MainScreen::Plugin(index) = self.screen {
+            let undo = !redo && pressed(ui, Modifiers::COMMAND, Key::Z);
+            if let Some(plugins) = &mut self.plugins {
+                if redo {
+                    plugins.redo(index);
+                } else if undo {
+                    plugins.undo(index);
+                }
+            }
+            return;
+        }
         if self.screen == MainScreen::Music {
             if redo {
                 self.music.redo();
@@ -650,11 +676,16 @@ impl Editor {
         let has_document = !self.documents.is_empty();
         let can_play = self.project.as_ref().is_some_and(Project::has_main);
         let bar = ui.max_rect();
+        // Marked while a document they've opened or changed has unsaved changes.
         let plugin_screens: Vec<String> = self
             .plugins
             .iter()
-            .flat_map(Plugins::screens)
-            .map(|(_, screen)| format!("🔌 {}", screen.title))
+            .flat_map(|plugins| {
+                plugins.screens().enumerate().map(|(i, (_, screen))| {
+                    let dirty = if plugins.is_screen_dirty(i) { "*" } else { "" };
+                    format!("🔌 {}{dirty}", screen.title)
+                })
+            })
             .collect();
         // The menus take the bar's row; the main screens and Play go over it, in the middle and
         // at the right.
@@ -880,10 +911,12 @@ impl Editor {
                 let scenes = self.documents.iter().filter(|doc| doc.is_dirty());
                 let scripts = self.scripts.scripts().iter().filter(|s| s.is_dirty());
                 let songs = self.music.songs().iter().filter(|s| s.is_dirty());
+                let documents = self.plugins.iter().flat_map(Plugins::dirty_names);
                 scenes
                     .map(|doc| doc.name().to_owned())
                     .chain(scripts.map(|script| script.name().to_owned()))
                     .chain(songs.map(|song| song.name().to_owned()))
+                    .chain(documents)
                     .collect()
             }
         };
@@ -1241,7 +1274,8 @@ impl Game for Editor {
         if (changed || plugins_changed)
             && let Some(plugins) = &mut self.plugins
         {
-            plugins.reload();
+            plugins.reload_if_changed();
+            plugins.reload_documents();
         }
         if changed && let Some(project) = &mut self.project {
             project.rescan();
@@ -1610,6 +1644,9 @@ impl Game for Editor {
                 document.end_change();
             }
             self.music.end_changes();
+            if let Some(plugins) = &mut self.plugins {
+                plugins.end_changes();
+            }
         }
     }
 

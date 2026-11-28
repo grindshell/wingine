@@ -13,12 +13,19 @@
 //!     screens = {
 //!         items = { title = "Items", gui = function(ui, editor) ... end },
 //!     },
+//!     checks = {
+//!         ["*.items.luau"] = function(data) ... end,
+//!     },
 //! }
 //! ```
 //!
 //! A screen's `gui` lays it out with the `Ui` a game's `gui(ui)` gets, less the calls that would
-//! restyle the editor, and the `editor` API: `editor.print(...)` writes to Output, and
-//! `editor.redraw()` asks for another frame, as the editor draws only when something changes.
+//! restyle the editor, and the `editor` API: `editor.print(...)` writes to Output,
+//! `editor.redraw()` asks for another frame, as the editor draws only when something changes, and
+//! `editor.open(path)` opens a file of the game's as a document to edit
+//! ([`plugin_documents`](crate::plugin_documents)). A check, by the pattern of the paths it
+//! checks, is given a document's data before each change the plugin makes to it, and returns
+//! why it's wrong, or nil.
 
 use std::{
     cell::{Cell, RefCell},
@@ -36,7 +43,10 @@ use wingine::{
     scene::Value,
 };
 
-use crate::docks::output::Level;
+use crate::{
+    docks::output::Level,
+    plugin_documents::{Documents, Handle, ScreenKey},
+};
 
 /// The version of the editor's API for plugins. A plugin written for a newer one isn't loaded.
 pub const API: u32 = 1;
@@ -48,7 +58,16 @@ pub const FOLDER: &str = ".editor";
 const TRUSTED: &str = "trusted_folders";
 
 /// What a plugin's table may hold.
-const FIELDS: [&str; 3] = ["name", "api", "screens"];
+const FIELDS: [&str; 4] = ["name", "api", "screens", "checks"];
+
+/// What `plugin.luau` says a plugin adds.
+struct Declared {
+    name: String,
+    /// Its screens, with what lays out each.
+    screens: Vec<(Screen, Function)>,
+    /// Its checks, by the pattern of the paths they check.
+    checks: Vec<(String, Function)>,
+}
 
 /// Whether the game's plugins may run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,7 +98,14 @@ pub struct Plugins {
     messages: Rc<RefCell<Vec<(Level, String)>>>,
     /// Whether a plugin has asked for another frame.
     redraw: Rc<Cell<bool>>,
+    /// The files plugins edit, which outlast the plugins as they load again.
+    documents: Rc<RefCell<Documents>>,
+    /// The game's Luau files, as of when the plugins last loaded.
+    luau: Option<LuauFiles>,
 }
+
+/// The sizes and modified times of Luau files, by their paths in the game's folder.
+type LuauFiles = BTreeMap<String, (u64, Option<std::time::SystemTime>)>;
 
 /// A plugin, loaded or failing to.
 pub struct Plugin {
@@ -119,7 +145,76 @@ impl Plugins {
             stale: true,
             messages: Rc::default(),
             redraw: Rc::default(),
+            documents: Rc::new(RefCell::new(Documents::new(folder))),
+            luau: None,
         }
+    }
+
+    /// The files plugins edit.
+    pub fn documents(&self) -> std::cell::Ref<'_, Documents> {
+        self.documents.borrow()
+    }
+
+    /// The key of the screen at `index` among [`Plugins::screens`], which changes from it are
+    /// kept under.
+    pub fn screen_key(&self, index: usize) -> Option<ScreenKey> {
+        let (plugin, screen) = self.screens().nth(index)?;
+        Some(format!("{}:{}", plugin.folder, screen.id))
+    }
+
+    /// Undoes the last change made from the screen at `index`.
+    pub fn undo(&mut self, index: usize) {
+        if let Some(key) = self.screen_key(index) {
+            self.documents.borrow_mut().undo(&key);
+        }
+    }
+
+    /// Makes the last change undone from the screen at `index` again.
+    pub fn redo(&mut self, index: usize) {
+        if let Some(key) = self.screen_key(index) {
+            self.documents.borrow_mut().redo(&key);
+        }
+    }
+
+    /// Ends the changes being made to documents, as a frame ends with nothing held or typed.
+    pub fn end_changes(&mut self) {
+        self.documents.borrow_mut().end_changes();
+    }
+
+    /// Saves the documents the screen at `index` has opened or changed, or every one with
+    /// unsaved changes.
+    pub fn save(&mut self, index: Option<usize>) {
+        let key = index.and_then(|index| self.screen_key(index));
+        if index.is_some() && key.is_none() {
+            return;
+        }
+        self.documents.borrow_mut().save_all(key.as_deref());
+    }
+
+    /// Whether any document has unsaved changes.
+    pub fn is_dirty(&self) -> bool {
+        self.documents.borrow().is_dirty()
+    }
+
+    /// Whether a document the screen at `index` has opened or changed has unsaved changes.
+    pub fn is_screen_dirty(&self, index: usize) -> bool {
+        self.screen_key(index)
+            .is_some_and(|key| self.documents.borrow().is_screen_dirty(&key))
+    }
+
+    /// The names of the documents with unsaved changes, for asking whether to save them.
+    pub fn dirty_names(&self) -> Vec<String> {
+        let documents = self.documents.borrow();
+        let dirty = documents
+            .documents()
+            .iter()
+            .filter(|document| document.is_dirty());
+        dirty.map(|document| document.name().to_owned()).collect()
+    }
+
+    /// Reads documents again whose files changed on disk, as the game's folder changes.
+    pub fn reload_documents(&mut self) {
+        self.documents.borrow_mut().reload_changed();
     }
 
     /// The plugins' folders, as paths in the game's folder, such as `.editor/story`.
@@ -140,6 +235,29 @@ impl Plugins {
     pub fn reload(&mut self) {
         self.found = find(&self.folder);
         self.stale = true;
+    }
+
+    /// Loads the plugins again, as [`Plugins::reload`] does, if a Luau file in the game's folder,
+    /// theirs included, has changed since they last loaded: one of the modules they may read, but
+    /// not a document they edit, whose changes they see as they ask for its data.
+    pub fn reload_if_changed(&mut self) {
+        let now = luau_files(&self.folder);
+        let documents = self.documents.borrow();
+        let read = |files: &LuauFiles| {
+            files
+                .iter()
+                .filter(|(path, _)| documents.get(path).is_none())
+                .map(|(path, file)| (path.clone(), *file))
+                .collect::<Vec<_>>()
+        };
+        let changed = self
+            .luau
+            .as_ref()
+            .is_none_or(|then| read(then) != read(&now));
+        drop(documents);
+        if changed {
+            self.reload();
+        }
     }
 
     /// Trusts the game's folder, as the person asked, remembering it in `ctx`'s saves, and runs
@@ -190,20 +308,19 @@ impl Plugins {
     /// Loads every plugin found, each in a VM of its own, in place of those loaded before. One
     /// that fails keeps the screens it had, which show why.
     fn load(&mut self, ctx: &Context) {
+        self.luau = Some(luau_files(&self.folder));
         let before = std::mem::take(&mut self.loaded);
         self.loaded = self
             .found
             .iter()
             .map(|folder| {
                 let before = before.iter().find(|plugin| plugin.folder == *folder);
-                let plugin = Plugin::load(
-                    ctx,
-                    &self.folder,
-                    folder,
-                    before,
-                    &self.messages,
-                    &self.redraw,
-                );
+                let shared = Shared {
+                    messages: &self.messages,
+                    redraw: &self.redraw,
+                    documents: &self.documents,
+                };
+                let plugin = Plugin::load(ctx, &self.folder, folder, before, shared);
                 let name = &plugin.name;
                 let message = match &plugin.state {
                     Err(err) => Some((Level::Error, format!("The plugin {name} failed: {err}"))),
@@ -238,7 +355,11 @@ impl Plugins {
             ui.weak("The plugin that added this screen isn't loaded.");
             return;
         };
+        let key = self.screen_key(index).expect("the screen was just found");
+        self.conflict_bar(ui, &key);
         let plugin = &mut self.loaded[p];
+        // Changes made as it's laid out are the screen's, to undo from it.
+        self.documents.borrow_mut().set_screen(Some(key));
         let result = match &plugin.state {
             Ok(running) => running
                 .vm
@@ -250,9 +371,10 @@ impl Plugins {
                 .map_err(|err| err.to_string()),
             Err(err) => {
                 show_error(ui, &plugin.name, err);
-                return;
+                Ok(())
             }
         };
+        self.documents.borrow_mut().set_screen(None);
         if let Err(err) = result {
             let name = &plugin.name;
             self.messages
@@ -263,9 +385,43 @@ impl Plugins {
         }
     }
 
-    /// What plugins have written to Output since this was last asked.
+    /// Asks, over the screen `key`, what to do about each document it has opened or changed
+    /// whose file changed on disk while it had unsaved changes, so neither is lost unless the
+    /// person chooses.
+    fn conflict_bar(&mut self, ui: &mut egui::Ui, key: &str) {
+        let conflicts = self.documents.borrow().conflicts(key);
+        for path in conflicts {
+            let mut answer = None;
+            egui::Frame::group(ui.style())
+                .fill(ui.visuals().extreme_bg_color)
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.colored_label(
+                            ui.visuals().warn_fg_color,
+                            format!("{path} changed on disk, and has unsaved changes here."),
+                        );
+                        if ui.button("Replace the File").clicked() {
+                            answer = Some(true);
+                        }
+                        if ui.button("Read It Again").clicked() {
+                            answer = Some(false);
+                        }
+                    });
+                });
+            let mut documents = self.documents.borrow_mut();
+            match answer {
+                Some(true) => documents.replace(&path),
+                Some(false) => documents.read_again(&path),
+                None => {}
+            }
+        }
+    }
+
+    /// What plugins and their documents have written to Output since this was last asked.
     pub fn take_messages(&self) -> Vec<(Level, String)> {
-        std::mem::take(&mut self.messages.borrow_mut())
+        let mut messages = std::mem::take(&mut *self.messages.borrow_mut());
+        messages.extend(self.documents.borrow_mut().take_messages());
+        messages
     }
 
     /// Whether a plugin has asked for another frame since this was last asked.
@@ -274,17 +430,26 @@ impl Plugins {
     }
 }
 
+/// What every plugin shares with the editor.
+#[derive(Clone, Copy)]
+struct Shared<'a> {
+    /// What plugins write to Output.
+    messages: &'a Rc<RefCell<Vec<(Level, String)>>>,
+    /// Whether a plugin has asked for another frame.
+    redraw: &'a Rc<Cell<bool>>,
+    documents: &'a Rc<RefCell<Documents>>,
+}
+
 impl Plugin {
-    /// Loads the plugin in `folder`, a folder of the game's in `game`, sending what it prints
-    /// to `messages`, and noting in `redraw` when it asks for a frame. If it fails, it keeps the
-    /// name and screens it had `before`, if it was loaded before.
+    /// Loads the plugin in `folder`, a folder of the game's in `game`, giving it what it shares
+    /// with the editor. If it fails, it keeps the name and screens it had `before`, if it was
+    /// loaded before.
     fn load(
         ctx: &Context,
         game: &Path,
         folder: &str,
         before: Option<&Plugin>,
-        messages: &Rc<RefCell<Vec<(Level, String)>>>,
-        redraw: &Rc<Cell<bool>>,
+        shared: Shared<'_>,
     ) -> Self {
         let mut plugin = Self {
             folder: folder.to_owned(),
@@ -310,13 +475,12 @@ impl Plugin {
                         ));
                     }
                 };
-                let (name, screens) =
-                    read_plugin(&table).map_err(|err| format!("{path}: {err}"))?;
-                plugin.name = name.clone();
-                let (screens, guis) = screens.into_iter().unzip();
+                let declared = read_plugin(&table).map_err(|err| format!("{path}: {err}"))?;
+                plugin.name = declared.name.clone();
+                let (screens, guis) = declared.screens.into_iter().unzip();
                 plugin.screens = screens;
-                let editor =
-                    editor_api(vm.lua(), &name, messages, redraw).map_err(|err| err.to_string())?;
+                let editor = editor_api(vm.lua(), &declared.name, declared.checks, shared)
+                    .map_err(|err| err.to_string())?;
                 Ok(Running { vm, editor, guis })
             });
         plugin.state = loaded;
@@ -329,9 +493,8 @@ impl Plugin {
     }
 }
 
-/// The name of the plugin whose `plugin.luau` returned `table`, and its screens, with what lays
-/// out each.
-fn read_plugin(table: &Table) -> Result<(String, Vec<(Screen, Function)>), String> {
+/// What the plugin whose `plugin.luau` returned `table` adds.
+fn read_plugin(table: &Table) -> Result<Declared, String> {
     let err = |err: mlua::Error| err.to_string();
     for pair in table.pairs::<LuaValue, LuaValue>() {
         let (key, _) = pair.map_err(err)?;
@@ -373,18 +536,54 @@ fn read_plugin(table: &Table) -> Result<(String, Vec<(Screen, Function)>), Strin
             screens.insert(id.clone(), (Screen { id, title }, gui));
         }
     }
-    Ok((name, screens.into_values().collect()))
+    let mut checks = Vec::new();
+    let listed: Option<Table> = table
+        .get("checks")
+        .map_err(|err| format!("`checks`: {err}"))?;
+    if let Some(listed) = listed {
+        for pair in listed.pairs::<String, Function>() {
+            checks.push(pair.map_err(|err| format!("`checks`: {err}"))?);
+        }
+    }
+    checks.sort_by(|(a, _), (b, _)| a.cmp(b));
+    Ok(Declared {
+        name,
+        screens: screens.into_values().collect(),
+        checks,
+    })
 }
 
-/// The `editor` the functions of the plugin `name` in `lua` are given: what they can ask of the
-/// editor.
+/// The `editor` the functions of the plugin `name` in `lua` are given, with its `checks`: what
+/// they can ask of the editor.
 fn editor_api(
     lua: &mlua::Lua,
     name: &str,
-    messages: &Rc<RefCell<Vec<(Level, String)>>>,
-    redraw: &Rc<Cell<bool>>,
+    checks: Vec<(String, Function)>,
+    shared: Shared<'_>,
 ) -> mlua::Result<Table> {
+    let Shared {
+        messages,
+        redraw,
+        documents,
+    } = shared;
     let editor = lua.create_table()?;
+    editor.set("open", {
+        let documents = Rc::clone(documents);
+        let messages = Rc::clone(messages);
+        let checks = Rc::new(checks);
+        lua.create_function(move |_, path: String| {
+            let path = documents
+                .borrow_mut()
+                .open(&path)
+                .map_err(mlua::Error::runtime)?;
+            Ok(Handle {
+                path,
+                documents: Rc::clone(&documents),
+                checks: Rc::clone(&checks),
+                messages: Rc::clone(&messages),
+            })
+        })?
+    })?;
     editor.set("print", {
         let messages = Rc::clone(messages);
         let name = name.to_owned();
@@ -433,6 +632,36 @@ fn find(folder: &Path) -> Vec<String> {
         .collect();
     found.sort();
     found
+}
+
+/// The Luau files in `folder`, eight folders deep, those in folders whose names start with `.`
+/// included, by their paths in it, with `/` between folders.
+fn luau_files(folder: &Path) -> LuauFiles {
+    fn visit(path: &Path, at: &str, depth: usize, files: &mut LuauFiles) {
+        let Ok(read) = fs::read_dir(path) else {
+            return;
+        };
+        for entry in read.filter_map(Result::ok) {
+            let (Ok(meta), Ok(name)) = (entry.metadata(), entry.file_name().into_string()) else {
+                continue;
+            };
+            let inside = if at.is_empty() {
+                name.clone()
+            } else {
+                format!("{at}/{name}")
+            };
+            if meta.is_dir() {
+                if depth < 8 {
+                    visit(&entry.path(), &inside, depth + 1, files);
+                }
+            } else if name.ends_with(".luau") {
+                files.insert(inside, (meta.len(), meta.modified().ok()));
+            }
+        }
+    }
+    let mut files = LuauFiles::new();
+    visit(folder, "", 0, &mut files);
+    files
 }
 
 /// `folder` made canonical, as trust remembers it.
