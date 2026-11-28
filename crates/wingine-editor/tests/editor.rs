@@ -742,6 +742,53 @@ fn files_a_plugin_opens_open_in_tabs_of_its_screen() {
 }
 
 #[test]
+fn a_screen_s_tabs_scroll_rather_than_widen_it() {
+    let folder = copy_of("rpg", "plugins_many_tabs");
+    let plugin = folder.join(".editor/cards");
+    fs::create_dir_all(&plugin).unwrap();
+    fs::write(
+        plugin.join("plugin.luau"),
+        "return { name = 'Cards', api = 1, opens = { ['*.card.luau'] = 'cards' }, screens = { \
+         cards = { title = 'Cards', gui = function(ui) ui:progress(0.5, { label = 'Room' }) end } } }",
+    )
+    .unwrap();
+    let cards = folder.join("cards");
+    fs::create_dir_all(&cards).unwrap();
+    let names: Vec<_> = (1..=12)
+        .map(|i| format!("cards/a-card-with-a-long-name-{i}.card.luau"))
+        .collect();
+    for name in &names {
+        fs::write(folder.join(name), "return {}").unwrap();
+    }
+    let mut simulation = editor(Some(folder));
+    simulation.run_frames(2);
+    simulation.click_gui("Trust Folder");
+    simulation.run_frames(2);
+    let room = |simulation: &Simulation<Editor>| simulation.gui_rect("Room").expect("the bar");
+    simulation.game_mut().open_in_plugin(&names[0]).unwrap();
+    simulation.run_frames(4);
+    let one = room(&simulation);
+
+    // More tabs than fit across leave the screen as wide as it was.
+    for name in &names[1..] {
+        simulation.game_mut().open_in_plugin(name).unwrap();
+        simulation.run_frames(4);
+    }
+    let many = room(&simulation);
+    assert!((many.w - one.w).abs() < 1.0, "{one:?} became {many:?}");
+
+    // And the tab of the file opened last scrolls into view.
+    simulation.run_frames(30);
+    let last = simulation
+        .gui_rect("a-card-with-a-long-name-12.card.luau")
+        .expect("its tab");
+    assert!(
+        last.x + last.w <= many.x + many.w + 1.0,
+        "{last:?} is past {many:?}"
+    );
+}
+
+#[test]
 fn plugins_are_kept_from_the_game_and_the_editor() {
     let folder = copy_of("rpg", "plugins_kept");
     let outside = folder.with_file_name("plugins_kept_outside.luau");

@@ -407,7 +407,8 @@ return {
   FileSystem dock, by patterns of paths in the game's folder, `*` standing for any run of
   characters: `opens = { ["*.card.luau"] = "cards" }`. The file opens in a tab of the screen,
   whose `gui` is given its document; the screen as the top bar opens it shows no file, and its
-  `gui` is given nil. Where patterns of more than one screen match a file, the longest wins. The
+  `gui` is given nil. More tabs than fit across scroll sideways, by the mouse wheel too, and the
+  row scrolls to the tab shown as it changes. Where patterns of more than one screen match a file, the longest wins. The
   file's menu in the dock still opens it in the Script screen, **Open as a Script**, as one that
   isn't plain values needs to be.
 

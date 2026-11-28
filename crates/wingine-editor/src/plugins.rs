@@ -90,6 +90,9 @@ struct Tabs {
     files: Vec<String>,
     /// The file shown, or none for the screen as the top bar opens it.
     shown: Option<String>,
+    /// The tab last scrolled into view, so that the row scrolls to the one shown as that changes,
+    /// and otherwise stays where it's scrolled to.
+    revealed: Option<Option<String>>,
 }
 
 /// Whether the game's plugins may run.
@@ -317,41 +320,59 @@ impl Plugins {
         };
         let mut show = None;
         let mut close = None;
-        ui.horizontal(|ui| {
-            let own = format!("{title}{}", dirty(&key));
-            if ui.selectable_label(tabs.shown.is_none(), own).clicked() {
-                show = Some(None);
-            }
-            ui.separator();
-            for path in &tabs.files {
-                let name = path.rsplit('/').next().unwrap_or(path);
-                let is_dirty = documents.get(path).is_some_and(|doc| doc.is_dirty());
-                let name = if is_dirty {
-                    format!("{name}*")
-                } else {
-                    name.to_owned()
-                };
-                let shown = tabs.shown.as_ref() == Some(path);
-                let label = ui.selectable_label(shown, name).on_hover_text(path);
-                if label.clicked() {
-                    show = Some(Some(path.clone()));
-                }
-                if ui
-                    .small_button("✖")
-                    .on_hover_text("Close the file")
-                    .clicked()
-                {
-                    close = Some(path.clone());
-                }
-                ui.separator();
-            }
+        let reveal = tabs.revealed.as_ref() != Some(&tabs.shown);
+        // In a strip that scrolls sideways, by the wheel too, as more tabs than fit across would
+        // otherwise widen the row, and the screen under it with the row.
+        ui.scope(|ui| {
+            ui.style_mut().always_scroll_the_only_direction = true;
+            egui::ScrollArea::horizontal()
+                .id_salt(("plugin tabs", &key))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let own = format!("{title}{}", dirty(&key));
+                        let label = ui.selectable_label(tabs.shown.is_none(), own);
+                        if label.clicked() {
+                            show = Some(None);
+                        }
+                        if reveal && tabs.shown.is_none() {
+                            label.scroll_to_me(None);
+                        }
+                        ui.separator();
+                        for path in &tabs.files {
+                            let name = path.rsplit('/').next().unwrap_or(path);
+                            let is_dirty = documents.get(path).is_some_and(|doc| doc.is_dirty());
+                            let name = if is_dirty {
+                                format!("{name}*")
+                            } else {
+                                name.to_owned()
+                            };
+                            let shown = tabs.shown.as_ref() == Some(path);
+                            let label = ui.selectable_label(shown, name).on_hover_text(path);
+                            if label.clicked() {
+                                show = Some(Some(path.clone()));
+                            }
+                            let closing = ui.small_button("✖").on_hover_text("Close the file");
+                            if closing.clicked() {
+                                close = Some(path.clone());
+                            }
+                            // Its close button with it.
+                            if reveal && shown {
+                                label.union(closing).scroll_to_me(None);
+                            }
+                            ui.separator();
+                        }
+                    });
+                });
         });
         ui.separator();
         drop(documents);
-        if let Some(shown) = show
-            && let Some(tabs) = self.tabs.get_mut(&key)
-        {
-            tabs.shown = shown;
+        if let Some(tabs) = self.tabs.get_mut(&key) {
+            if reveal {
+                tabs.revealed = Some(tabs.shown.clone());
+            }
+            if let Some(shown) = show {
+                tabs.shown = shown;
+            }
         }
         close
     }
