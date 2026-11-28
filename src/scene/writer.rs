@@ -81,10 +81,22 @@ pub(super) fn write_tileset(tileset: &TilesetFile) -> Result<String, String> {
     Ok(writer.out)
 }
 
-/// `value` as the text of a file that returns it, as a save file holds data, or why it can't be
-/// written: only finite numbers can.
+/// How wide a line [`write_value`] writes may be, its indent and its comma counted, before a
+/// table is spread over lines of its own or a string is written in parts.
+const WIDTH: usize = 100;
+
+/// `value` as the text of a file that returns it, as a save file or an editor plugin's document
+/// holds data, or why it can't be written: only finite numbers can.
+///
+/// The layout is canonical, as scene files' is, but compact, since what it holds has no fields
+/// of its own to line up: a table goes on one line where it fits in [`WIDTH`] columns, and on a
+/// line for each entry where it doesn't, a table with strings for keys in their order; and a
+/// string too long to fit is written in parts at its spaces, joined with `..`, a line each.
 pub(crate) fn write_value(value: &Value) -> Result<String, String> {
-    let mut writer = Writer::default();
+    let mut writer = Writer {
+        compact: true,
+        ..Writer::default()
+    };
     writer.out.push_str("return ");
     writer.value(value)?;
     writer.out.push('\n');
@@ -95,6 +107,8 @@ pub(crate) fn write_value(value: &Value) -> Result<String, String> {
 pub(crate) struct Writer {
     pub(crate) out: String,
     depth: usize,
+    /// Whether values are written in [`write_value`]'s compact layout, rather than scene files'.
+    compact: bool,
 }
 
 impl Writer {
@@ -925,6 +939,9 @@ impl Writer {
     }
 
     fn value(&mut self, value: &Value) -> Result<(), String> {
+        if self.compact {
+            return self.compact_value(value);
+        }
         match value {
             Value::Bool(value) => self.out.push_str(if *value { "true" } else { "false" }),
             Value::Number(number) => {
@@ -966,6 +983,111 @@ impl Writer {
         }
         Ok(())
     }
+
+    /// `value` in [`write_value`]'s layout: on the line it starts on, if it fits there.
+    fn compact_value(&mut self, value: &Value) -> Result<(), String> {
+        match value {
+            Value::String(string) => self.string(string),
+            Value::List(items) if !items.is_empty() && !self.fits(value) => {
+                self.open();
+                for (i, item) in items.iter().enumerate() {
+                    self.indent();
+                    self.value(item)
+                        .map_err(|err| format!("item {}: {err}", i + 1))?;
+                    self.end_field();
+                }
+                self.close();
+            }
+            Value::Map(map) if !map.is_empty() && !self.fits(value) => self.map(map)?,
+            _ => self.out.push_str(&inline(value)?),
+        }
+        Ok(())
+    }
+
+    /// How many characters the line being written has so far.
+    fn column(&self) -> usize {
+        let start = self.out.rfind('\n').map_or(0, |end| end + 1);
+        self.out[start..].chars().count()
+    }
+
+    /// Whether `value`, written on one line, fits on the line being written, with a comma after.
+    /// One that can't be written doesn't, so that writing it in full says where it's wrong.
+    fn fits(&self, value: &Value) -> bool {
+        inline(value).is_ok_and(|line| self.column() + line.chars().count() < WIDTH)
+    }
+
+    /// `text`, quoted, and if it's too long for the line, in parts at its spaces, each on a line
+    /// of its own after the first, joined with `..`. A word too long for a line has one to itself.
+    fn string(&mut self, text: &str) {
+        let whole = quoted(text);
+        if self.column() + whole.chars().count() < WIDTH {
+            self.out.push_str(&whole);
+            return;
+        }
+        let continued = (self.depth + 1) * 4 + ".. ".len();
+        let mut room = WIDTH.saturating_sub(self.column() + 1);
+        let mut part = String::new();
+        let mut first = true;
+        for word in text.split_inclusive(' ') {
+            let longer = format!("{part}{word}");
+            if !part.is_empty() && quoted(&longer).chars().count() > room {
+                self.part(&part, first);
+                first = false;
+                room = WIDTH.saturating_sub(continued + 1);
+                part = word.to_owned();
+            } else {
+                part = longer;
+            }
+        }
+        self.part(&part, first);
+    }
+
+    /// A part of a string [`Writer::string`] writes: the first where the string starts, the
+    /// rest on lines of their own.
+    fn part(&mut self, part: &str, first: bool) {
+        if !first {
+            self.out.push('\n');
+            self.depth += 1;
+            self.indent();
+            self.depth -= 1;
+            self.out.push_str(".. ");
+        }
+        self.out.push_str(&quoted(part));
+    }
+}
+
+/// `value` on one line, as [`write_value`] writes a table that fits, or why it can't be written.
+fn inline(value: &Value) -> Result<String, String> {
+    Ok(match value {
+        Value::Bool(value) => (if *value { "true" } else { "false" }).to_owned(),
+        Value::Number(number) => {
+            if !number.is_finite() {
+                return Err(format!(
+                    "{number} can't be written: files hold only finite numbers"
+                ));
+            }
+            format!("{number}")
+        }
+        Value::String(string) => quoted(string),
+        Value::List(items) if items.is_empty() => "{}".to_owned(),
+        Value::List(items) => {
+            let items = items.iter().map(inline).collect::<Result<Vec<_>, _>>()?;
+            format!("{{ {} }}", items.join(", "))
+        }
+        Value::Map(map) if map.is_empty() => "{}".to_owned(),
+        Value::Map(map) => {
+            let mut fields = Vec::with_capacity(map.len());
+            for (key, value) in map {
+                let key = if is_identifier(key) {
+                    key.clone()
+                } else {
+                    format!("[{}]", quoted(key))
+                };
+                fields.push(format!("{key} = {}", inline(value)?));
+            }
+            format!("{{ {} }}", fields.join(", "))
+        }
+    })
 }
 
 /// `value` written so Luau reads it back as the same `f32`, if it's finite.
@@ -1094,6 +1216,50 @@ mod tests {
 
     fn parse(source: &str) -> SceneFile {
         SceneFile::parse(source, "test.scene.luau").unwrap()
+    }
+
+    #[test]
+    fn plain_values_are_written_compactly() {
+        // What fits on a line stays on it.
+        let small = Value::parse("return { b = { 'x', 'y' }, a = 1, ['a b'] = {} }", "a.luau");
+        assert_eq!(
+            write_value(&small.unwrap()).unwrap(),
+            "return { a = 1, [\"a b\"] = {}, b = { \"x\", \"y\" } }\n"
+        );
+
+        // What doesn't is spread over lines, and a long string is written in parts.
+        let source = r#"return {
+            beat = "intro",
+            scenes = {
+                pier = {
+                    title = "Lowbrine's Pier",
+                    text = "The boat at Lowbrine's pier gave you pause, but the boatman assured you that it was seaworthy. That he had made the trip to the far shore plenty of times.",
+                    choices = { { label = "Continue", go = "waking" } },
+                },
+            },
+            rows = { "xxxxxxxxxxxxxxx", "xu.bx...xf.V.fx", "x...+.1.+..A..x", "xr..x...xO.5.Ox", "x.x.xxxxxxxxxxx" },
+        }"#;
+        let value = Value::parse(source, "intro.story.luau").unwrap();
+        let written = write_value(&value).unwrap();
+        for line in written.lines() {
+            assert!(line.chars().count() <= WIDTH, "{line}");
+        }
+        assert!(written.contains("\n    beat = \"intro\",\n"), "{written}");
+        assert!(
+            written.contains(
+                "\n            choices = { { go = \"waking\", label = \"Continue\" } },\n"
+            ),
+            "{written}"
+        );
+        assert!(
+            written.contains("\n        \"xu.bx...xf.V.fx\",\n"),
+            "{written}"
+        );
+        assert!(written.contains("\n                .. \""), "{written}");
+        // It reads back the same, and writes the same again.
+        let again = Value::parse(&written, "intro.story.luau").unwrap();
+        assert_eq!(again, value);
+        assert_eq!(write_value(&again).unwrap(), written);
     }
 
     #[test]

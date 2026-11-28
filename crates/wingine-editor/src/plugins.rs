@@ -441,14 +441,20 @@ impl Plugins {
 
     /// Loads the plugins again, as [`Plugins::reload`] does, if a Luau file in the game's folder,
     /// theirs included, has changed since they last loaded: one of the modules they may read, but
-    /// not a document they edit, whose changes they see as they ask for its data.
+    /// not a document they edit, whose changes they see as they ask for its data, unless one of
+    /// them required it as a module too, as a story's screen may require the story whose files it
+    /// edits.
     pub fn reload_if_changed(&mut self) {
         let now = luau_files(&self.folder);
         let documents = self.documents.borrow();
+        let required = |path: &str| {
+            let mut running = (self.loaded.iter()).filter_map(|plugin| plugin.state.as_ref().ok());
+            running.any(|running| running.vm.required(path))
+        };
         let read = |files: &LuauFiles| {
             files
                 .iter()
-                .filter(|(path, _)| documents.get(path).is_none())
+                .filter(|(path, _)| documents.get(path).is_none() || required(path))
                 .map(|(path, file)| (path.clone(), *file))
                 .collect::<Vec<_>>()
         };

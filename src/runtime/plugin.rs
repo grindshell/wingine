@@ -12,7 +12,10 @@
 //! plugin included, is stopped if it runs too long, and the VM fails one that takes too much
 //! memory.
 
+use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::{
     Arc,
     atomic::{AtomicU32, Ordering},
@@ -52,6 +55,8 @@ pub struct PluginVm {
     scripts: Scripts,
     /// How many times the call running has been interrupted.
     interrupts: Arc<AtomicU32>,
+    /// The modules it has required, by their paths in the game's folder.
+    required: Rc<RefCell<BTreeSet<String>>>,
 }
 
 impl PluginVm {
@@ -62,6 +67,7 @@ impl PluginVm {
         let vm = Self {
             scripts: Scripts::new()?,
             interrupts: Arc::default(),
+            required: Rc::default(),
         };
         let lua = vm.lua();
         let lent = Lent::for_plugin();
@@ -91,8 +97,8 @@ impl PluginVm {
         gui::register(lua, &lent, folder)?;
 
         let chunk = format!("@{path}");
-        let files =
-            FsRequirer::rooted(Default::default(), folder).map_err(|source| Error::ReadFile {
+        let files = FsRequirer::rooted(Default::default(), folder, Rc::clone(&vm.required))
+            .map_err(|source| Error::ReadFile {
                 path: folder.to_owned(),
                 source,
             })?;
@@ -124,6 +130,12 @@ impl PluginVm {
         let main = load_script(lua, &source, chunk, None, None)?;
         let returned = vm.call(&main, ())?;
         Ok((vm, returned))
+    }
+
+    /// Whether the plugin has required the module at `path` in the game's folder, with `/`
+    /// between folders, as it may a game's own modules.
+    pub fn required(&self, path: &str) -> bool {
+        self.required.borrow().contains(path)
     }
 
     /// The VM, for making the functions and tables the editor gives its plugin.

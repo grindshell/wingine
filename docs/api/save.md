@@ -6,8 +6,9 @@ A game keeps any number of saves, each with a name of letters, digits, `_` and `
 `"progress"` or `"slot-2"`, but not a name Windows keeps for a device, such as `"con"`, `"nul"` or
 `"com1"`, on any system, so saves work on every one. A save holds plain data: a boolean, number,
 string, or table of them, where a table is a list or has strings for keys, nested up to 200 deep. That's what a scene's
-props hold, and saves are files of Luau like scene files, written the same way, so they're easy to
-read.
+props hold, and saves are files of Luau like scene files, so they're easy to read: a table on one
+line where it fits in 100 columns, and an entry to a line where it doesn't, as the editor writes
+[plugins' documents](../editor.md#documents).
 
 Everything in `save` works any time.
 

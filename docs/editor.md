@@ -420,9 +420,12 @@ the game's as a document to edit.
 
 A document is a file of plain values, by its path in the game's folder: booleans, finite numbers,
 strings, and tables that are lists or have strings for keys, read with nothing in scope, as a
-scene file is, and written in the canonical layout saves are. The editor holds one for each file,
-shared by every plugin, and keeps it as plugins load again, unsaved changes and all. A file that
-isn't there yet is an empty table until it's saved.
+scene file is, and written in the canonical layout saves are: a table on one line where it fits
+in 100 columns, and an entry to a line where it doesn't, a table with strings for keys in their
+order; and a string too long for its line in parts at its spaces, joined with `..`, a line each.
+So writing a document gives the same text each time, and a change changes the lines it's on. The
+editor holds one for each file, shared by every plugin, and keeps it as plugins load again,
+unsaved changes and all. A file that isn't there yet is an empty table until it's saved.
 
 ```lua
 local layout = editor.open(".editor/story/layout.luau")
@@ -473,7 +476,9 @@ plugin runs in a Luau VM of its own, kept from the rest of the editor:
   and so is a plugin that takes more than 256 MiB.
 
 Plugins load again whenever a Luau file in the game's folder changes, `.editor` included, but for
-their documents, so a plugin that reads the game's modules shows them as they're saved. A plugin that fails to load, or whose
+their documents, so a plugin that reads the game's modules shows them as they're saved. A document
+a plugin has required as a module too, as a screen of a game's story may require the story whose
+files it edits, loads them again as it's saved. A plugin that fails to load, or whose
 screen fails, stops, and Output and its screens say why, naming the file and line, until it loads
 again. **Project > Read Files Again** loads every plugin again too.
 

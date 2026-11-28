@@ -10,7 +10,7 @@
 
 use std::{
     cell::RefCell,
-    collections::{HashMap, VecDeque},
+    collections::{BTreeSet, HashMap, VecDeque},
     env,
     path::{Component, Path, PathBuf},
     rc::Rc,
@@ -81,6 +81,8 @@ pub(super) struct FsRequirer {
     /// are from it, rather than the current folder, and a module or config outside it isn't
     /// read.
     root: Option<PathBuf>,
+    /// The modules read from that folder, by their paths in it, with `/` between folders.
+    read: Rc<RefCell<BTreeSet<String>>>,
     /// The module's path, made absolute, which needn't be a file.
     abs_path: PathBuf,
     /// The module's path as the requiring chunk's name gave it, which names the module's chunk.
@@ -101,6 +103,7 @@ impl FsRequirer {
             lookups,
             bytecode,
             root: None,
+            read: Rc::default(),
             abs_path: PathBuf::new(),
             rel_path: PathBuf::new(),
             resolved_path: None,
@@ -109,11 +112,17 @@ impl FsRequirer {
 
     /// A requirer kept to `folder`, as an editor plugin's is: chunks named by paths relative to
     /// the folder require from there, and modules and configs are read only if they're in it,
-    /// once every link on the way is followed.
+    /// once every link on the way is followed. It adds each module it reads to `read`, by its
+    /// path in the folder, with `/` between folders.
     #[cfg(feature = "egui")]
-    pub(super) fn rooted(lookups: Lookups, folder: &Path) -> std::io::Result<Self> {
+    pub(super) fn rooted(
+        lookups: Lookups,
+        folder: &Path,
+        read: Rc<RefCell<BTreeSet<String>>>,
+    ) -> std::io::Result<Self> {
         Ok(Self {
             root: Some(files::canonicalize(folder)?),
+            read,
             ..Self::new(lookups, None)
         })
     }
@@ -291,13 +300,18 @@ impl Require for FsRequirer {
             .ok_or_else(|| mlua::Error::runtime("there's no module here"))?;
         if let Some(root) = &self.root {
             let real = files::canonicalize(path).map_err(mlua::Error::external)?;
-            if !real.starts_with(root) {
+            let Ok(inside) = real.strip_prefix(root) else {
                 return Err(mlua::Error::runtime(format!(
                     "{} is outside the game's folder, and editor plugins can only require \
                      modules in it",
                     path.display()
                 )));
-            }
+            };
+            let names = inside
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy());
+            let inside = names.collect::<Vec<_>>().join("/");
+            self.read.borrow_mut().insert(inside);
         }
         let source = files::read(path).map_err(mlua::Error::external)?;
         let name = format!("@{}", self.rel_path.display());

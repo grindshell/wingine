@@ -505,10 +505,7 @@ fn plugins_edit_documents_with_undo_saving_and_conflicts() {
     control(&mut simulation, Key::S);
     simulation.run_frames(2);
     let a = folder.join("notes/a.luau");
-    assert_eq!(
-        fs::read_to_string(&a).unwrap(),
-        "return {\n    count = 1,\n}\n"
-    );
+    assert_eq!(fs::read_to_string(&a).unwrap(), "return { count = 1 }\n");
     assert!(folder.join("notes/b.luau").is_file());
     assert!(simulation.gui_rect("🔌 Notes").is_some());
     assert!(!simulation.game().has_unsaved_changes());
@@ -542,10 +539,7 @@ fn plugins_edit_documents_with_undo_saving_and_conflicts() {
     assert_eq!(fs::read_to_string(&a).unwrap(), "return { count = 20 }");
     simulation.click_gui("Replace the File");
     simulation.run_frames(2);
-    assert_eq!(
-        fs::read_to_string(&a).unwrap(),
-        "return {\n    count = 11,\n}\n"
-    );
+    assert_eq!(fs::read_to_string(&a).unwrap(), "return { count = 11 }\n");
 
     // A document with no unsaved changes is read again as its file changes, and a game opened
     // again reads its documents as they were saved.
@@ -566,11 +560,14 @@ fn plugins_edit_documents_with_undo_saving_and_conflicts() {
 }
 
 /// A plugin that opens cards, files of a kind, each in a tab of its screen, and one card in a
-/// screen of its own.
+/// screen of its own, and requires another as a module.
 const CARDS_PLUGIN: &str = r#"
+local deck = require("../../cards/deck.card")
+
 local function gui(ui, editor, doc)
     if doc == nil then
         ui:label("Double-click a card to open it.")
+        ui:label(`The deck has {deck.count}.`)
         return
     end
     ui:label(`Card {doc:path()}: {doc:data().count or 0}`)
@@ -633,6 +630,7 @@ fn files_a_plugin_opens_open_in_tabs_of_its_screen() {
     fs::write(cards.join("b.card.luau"), "return { count = 5 }").unwrap();
     fs::write(cards.join("big.card.luau"), "return {}").unwrap();
     fs::write(cards.join("bad.card.luau"), "return { count = }").unwrap();
+    fs::write(cards.join("deck.card.luau"), "return { count = 3 }").unwrap();
     let mut simulation = editor(Some(folder.clone()));
     simulation.run_frames(2);
     simulation.click_gui("Trust Folder");
@@ -682,10 +680,7 @@ fn files_a_plugin_opens_open_in_tabs_of_its_screen() {
     control(&mut simulation, Key::S);
     simulation.run_frames(2);
     let a = cards.join("a.card.luau");
-    assert_eq!(
-        fs::read_to_string(&a).unwrap(),
-        "return {\n    count = 2,\n}\n"
-    );
+    assert_eq!(fs::read_to_string(&a).unwrap(), "return { count = 2 }\n");
     assert!(simulation.gui_rect("🔌 Cards").is_some());
 
     // Closing a tab with unsaved changes asks first, and not saving drops them.
@@ -706,6 +701,15 @@ fn files_a_plugin_opens_open_in_tabs_of_its_screen() {
     let source = CARDS_PLUGIN.replace("`Card {", "`The card {");
     fs::write(plugin.join("plugin.luau"), source).unwrap();
     wait_for_gui(&mut simulation, "The card cards/b.card.luau: 5");
+
+    // A file it requires as a module as well as editing it loads it again once it's saved.
+    double_click_gui(&mut simulation, "deck.card.luau");
+    simulation.run_frames(2);
+    simulation.click_gui("Add to the Card");
+    simulation.run_frames(2);
+    control(&mut simulation, Key::S);
+    simulation.click_gui("Cards");
+    wait_for_gui(&mut simulation, "The deck has 4.");
 
     // The longest pattern that matches says which screen a file opens in.
     double_click_gui(&mut simulation, "big.card.luau");
