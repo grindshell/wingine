@@ -27,7 +27,8 @@
 //! The module holds these built-ins, and `print` is a global:
 //!
 //! - `wait(seconds)` pauses the task for `seconds` of game time. Without an argument, it waits
-//!   for the next frame.
+//!   for the next frame. A time that isn't a number fails the task, `nan` among them, as a wait
+//!   on `nan` would never be over.
 //! - `wait_until(condition)` pauses the task until `condition()` returns true, checking once a
 //!   frame. Games use it to make their own functions wait, such as dialogue that waits for the
 //!   player to close it.
@@ -341,6 +342,10 @@ local api = {}
 function api.wait(seconds: number?)
     -- As arithmetic, so a time that isn't a number fails here, as it did when tasks counted it.
     local seconds = (seconds or 0) - 0
+    -- `nan` is a number, which the arithmetic lets by, but counted down it's never over.
+    if seconds ~= seconds then
+        error("wait's seconds must be a number, not nan", 2)
+    end
     -- None is only the next frame, as every yield waits.
     if not (seconds <= 0) then
         begin_wait(seconds)
@@ -2940,6 +2945,18 @@ mod tests {
         let mut late = scripts("local wg = require('@wingine') function run() wg.wait('soon') end");
         let err = late.spawn("run", ()).unwrap_err();
         assert!(err.to_string().contains("arithmetic"), "{err}");
+    }
+
+    #[test]
+    fn waiting_on_nan_fails_the_task_rather_than_never_resuming_it() {
+        // `nan` is a number, so the arithmetic lets it by, and counted down it's never over.
+        let mut scripts =
+            scripts("local wg = require('@wingine') function run() wg.wait(0/0) tick() end");
+        let count = counter(&scripts);
+        let err = scripts.spawn("run", ()).unwrap_err();
+        assert!(err.to_string().contains("nan"), "{err}");
+        assert_eq!(scripts.task_count(), 0);
+        assert_eq!(count.get(), 0);
     }
 
     #[test]
