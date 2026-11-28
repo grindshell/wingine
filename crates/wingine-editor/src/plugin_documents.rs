@@ -312,25 +312,38 @@ impl Documents {
     /// Settles the conflict over the document `path` by reading its file again, dropping its
     /// changes here, which undo brings back.
     pub fn read_again(&mut self, path: &str) {
-        let file = self.folder.join(path);
-        let Some(document) = self.get_mut(path) else {
-            return;
-        };
-        let message = match read(&file) {
-            Ok((value, disk)) => {
-                document.conflict = false;
-                let before = document.value.clone();
-                document.history.begin(|| before);
-                document.value = value.clone();
-                document.saved = value;
-                document.disk = disk;
-                let value = &document.value;
-                document.history.end(|before| before != value);
-                (Level::Info, format!("Read {path} again"))
-            }
+        let message = match self.reread(path) {
+            Ok(()) => (Level::Info, format!("Read {path} again")),
             Err(err) => (Level::Error, format!("Couldn't read {path} again: {err}")),
         };
         self.messages.push(message);
+    }
+
+    /// Drops the unsaved changes to the document `path`, as its tab closes without saving them,
+    /// by reading its file again. Undo brings them back.
+    pub fn discard(&mut self, path: &str) {
+        if let Err(err) = self.reread(path) {
+            let message = format!("Couldn't drop the changes to {path}: {err}");
+            self.messages.push((Level::Error, message));
+        }
+    }
+
+    /// Reads the document `path`'s file again, in place of what it has, as a change to undo.
+    fn reread(&mut self, path: &str) -> Result<(), String> {
+        let file = self.folder.join(path);
+        let Some(document) = self.get_mut(path) else {
+            return Ok(());
+        };
+        let (value, disk) = read(&file)?;
+        document.conflict = false;
+        let before = document.value.clone();
+        document.history.begin(|| before);
+        document.value = value.clone();
+        document.saved = value;
+        document.disk = disk;
+        let value = &document.value;
+        document.history.end(|before| before != value);
+        Ok(())
     }
 
     /// Reads again each document whose file has changed on disk since it was last read or

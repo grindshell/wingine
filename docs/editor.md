@@ -400,8 +400,16 @@ return {
 - **`api`** is the version of the editor's plugin API it's written for, which is 1. A plugin for a
   newer one doesn't load, and Output says why.
 - **`screens`** are main screens, by id, each with its `title` in the top bar and a `gui` that
-  lays it out, called with the [`Ui`](api/gui.md) a game's `gui(ui)` gets and the `editor`. The
-  screens show in the order of their ids.
+  lays it out, called with the [`Ui`](api/gui.md) a game's `gui(ui)` gets, the `editor`, and the
+  [document](#documents) of the file it shows, if it shows one. The screens show in the order of
+  their ids.
+- **`opens`** says which screen, by id, a file opens in when it's double-clicked in the
+  FileSystem dock, by patterns of paths in the game's folder, `*` standing for any run of
+  characters: `opens = { ["*.card.luau"] = "cards" }`. The file opens in a tab of the screen,
+  whose `gui` is given its document; the screen as the top bar opens it shows no file, and its
+  `gui` is given nil. Where patterns of more than one screen match a file, the longest wins. The
+  file's menu in the dock still opens it in the Script screen, **Open as a Script**, as one that
+  isn't plain values needs to be.
 
 What a plugin can ask of the editor is in `editor`: `editor.print(...)` writes a line to Output,
 `editor.redraw()` asks for another frame, since the editor draws only when something changes,
@@ -436,9 +444,11 @@ end)
 
 A change lasts until a frame with no button held and no field focused, as the editor's own do, so
 a drag that changes a document every frame is one change. **Ctrl+Z** on a plugin's screen undoes
-the last change made from it, in whichever document, and **Ctrl+Y** redoes it. While a document
-the screen has opened or changed has unsaved changes, its button in the top bar has a `*`, and
-**Ctrl+S** saves them; Play saves them, and closing asks first.
+the last change made from it, in whichever document, and **Ctrl+Y** redoes it; each of its tabs
+undoes its own. While a document the screen has opened or changed has unsaved changes, its button
+in the top bar has a `*`, and **Ctrl+S** saves them, those of the tab shown; Play saves them, and
+closing asks first. A file's tab has a `*` while its document has unsaved changes, and closing the
+tab asks first too. The document stays open once its tab closes, as other screens may use it.
 
 A document with no unsaved changes is read again when its file changes on disk. One with unsaved
 changes is kept, and the screens that opened it show that its file changed, asking whether to

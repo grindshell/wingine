@@ -76,6 +76,8 @@ enum Closing {
     Tab(usize),
     Script(usize),
     Song(usize),
+    /// The tab of a file on a plugin's screen: the screen's index and the file's path.
+    PluginTab(usize, String),
     Window,
     /// The game open, for the game in this folder.
     Project(PathBuf),
@@ -242,6 +244,33 @@ impl Editor {
         self.scripts.open(path)?;
         self.screen = MainScreen::Script;
         Ok(())
+    }
+
+    /// Opens the file at `path` in the project in a tab of the plugin's screen that opens it, by
+    /// its plugin's `opens`, and shows it.
+    pub fn open_in_plugin(&mut self, path: &str) -> Result<(), String> {
+        let plugins = self.plugins.as_mut().ok_or("no game is open")?;
+        let index = plugins
+            .open_file(path)
+            .map_err(|err| format!("Couldn't open {path}: {err}"))?;
+        self.screen = MainScreen::Plugin(index);
+        Ok(())
+    }
+
+    /// Closes the tab of the file `path` on the plugin's screen at `index`, asking first what to
+    /// do about its unsaved changes, unless `force`d to drop them.
+    fn close_plugin_tab(&mut self, index: usize, path: &str, force: bool) {
+        let Some(plugins) = &mut self.plugins else {
+            return;
+        };
+        if !force && plugins.is_file_dirty(path) {
+            self.closing = Some(Closing::PluginTab(index, path.to_owned()));
+            return;
+        }
+        if plugins.is_file_dirty(path) {
+            plugins.discard(path);
+        }
+        plugins.close_tab(index, path);
     }
 
     pub fn project(&self) -> Option<&Project> {
@@ -806,6 +835,10 @@ impl Editor {
                         "Double-click a song to edit it in the Music screen: click the piano roll \
                          to add a note, drag to move or lengthen it, right-click to delete it.",
                     );
+                    ui.label(
+                        "A game's own plugins add the 🔌 screens, and a file one opens opens in \
+                         a tab of its screen when it's double-clicked.",
+                    );
                 });
             });
         }
@@ -907,6 +940,9 @@ impl Editor {
                 .map(|song| song.name().to_owned())
                 .into_iter()
                 .collect(),
+            Closing::PluginTab(_, ref path) => {
+                vec![path.rsplit('/').next().unwrap_or(path).to_owned()]
+            }
             Closing::Window | Closing::Project(_) => {
                 let scenes = self.documents.iter().filter(|doc| doc.is_dirty());
                 let scripts = self.scripts.scripts().iter().filter(|s| s.is_dirty());
@@ -948,6 +984,7 @@ impl Editor {
             Closing::Tab(i) => self.close_tab(i, true),
             Closing::Script(i) => self.close_script(i, true),
             Closing::Song(i) => self.close_song(ctx, i, true),
+            Closing::PluginTab(i, path) => self.close_plugin_tab(i, &path, true),
             Closing::Window => ctx.quit(),
             Closing::Project(folder) => {
                 if let Err(err) = self.open_project(folder) {
@@ -976,6 +1013,16 @@ impl Editor {
                 let (level, message) = self.music.save(i);
                 self.output.push(level, message);
                 !self.music.songs().get(i).is_some_and(|s| s.is_dirty())
+            }
+            Closing::PluginTab(_, ref path) => {
+                let Some(plugins) = &mut self.plugins else {
+                    return true;
+                };
+                let saved = plugins.save_file(path);
+                for (level, message) in plugins.take_messages() {
+                    self.output.push(level, message);
+                }
+                saved
             }
             Closing::Window | Closing::Project(_) => {
                 self.save_all();
@@ -1374,7 +1421,13 @@ impl Game for Editor {
                     .default_size(ui.available_height() * 0.45)
                     .show(ui, |ui| {
                         let project = self.project.as_ref().expect("a game is open");
-                        file_action = self.files.ui(ui, &project.name, project.files());
+                        let plugins = self.plugins.as_ref();
+                        let opener = |path: &str| {
+                            let plugins = plugins?;
+                            let (_, screen) = plugins.screens().nth(plugins.opener(path)?)?;
+                            Some(screen.title.clone())
+                        };
+                        file_action = self.files.ui(ui, &project.name, project.files(), &opener);
                     });
                 egui::CentralPanel::default().show(ui, |ui| {
                     let Some(document) = self.documents.get(self.current) else {
@@ -1407,6 +1460,11 @@ impl Game for Editor {
             }
             Some(filesystem::Action::OpenSong(path)) => {
                 if let Err(err) = self.open_song(&path) {
+                    self.output.push(Level::Error, err);
+                }
+            }
+            Some(filesystem::Action::OpenInPlugin(path)) => {
+                if let Err(err) = self.open_in_plugin(&path) {
                     self.output.push(Level::Error, err);
                 }
             }
@@ -1543,11 +1601,16 @@ impl Game for Editor {
                 .frame(egui::Frame::NONE)
                 .show(ui, |ui| music_action = self.music.ui(ui, ctx));
         } else if let MainScreen::Plugin(index) = self.screen {
+            let mut close = None;
             egui::CentralPanel::default().show(ui, |ui| {
                 if let Some(plugins) = &mut self.plugins {
+                    close = plugins.tabs_ui(ui, index);
                     plugins.screen_ui(ui, index);
                 }
             });
+            if let Some(path) = close {
+                self.close_plugin_tab(index, &path, false);
+            }
         } else {
             egui::CentralPanel::default().show(ui, |ui| {
                 self.tabs(ui);

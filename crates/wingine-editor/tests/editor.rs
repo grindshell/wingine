@@ -153,7 +153,10 @@ fn control(simulation: &mut Simulation<Editor>, key: Key) {
     simulation.step();
 }
 
+/// Double-clicks the widget labelled `label`, long enough after any click before it that egui
+/// doesn't count that one in, as part of a triple click.
 fn double_click_gui(simulation: &mut Simulation<Editor>, label: &str) {
+    simulation.run_frames(40);
     simulation.click_gui(label);
     simulation.click_gui(label);
 }
@@ -562,6 +565,178 @@ fn plugins_edit_documents_with_undo_saving_and_conflicts() {
     assert_eq!(document_value(&simulation, "notes/b.luau"), dragged);
 }
 
+/// A plugin that opens cards, files of a kind, each in a tab of its screen, and one card in a
+/// screen of its own.
+const CARDS_PLUGIN: &str = r#"
+local function gui(ui, editor, doc)
+    if doc == nil then
+        ui:label("Double-click a card to open it.")
+        return
+    end
+    ui:label(`Card {doc:path()}: {doc:data().count or 0}`)
+    if ui:button("Add to the Card") then
+        doc:change(function(data)
+            data.count = (data.count or 0) + 1
+        end)
+    end
+end
+
+return {
+    name = "Cards",
+    api = 1,
+    screens = {
+        cards = { title = "Cards", gui = gui },
+        big = { title = "Big Card", gui = function(ui) ui:label("The big card") end },
+    },
+    opens = {
+        ["*.card.luau"] = "cards",
+        ["cards/big.card.luau"] = "big",
+    },
+}
+"#;
+
+/// Clicks the button labelled `button` just after the widget labelled `label`, in its row.
+fn click_after(simulation: &mut Simulation<Editor>, label: &str, button: &str) {
+    let of = simulation
+        .gui_rect(label)
+        .unwrap_or_else(|| panic!("no widget labelled `{label}`"));
+    let after = simulation
+        .gui_rects(button)
+        .into_iter()
+        .filter(|rect| (rect.y - of.y).abs() < of.h && rect.x > of.x)
+        .min_by(|a, b| a.x.total_cmp(&b.x))
+        .unwrap_or_else(|| panic!("no `{button}` after `{label}`"));
+    let [x, y] = middle(after);
+    simulation.click(MouseButton::Left, x, y);
+    simulation.run_frames(2);
+}
+
+/// The plugins' screen showing, by its title.
+fn plugin_screen(simulation: &Simulation<Editor>) -> Option<String> {
+    let MainScreen::Plugin(index) = simulation.game().screen() else {
+        return None;
+    };
+    let plugins = simulation.game().plugins()?;
+    let (_, screen) = plugins.screens().nth(index)?;
+    Some(screen.title.clone())
+}
+
+#[test]
+fn files_a_plugin_opens_open_in_tabs_of_its_screen() {
+    let folder = copy_of("rpg", "plugins_open");
+    let plugin = folder.join(".editor/cards");
+    fs::create_dir_all(&plugin).unwrap();
+    fs::write(plugin.join("plugin.luau"), CARDS_PLUGIN).unwrap();
+    let cards = folder.join("cards");
+    fs::create_dir_all(&cards).unwrap();
+    fs::write(cards.join("a.card.luau"), "return { count = 1 }").unwrap();
+    fs::write(cards.join("b.card.luau"), "return { count = 5 }").unwrap();
+    fs::write(cards.join("big.card.luau"), "return {}").unwrap();
+    fs::write(cards.join("bad.card.luau"), "return { count = }").unwrap();
+    let mut simulation = editor(Some(folder.clone()));
+    simulation.run_frames(2);
+    simulation.click_gui("Trust Folder");
+    simulation.run_frames(2);
+    simulation.click_gui("📁 cards");
+
+    // Double-clicking a card opens it in a tab of the screen, whose gui is given its document.
+    double_click_gui(&mut simulation, "a.card.luau");
+    simulation.run_frames(2);
+    assert_eq!(plugin_screen(&simulation).as_deref(), Some("Cards"));
+    assert!(simulation.gui_rect("Card cards/a.card.luau: 1").is_some());
+    simulation.click_gui("Add to the Card");
+    simulation.run_frames(2);
+    assert!(simulation.gui_rect("Card cards/a.card.luau: 2").is_some());
+    assert!(simulation.gui_rect("a.card.luau*").is_some());
+    assert!(simulation.gui_rect("🔌 Cards*").is_some());
+
+    // Each tab undoes its own changes.
+    double_click_gui(&mut simulation, "b.card.luau");
+    simulation.run_frames(2);
+    assert!(simulation.gui_rect("Card cards/b.card.luau: 5").is_some());
+    simulation.click_gui("Add to the Card");
+    simulation.run_frames(2);
+    control(&mut simulation, Key::Z);
+    control(&mut simulation, Key::Z);
+    assert_eq!(
+        document_value(&simulation, "cards/b.card.luau"),
+        map(&[("count", 5.0)])
+    );
+    assert_eq!(
+        document_value(&simulation, "cards/a.card.luau"),
+        map(&[("count", 2.0)])
+    );
+
+    // The screen as the top bar opens it shows no file.
+    simulation.click_gui("Cards");
+    simulation.run_frames(2);
+    assert!(
+        simulation
+            .gui_rect("Double-click a card to open it.")
+            .is_some()
+    );
+
+    // Saving in a card's tab saves its file.
+    simulation.click_gui("a.card.luau*");
+    simulation.run_frames(2);
+    control(&mut simulation, Key::S);
+    simulation.run_frames(2);
+    let a = cards.join("a.card.luau");
+    assert_eq!(
+        fs::read_to_string(&a).unwrap(),
+        "return {\n    count = 2,\n}\n"
+    );
+    assert!(simulation.gui_rect("🔌 Cards").is_some());
+
+    // Closing a tab with unsaved changes asks first, and not saving drops them.
+    simulation.click_gui("Add to the Card");
+    simulation.run_frames(2);
+    click_after(&mut simulation, "a.card.luau*", "✖");
+    assert!(simulation.gui_rect("Unsaved Changes").is_some());
+    simulation.click_gui("Don't Save");
+    simulation.run_frames(2);
+    assert_eq!(
+        document_value(&simulation, "cards/a.card.luau"),
+        map(&[("count", 2.0)])
+    );
+    assert!(simulation.gui_rect("Card cards/b.card.luau: 5").is_some());
+    assert!(!simulation.game().has_unsaved_changes());
+
+    // Tabs stay open as the plugin loads again.
+    let source = CARDS_PLUGIN.replace("`Card {", "`The card {");
+    fs::write(plugin.join("plugin.luau"), source).unwrap();
+    wait_for_gui(&mut simulation, "The card cards/b.card.luau: 5");
+
+    // The longest pattern that matches says which screen a file opens in.
+    double_click_gui(&mut simulation, "big.card.luau");
+    simulation.run_frames(2);
+    assert_eq!(plugin_screen(&simulation).as_deref(), Some("Big Card"));
+    assert!(simulation.gui_rect("The big card").is_some());
+
+    // One that isn't plain values doesn't open, and Output says why.
+    double_click_gui(&mut simulation, "bad.card.luau");
+    simulation.run_frames(2);
+    assert_eq!(plugin_screen(&simulation).as_deref(), Some("Big Card"));
+    let errors = output_errors(&simulation);
+    assert!(
+        errors
+            .iter()
+            .any(|line| line.starts_with("Couldn't open cards/bad.card.luau:")),
+        "{errors:#?}"
+    );
+
+    // Its menu still opens it in the Script screen, to fix.
+    let [x, y] = middle(simulation.gui_rect("bad.card.luau").unwrap());
+    simulation.click(MouseButton::Right, x, y);
+    simulation.run_frames(2);
+    assert!(simulation.gui_rect("Open in 🔌 Cards").is_some());
+    simulation.click_gui("Open as a Script");
+    simulation.run_frames(2);
+    assert_eq!(simulation.game().screen(), MainScreen::Script);
+    let script = simulation.game().scripts().script().unwrap();
+    assert_eq!(script.path, "cards/bad.card.luau");
+}
+
 #[test]
 fn plugins_are_kept_from_the_game_and_the_editor() {
     let folder = copy_of("rpg", "plugins_kept");
@@ -592,6 +767,10 @@ fn plugins_are_kept_from_the_game_and_the_editor() {
              'Restyles', gui = function(ui) ui:set_theme({}) end } } }",
         ),
         ("future", "return { name = 'Future', api = 2 }"),
+        (
+            "opens",
+            "return { name = 'Opens', api = 1, opens = { ['*.x.luau'] = 'nowhere' } }",
+        ),
     ];
     for (name, source) in plugins {
         let plugin = folder.join(".editor").join(name);
@@ -653,11 +832,15 @@ fn plugins_are_kept_from_the_game_and_the_editor() {
         error("future").contains("version 2 of the editor's API"),
         "{errors:#?}"
     );
+    assert!(
+        error("opens").contains("`opens[\"*.x.luau\"]` is `nowhere`, which isn't one of"),
+        "{errors:#?}"
+    );
     // The RPG's own plugin carries on, and Output has each failure.
     assert_eq!(error("items"), "");
     assert_eq!(
         output_errors(&simulation).len(),
-        7,
+        8,
         "{:#?}",
         output_errors(&simulation)
     );

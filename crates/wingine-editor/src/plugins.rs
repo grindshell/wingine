@@ -11,7 +11,10 @@
 //!     name = "Items",
 //!     api = 1,
 //!     screens = {
-//!         items = { title = "Items", gui = function(ui, editor) ... end },
+//!         items = { title = "Items", gui = function(ui, editor, doc) ... end },
+//!     },
+//!     opens = {
+//!         ["*.items.luau"] = "items",
 //!     },
 //!     checks = {
 //!         ["*.items.luau"] = function(data) ... end,
@@ -23,13 +26,15 @@
 //! restyle the editor, and the `editor` API: `editor.print(...)` writes to Output,
 //! `editor.redraw()` asks for another frame, as the editor draws only when something changes, and
 //! `editor.open(path)` opens a file of the game's as a document to edit
-//! ([`plugin_documents`](crate::plugin_documents)). A check, by the pattern of the paths it
-//! checks, is given a document's data before each change the plugin makes to it, and returns
-//! why it's wrong, or nil.
+//! ([`plugin_documents`](crate::plugin_documents)). `opens` says which screen, by id, a file
+//! double-clicked in the FileSystem dock opens in, by the pattern of its path: it opens in a tab
+//! of that screen, whose `gui` is given the file's document as `doc`, which is nil on the screen
+//! opened from the top bar. A check, by the pattern of the paths it checks, is given a document's
+//! data before each change the plugin makes to it, and returns why it's wrong, or nil.
 
 use std::{
     cell::{Cell, RefCell},
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     fs,
     path::{Path, PathBuf},
     rc::Rc,
@@ -38,14 +43,14 @@ use std::{
 use wingine::{
     Context,
     gui::egui,
-    lua::mlua::{self, Function, Table, Value as LuaValue},
+    lua::mlua::{self, AnyUserData, Function, Table, Value as LuaValue},
     runtime::PluginVm,
     scene::Value,
 };
 
 use crate::{
     docks::output::Level,
-    plugin_documents::{Documents, Handle, ScreenKey},
+    plugin_documents::{self, Documents, Handle, ScreenKey},
 };
 
 /// The version of the editor's API for plugins. A plugin written for a newer one isn't loaded.
@@ -58,15 +63,33 @@ pub const FOLDER: &str = ".editor";
 const TRUSTED: &str = "trusted_folders";
 
 /// What a plugin's table may hold.
-const FIELDS: [&str; 4] = ["name", "api", "screens", "checks"];
+const FIELDS: [&str; 5] = ["name", "api", "screens", "opens", "checks"];
 
 /// What `plugin.luau` says a plugin adds.
 struct Declared {
     name: String,
     /// Its screens, with what lays out each.
     screens: Vec<(Screen, Function)>,
+    opens: Vec<Opener>,
     /// Its checks, by the pattern of the paths they check.
     checks: Vec<(String, Function)>,
+}
+
+/// Which of its screens a plugin opens files in, by the pattern of their paths.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Opener {
+    pattern: String,
+    /// The screen's id.
+    screen: String,
+}
+
+/// The files open in tabs of a screen, and which shows.
+#[derive(Default)]
+struct Tabs {
+    /// The files, by their paths in the game's folder, in the order they were opened.
+    files: Vec<String>,
+    /// The file shown, or none for the screen as the top bar opens it.
+    shown: Option<String>,
 }
 
 /// Whether the game's plugins may run.
@@ -102,6 +125,9 @@ pub struct Plugins {
     documents: Rc<RefCell<Documents>>,
     /// The game's Luau files, as of when the plugins last loaded.
     luau: Option<LuauFiles>,
+    /// The files open in the screens' tabs, by the screens' keys, which outlast the plugins as
+    /// they load again.
+    tabs: HashMap<ScreenKey, Tabs>,
 }
 
 /// The sizes and modified times of Luau files, by their paths in the game's folder.
@@ -117,6 +143,8 @@ pub struct Plugin {
     state: Result<Running, String>,
     /// Its screens, by id, which stay listed while it fails, so they show why.
     screens: Vec<Screen>,
+    /// The files it opens, which stay too, so they open on its screens' errors.
+    opens: Vec<Opener>,
 }
 
 struct Running {
@@ -125,6 +153,11 @@ struct Running {
     editor: Table,
     /// What lays out each of its screens, in their order.
     guis: Vec<Function>,
+    /// What its documents check their changes with.
+    checks: Rc<Vec<(String, Function)>>,
+    /// The documents its screens' tabs have been given, by path, so a tab is given the same one
+    /// each time.
+    handles: HashMap<String, AnyUserData>,
 }
 
 /// A main screen a plugin adds.
@@ -147,6 +180,7 @@ impl Plugins {
             redraw: Rc::default(),
             documents: Rc::new(RefCell::new(Documents::new(folder))),
             luau: None,
+            tabs: HashMap::new(),
         }
     }
 
@@ -155,11 +189,171 @@ impl Plugins {
         self.documents.borrow()
     }
 
-    /// The key of the screen at `index` among [`Plugins::screens`], which changes from it are
-    /// kept under.
-    pub fn screen_key(&self, index: usize) -> Option<ScreenKey> {
+    /// The key of the screen at `index` among [`Plugins::screens`], as the top bar opens it,
+    /// which its tabs' keys start with.
+    fn own_key(&self, index: usize) -> Option<ScreenKey> {
         let (plugin, screen) = self.screens().nth(index)?;
         Some(format!("{}:{}", plugin.folder, screen.id))
+    }
+
+    /// The key of what the screen at `index` among [`Plugins::screens`] shows, the screen itself
+    /// or a file in a tab of it, which changes made there are kept under.
+    pub fn screen_key(&self, index: usize) -> Option<ScreenKey> {
+        let key = self.own_key(index)?;
+        let shown = self.tabs.get(&key).and_then(|tabs| tabs.shown.as_deref());
+        Some(match shown {
+            Some(path) => tab_key(&key, path),
+            None => key,
+        })
+    }
+
+    /// The screen, by its index among [`Plugins::screens`], that the file at `path` opens in:
+    /// the one whose plugin's `opens` has the longest pattern that matches it, the first found of
+    /// those as long.
+    pub fn opener(&self, path: &str) -> Option<usize> {
+        let mut found: Option<(usize, usize)> = None;
+        for (index, (plugin, screen)) in self.screens().enumerate() {
+            let patterns = plugin
+                .opens
+                .iter()
+                .filter(|opener| opener.screen == screen.id);
+            for Opener { pattern, .. } in patterns {
+                let longer = found.is_none_or(|(length, _)| pattern.len() > length);
+                if longer && plugin_documents::matches(pattern, path) {
+                    found = Some((pattern.len(), index));
+                }
+            }
+        }
+        found.map(|(_, index)| index)
+    }
+
+    /// Opens the file at `path` in a tab of the screen it opens in, and shows the tab, returning
+    /// the screen's index among [`Plugins::screens`].
+    pub fn open_file(&mut self, path: &str) -> Result<usize, String> {
+        let index = self
+            .opener(path)
+            .ok_or_else(|| format!("No plugin opens {path}."))?;
+        let key = self.own_key(index).expect("the screen was just found");
+        let mut documents = self.documents.borrow_mut();
+        let path = documents.open(path)?;
+        // As the tab's, so it shows the document's conflicts, and saves it.
+        documents.set_screen(Some(tab_key(&key, &path)));
+        let opened = documents.open(&path);
+        documents.set_screen(None);
+        opened?;
+        let tabs = self.tabs.entry(key).or_default();
+        if !tabs.files.contains(&path) {
+            tabs.files.push(path.clone());
+        }
+        tabs.shown = Some(path);
+        Ok(index)
+    }
+
+    /// The files open in tabs of the screen at `index`, in order, and which shows, if one does.
+    pub fn tabs(&self, index: usize) -> (&[String], Option<&str>) {
+        let tabs = self.own_key(index).and_then(|key| self.tabs.get(&key));
+        tabs.map_or((&[], None), |tabs| (&tabs.files, tabs.shown.as_deref()))
+    }
+
+    /// Closes the tab of the file `path` on the screen at `index`, showing the one after it, or
+    /// before it, or the screen itself if it was the last. Its document stays open, unsaved
+    /// changes and all.
+    pub fn close_tab(&mut self, index: usize, path: &str) {
+        let Some(tabs) = self.own_key(index).and_then(|key| self.tabs.get_mut(&key)) else {
+            return;
+        };
+        let Some(at) = tabs.files.iter().position(|file| file == path) else {
+            return;
+        };
+        tabs.files.remove(at);
+        if tabs.shown.as_deref() == Some(path) {
+            let next = tabs.files.get(at).or(tabs.files.last());
+            tabs.shown = next.cloned();
+        }
+    }
+
+    /// Whether the document of the file `path` has unsaved changes.
+    pub fn is_file_dirty(&self, path: &str) -> bool {
+        let documents = self.documents.borrow();
+        documents
+            .get(path)
+            .is_some_and(|document| document.is_dirty())
+    }
+
+    /// Saves the document of the file `path`, and tells whether it saved.
+    pub fn save_file(&mut self, path: &str) -> bool {
+        let mut documents = self.documents.borrow_mut();
+        let saved = documents.save(path);
+        let message = match &saved {
+            Ok(()) => (Level::Info, format!("Saved {path}")),
+            Err(err) => (Level::Error, format!("Couldn't save {path}: {err}")),
+        };
+        self.messages.borrow_mut().push(message);
+        saved.is_ok()
+    }
+
+    /// Drops the unsaved changes to the document of the file `path`.
+    pub fn discard(&mut self, path: &str) {
+        self.documents.borrow_mut().discard(path);
+    }
+
+    /// The tabs of the screen at `index`, along its top, if it has files open in tabs: the
+    /// screen itself, then each file. Returns the file whose tab was asked to close, if one was.
+    pub fn tabs_ui(&mut self, ui: &mut egui::Ui, index: usize) -> Option<String> {
+        let key = self.own_key(index)?;
+        let (_, screen) = self.screens().nth(index)?;
+        let title = screen.title.clone();
+        let tabs = self.tabs.get(&key)?;
+        if tabs.files.is_empty() {
+            return None;
+        }
+        let documents = self.documents.borrow();
+        let dirty = |key: &str| {
+            if documents.is_screen_dirty(key) {
+                "*"
+            } else {
+                ""
+            }
+        };
+        let mut show = None;
+        let mut close = None;
+        ui.horizontal(|ui| {
+            let own = format!("{title}{}", dirty(&key));
+            if ui.selectable_label(tabs.shown.is_none(), own).clicked() {
+                show = Some(None);
+            }
+            ui.separator();
+            for path in &tabs.files {
+                let name = path.rsplit('/').next().unwrap_or(path);
+                let is_dirty = documents.get(path).is_some_and(|doc| doc.is_dirty());
+                let name = if is_dirty {
+                    format!("{name}*")
+                } else {
+                    name.to_owned()
+                };
+                let shown = tabs.shown.as_ref() == Some(path);
+                let label = ui.selectable_label(shown, name).on_hover_text(path);
+                if label.clicked() {
+                    show = Some(Some(path.clone()));
+                }
+                if ui
+                    .small_button("✖")
+                    .on_hover_text("Close the file")
+                    .clicked()
+                {
+                    close = Some(path.clone());
+                }
+                ui.separator();
+            }
+        });
+        ui.separator();
+        drop(documents);
+        if let Some(shown) = show
+            && let Some(tabs) = self.tabs.get_mut(&key)
+        {
+            tabs.shown = shown;
+        }
+        close
     }
 
     /// Undoes the last change made from the screen at `index`.
@@ -181,8 +375,8 @@ impl Plugins {
         self.documents.borrow_mut().end_changes();
     }
 
-    /// Saves the documents the screen at `index` has opened or changed, or every one with
-    /// unsaved changes.
+    /// Saves the documents what the screen at `index` shows has opened or changed, the screen
+    /// itself or a file in a tab of it, or every one with unsaved changes.
     pub fn save(&mut self, index: Option<usize>) {
         let key = index.and_then(|index| self.screen_key(index));
         if index.is_some() && key.is_none() {
@@ -196,10 +390,18 @@ impl Plugins {
         self.documents.borrow().is_dirty()
     }
 
-    /// Whether a document the screen at `index` has opened or changed has unsaved changes.
+    /// Whether a document the screen at `index` has opened or changed, itself or in a tab of it,
+    /// has unsaved changes.
     pub fn is_screen_dirty(&self, index: usize) -> bool {
-        self.screen_key(index)
-            .is_some_and(|key| self.documents.borrow().is_screen_dirty(&key))
+        let Some(key) = self.own_key(index) else {
+            return false;
+        };
+        let documents = self.documents.borrow();
+        let files = self.tabs.get(&key).map_or(&[][..], |tabs| &tabs.files);
+        documents.is_screen_dirty(&key)
+            || files
+                .iter()
+                .any(|path| documents.is_screen_dirty(&tab_key(&key, path)))
     }
 
     /// The names of the documents with unsaved changes, for asking whether to save them.
@@ -356,19 +558,28 @@ impl Plugins {
             return;
         };
         let key = self.screen_key(index).expect("the screen was just found");
+        let shown = self.tabs(index).1.map(str::to_owned);
         self.conflict_bar(ui, &key);
         let plugin = &mut self.loaded[p];
-        // Changes made as it's laid out are the screen's, to undo from it.
+        // Changes made as it's laid out are the screen's, or its tab's, to undo from it.
         self.documents.borrow_mut().set_screen(Some(key));
-        let result = match &plugin.state {
-            Ok(running) => running
-                .vm
-                .call_gui::<()>(
-                    ui,
-                    &running.guis[screen],
-                    (running.editor.clone(), LuaValue::Nil),
-                )
-                .map_err(|err| err.to_string()),
+        let result = match &mut plugin.state {
+            Ok(running) => {
+                let shared = Shared {
+                    messages: &self.messages,
+                    redraw: &self.redraw,
+                    documents: &self.documents,
+                };
+                match running.document(shown, shared) {
+                    Ok(doc) => {
+                        let gui = &running.guis[screen];
+                        let args = (running.editor.clone(), doc);
+                        let called = running.vm.call_gui::<()>(ui, gui, args);
+                        called.map_err(|err| err.to_string())
+                    }
+                    Err(err) => Err(err.to_string()),
+                }
+            }
             Err(err) => {
                 show_error(ui, &plugin.name, err);
                 Ok(())
@@ -440,10 +651,30 @@ struct Shared<'a> {
     documents: &'a Rc<RefCell<Documents>>,
 }
 
+impl Running {
+    /// The document of the file `path` for a screen's `gui`, or nil if it shows no file.
+    fn document(&mut self, path: Option<String>, shared: Shared<'_>) -> mlua::Result<LuaValue> {
+        let Some(path) = path else {
+            return Ok(LuaValue::Nil);
+        };
+        if let Some(handle) = self.handles.get(&path) {
+            return Ok(LuaValue::UserData(handle.clone()));
+        }
+        let handle = self.vm.lua().create_userdata(Handle {
+            path: path.clone(),
+            documents: Rc::clone(shared.documents),
+            checks: Rc::clone(&self.checks),
+            messages: Rc::clone(shared.messages),
+        })?;
+        self.handles.insert(path, handle.clone());
+        Ok(LuaValue::UserData(handle))
+    }
+}
+
 impl Plugin {
     /// Loads the plugin in `folder`, a folder of the game's in `game`, giving it what it shares
-    /// with the editor. If it fails, it keeps the name and screens it had `before`, if it was
-    /// loaded before.
+    /// with the editor. If it fails, it keeps the name, screens and openers it had `before`, if
+    /// it was loaded before.
     fn load(
         ctx: &Context,
         game: &Path,
@@ -460,6 +691,9 @@ impl Plugin {
             state: Err(String::new()),
             screens: before
                 .map(|before| before.screens.clone())
+                .unwrap_or_default(),
+            opens: before
+                .map(|before| before.opens.clone())
                 .unwrap_or_default(),
         };
         let path = format!("{folder}/plugin.luau");
@@ -479,9 +713,17 @@ impl Plugin {
                 plugin.name = declared.name.clone();
                 let (screens, guis) = declared.screens.into_iter().unzip();
                 plugin.screens = screens;
-                let editor = editor_api(vm.lua(), &declared.name, declared.checks, shared)
+                plugin.opens = declared.opens;
+                let checks = Rc::new(declared.checks);
+                let editor = editor_api(vm.lua(), &declared.name, &checks, shared)
                     .map_err(|err| err.to_string())?;
-                Ok(Running { vm, editor, guis })
+                Ok(Running {
+                    vm,
+                    editor,
+                    guis,
+                    checks,
+                    handles: HashMap::new(),
+                })
             });
         plugin.state = loaded;
         plugin
@@ -536,6 +778,23 @@ fn read_plugin(table: &Table) -> Result<Declared, String> {
             screens.insert(id.clone(), (Screen { id, title }, gui));
         }
     }
+    let mut opens = Vec::new();
+    let listed: Option<Table> = table
+        .get("opens")
+        .map_err(|err| format!("`opens`: {err}"))?;
+    if let Some(listed) = listed {
+        for pair in listed.pairs::<String, String>() {
+            let (pattern, screen) = pair.map_err(|err| format!("`opens`: {err}"))?;
+            if !screens.contains_key(&screen) {
+                return Err(format!(
+                    "`opens[\"{pattern}\"]` is `{screen}`, which isn't one of the plugin's \
+                     `screens`"
+                ));
+            }
+            opens.push(Opener { pattern, screen });
+        }
+    }
+    opens.sort_by(|a, b| a.pattern.cmp(&b.pattern));
     let mut checks = Vec::new();
     let listed: Option<Table> = table
         .get("checks")
@@ -549,6 +808,7 @@ fn read_plugin(table: &Table) -> Result<Declared, String> {
     Ok(Declared {
         name,
         screens: screens.into_values().collect(),
+        opens,
         checks,
     })
 }
@@ -558,7 +818,7 @@ fn read_plugin(table: &Table) -> Result<Declared, String> {
 fn editor_api(
     lua: &mlua::Lua,
     name: &str,
-    checks: Vec<(String, Function)>,
+    checks: &Rc<Vec<(String, Function)>>,
     shared: Shared<'_>,
 ) -> mlua::Result<Table> {
     let Shared {
@@ -570,7 +830,7 @@ fn editor_api(
     editor.set("open", {
         let documents = Rc::clone(documents);
         let messages = Rc::clone(messages);
-        let checks = Rc::new(checks);
+        let checks = Rc::clone(checks);
         lua.create_function(move |_, path: String| {
             let path = documents
                 .borrow_mut()
@@ -606,6 +866,11 @@ fn editor_api(
     })?;
     editor.set_readonly(true);
     Ok(editor)
+}
+
+/// The key of the tab of the file `path` on the screen `key`.
+fn tab_key(key: &str, path: &str) -> ScreenKey {
+    format!("{key}:{path}")
 }
 
 /// Shows why the plugin `name` isn't running, in place of its screen.

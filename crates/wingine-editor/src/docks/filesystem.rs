@@ -1,7 +1,9 @@
 //! The FileSystem dock: the files in the game's folder. Double-clicking a scene opens it, and
 //! dragging one into the viewport or onto a node of the Scene dock places it there. Dragging a
 //! model file into a 3D view in the viewport adds a model node showing it. Double-clicking a song
-//! opens it in the Music screen, and any other Luau file in the Script screen.
+//! opens it in the Music screen, and any other Luau file in the Script screen. A file a plugin of
+//! the game's opens, by its `opens`, opens in a tab of the plugin's screen instead, and its menu
+//! still opens it in the Script screen.
 
 use wingine::gui::egui;
 
@@ -24,6 +26,8 @@ pub enum Action {
     OpenScript(String),
     /// Open the song at this path in the Music screen.
     OpenSong(String),
+    /// Open the file at this path in a tab of the plugin's screen that opens it.
+    OpenInPlugin(String),
     /// Place the scene file at this path in the open scene.
     Instance(String),
     /// Read the folder again.
@@ -38,7 +42,15 @@ pub struct FileSystem {
 }
 
 impl FileSystem {
-    pub fn ui(&mut self, ui: &mut egui::Ui, name: &str, files: &[Entry]) -> Option<Action> {
+    /// Lays out the dock, of the game `name`'s `files`, where `opener` gives the title of the
+    /// plugin's screen a file opens in, by its path, if one does.
+    pub fn ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        name: &str,
+        files: &[Entry],
+        opener: &dyn Fn(&str) -> Option<String>,
+    ) -> Option<Action> {
         let mut action = None;
         ui.horizontal(|ui| {
             ui.strong("FileSystem");
@@ -66,7 +78,7 @@ impl FileSystem {
                     .show(ui, |ui| {
                         let filter = self.filter.to_lowercase();
                         for entry in files {
-                            self.entry(ui, entry, &filter, &mut action);
+                            self.entry(ui, entry, &filter, opener, &mut action);
                         }
                     });
             });
@@ -78,6 +90,7 @@ impl FileSystem {
         ui: &mut egui::Ui,
         entry: &Entry,
         filter: &str,
+        opener: &dyn Fn(&str) -> Option<String>,
         action: &mut Option<Action>,
     ) {
         if !matches(entry, filter) {
@@ -90,13 +103,15 @@ impl FileSystem {
                 .open((!filter.is_empty()).then_some(true))
                 .show(ui, |ui| {
                     for child in children {
-                        self.entry(ui, child, filter, action);
+                        self.entry(ui, child, filter, opener, action);
                     }
                 });
             return;
         }
         let is_scene = entry.name.ends_with(".scene.luau");
         let is_model = is_model_file(&entry.name);
+        let is_luau = entry.name.ends_with(".luau");
+        let opens_in = opener(&entry.path);
         let selected = self.selected.as_deref() == Some(entry.path.as_str());
         let response = ui
             .horizontal(|ui| {
@@ -116,22 +131,41 @@ impl FileSystem {
         if response.clicked() {
             self.selected = Some(entry.path.clone());
         }
-        if is_scene && response.double_clicked() {
-            *action = Some(Action::Open(entry.path.clone()));
+        let path = || entry.path.clone();
+        if opens_in.is_some() && response.double_clicked() {
+            *action = Some(Action::OpenInPlugin(path()));
+        } else if is_scene && response.double_clicked() {
+            *action = Some(Action::Open(path()));
         } else if entry.name.ends_with(".song.luau") && response.double_clicked() {
-            *action = Some(Action::OpenSong(entry.path.clone()));
-        } else if entry.name.ends_with(".luau") && response.double_clicked() {
-            *action = Some(Action::OpenScript(entry.path.clone()));
+            *action = Some(Action::OpenSong(path()));
+        } else if is_luau && response.double_clicked() {
+            *action = Some(Action::OpenScript(path()));
         }
         if is_scene {
-            response.dnd_set_drag_payload(ScenePath(entry.path.clone()));
+            response.dnd_set_drag_payload(ScenePath(path()));
             dragged_name(ui, &response, &entry.name);
+        }
+        let response = match &opens_in {
+            Some(title) => response.on_hover_text(format!("Opens in 🔌 {title}")),
+            None => response,
+        };
+        if is_scene || opens_in.is_some() {
             response.context_menu(|ui| {
-                if ui.button("Open").clicked() {
-                    *action = Some(Action::Open(entry.path.clone()));
+                if let Some(title) = &opens_in
+                    && ui.button(format!("Open in 🔌 {title}")).clicked()
+                {
+                    *action = Some(Action::OpenInPlugin(path()));
                 }
-                if ui.button("Instance in the open scene").clicked() {
-                    *action = Some(Action::Instance(entry.path.clone()));
+                if is_scene {
+                    if ui.button("Open").clicked() {
+                        *action = Some(Action::Open(path()));
+                    }
+                    if ui.button("Instance in the open scene").clicked() {
+                        *action = Some(Action::Instance(path()));
+                    }
+                }
+                if opens_in.is_some() && is_luau && ui.button("Open as a Script").clicked() {
+                    *action = Some(Action::OpenScript(path()));
                 }
             });
         }
