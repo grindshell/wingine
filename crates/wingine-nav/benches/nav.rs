@@ -10,7 +10,9 @@
 //! Then the index of bodies against a uniform grid, in cells of 2 metres: building each, and
 //! every body asking which are in the cells within 0.9 metres of it, as bodies pushing apart
 //! would. The bodies are 1000 in rows on a field 200 metres square, 2000 to 20000 scattered over
-//! a city's floor 2400 by 1340, and 20000 packed into five squares of that 150 across.
+//! a city's floor 2400 by 1340, and 20000 packed into five squares of that 150 across; then
+//! scattered over square fields of about 4,000 to 800,000 cells, 4 to 128 cells a body, which is
+//! where `Bodies` chooses between listing them by cell, as the grid does, and by row.
 
 use std::hint::black_box;
 use std::time::Instant;
@@ -174,6 +176,20 @@ fn index_of_bodies() {
         city,
         packed,
     ));
+    // Square fields of about 4,000 to 800,000 cells, each with bodies scattered over it, 3 to
+    // 128 cells a body, no more, to find where listing by cell stops paying.
+    for side in [126.0_f32, 252.0, 510.0, 1022.0, 1796.0] {
+        let field = Area::from_corners(Point::ZERO, Point::new(side, side));
+        let cells = ((side / CELL) as usize + 1).pow(2);
+        for per_body in [3, 8, 16, 32, 64, 128] {
+            let count = cells.div_ceil(per_body);
+            cases.push((
+                format!("{count} over {cells} cells, {per_body} a body"),
+                field,
+                scatter(count, field),
+            ));
+        }
+    }
 
     for (name, bounds, points) in &cases {
         println!("{name}:");

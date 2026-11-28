@@ -3,14 +3,29 @@
 //! there are, not by how big the plane is.
 //!
 //! Every answer is the one a uniform grid over the same bounds, in the same cells, would give,
-//! in the same order: cell by cell, row by row, and within a cell by index. A uniform grid lists
-//! where every cell's bodies start, so building one costs by its cells, and over a city in cells
-//! of a body's width that's most of a frame, nearly all of them empty. This sorts the bodies
-//! instead, each by its cell and then its index, as one number, so a cell's bodies are a run of
-//! the list in the grid's order; and it lists where each row's run starts, a number a row, so a
-//! question searches only its own rows.
+//! in the same order: cell by cell, row by row, and within a cell by index. It lists the bodies
+//! one of two ways, whichever costs less for the bounds and the bodies it's built with, and
+//! answers the same either way:
+//!
+//! - **By cell**, as a uniform grid does: each body counted into its cell, with where every
+//!   cell's run starts, so a question goes straight to its cells' runs. Building it costs by the
+//!   cells as well as the bodies, which pays while there are few cells for the bodies and the
+//!   list of them is small.
+//! - **By row**, past that: the bodies sorted, each by its cell and then its index, as one
+//!   number, so a cell's bodies are a run of the list in a grid's order, with where each row's
+//!   run starts, so a question searches only its own rows. Building it costs by the bodies, so
+//!   over a city in cells of a body's width, nearly all of them empty, it costs what the bodies
+//!   do, not the city.
 
 use crate::area::{Area, Point};
+
+/// Listing by cell pays while the bounds have no more than this many cells a body and the list of
+/// them is small, no more than [`SMALL`] cells, which a processor's caches hold…
+const CELLS_A_BODY: usize = 24;
+const SMALL: usize = 1 << 16;
+/// …and, however many cells there are, while there are no more than this many a body. All three
+/// measured by `benches/nav.rs`.
+const CELLS_A_BODY_ANYWHERE: usize = 8;
 
 /// Bodies on the plane, by where they stand, sorted into square cells.
 #[derive(Clone, Debug)]
@@ -19,11 +34,19 @@ pub struct Bodies {
     cell: f32,
     columns: usize,
     rows: usize,
-    /// Each body's cell, numbered row by row, above its index: sorted, a cell's bodies are a run,
-    /// by index.
+    /// How many bodies it was last built with.
+    count: usize,
+    /// Whether they're listed by cell, or by row.
+    by_cell: bool,
+    /// By row: each body's cell, numbered row by row, above its index, sorted, so a cell's bodies
+    /// are a run, by index; and where each row's run starts, one more than there are rows.
     keys: Vec<u64>,
-    /// Where each row's run of `keys` starts; one more than there are rows.
-    starts: Vec<u32>,
+    row_starts: Vec<u32>,
+    /// By cell: each body's cell; the bodies, cell by cell and within a cell by index; and where
+    /// each cell's run starts, one more than there are cells, and one more again for counting.
+    cells: Vec<u32>,
+    items: Vec<u32>,
+    cell_starts: Vec<u32>,
 }
 
 impl Bodies {
@@ -40,8 +63,13 @@ impl Bodies {
             cell,
             columns: 0,
             rows: 0,
+            count: 0,
+            by_cell: false,
             keys: Vec::new(),
-            starts: Vec::new(),
+            row_starts: Vec::new(),
+            cells: Vec::new(),
+            items: Vec::new(),
+            cell_starts: Vec::new(),
         };
         bodies.reframe(bounds, cell);
         bodies
@@ -74,9 +102,7 @@ impl Bodies {
         self.cell = cell;
         self.columns = columns;
         self.rows = rows;
-        self.keys.clear();
-        self.starts.clear();
-        self.starts.resize(rows + 1, 0);
+        self.count = 0;
     }
 
     /// The area it's laid over.
@@ -91,15 +117,16 @@ impl Bodies {
 
     /// How many bodies it holds.
     pub fn len(&self) -> usize {
-        self.keys.len()
+        self.count
     }
 
     pub fn is_empty(&self) -> bool {
-        self.keys.is_empty()
+        self.count == 0
     }
 
     /// Sorts `points` into their cells, from scratch: a body's index is its place in `points`.
-    /// It keeps what the last build allocated, and no positions, so the caller keeps its own.
+    /// It lists them by cell or by row, whichever costs less for its bounds and so many bodies,
+    /// keeps what the last build allocated, and keeps no positions, so the caller keeps its own.
     ///
     /// # Panics
     ///
@@ -110,17 +137,57 @@ impl Bodies {
             "{} bodies are more than it can number",
             points.len()
         );
+        let cells = self.columns * self.rows;
+        let bodies = points.len();
+        self.count = bodies;
+        self.by_cell = cells <= CELLS_A_BODY_ANYWHERE.saturating_mul(bodies)
+            || (cells <= SMALL && cells <= CELLS_A_BODY.saturating_mul(bodies));
+        if self.by_cell {
+            self.list_by_cell(points);
+        } else {
+            self.list_by_row(points);
+        }
+    }
+
+    /// Counts each body into its cell, then puts each in its cell's run, by index: the runs'
+    /// starts are counted one cell on, so that putting the bodies in moves each to where the
+    /// next cell's run starts.
+    fn list_by_cell(&mut self, points: &[Point]) {
+        let cells = self.columns * self.rows;
+        self.cells.clear();
+        self.cell_starts.clear();
+        self.cell_starts.resize(cells + 2, 0);
+        for &point in points {
+            let (column, row) = self.coordinates(point);
+            let cell = row * self.columns + column;
+            self.cell_starts[cell + 2] += 1;
+            self.cells.push(cell as u32);
+        }
+        for cell in 2..cells + 2 {
+            self.cell_starts[cell] += self.cell_starts[cell - 1];
+        }
+        self.items.clear();
+        self.items.resize(points.len(), 0);
+        for (index, &cell) in self.cells.iter().enumerate() {
+            let next = &mut self.cell_starts[cell as usize + 1];
+            self.items[*next as usize] = index as u32;
+            *next += 1;
+        }
+    }
+
+    /// Sorts each body by its cell and then its index, and counts where each row's run starts.
+    fn list_by_row(&mut self, points: &[Point]) {
         self.keys.clear();
-        self.starts.clear();
-        self.starts.resize(self.rows + 1, 0);
+        self.row_starts.clear();
+        self.row_starts.resize(self.rows + 1, 0);
         for (index, &point) in points.iter().enumerate() {
             let (column, row) = self.coordinates(point);
-            self.starts[row + 1] += 1;
+            self.row_starts[row + 1] += 1;
             let cell = (row * self.columns + column) as u64;
             self.keys.push((cell << 32) | index as u64);
         }
         for row in 0..self.rows {
-            self.starts[row + 1] += self.starts[row];
+            self.row_starts[row + 1] += self.row_starts[row];
         }
         // Every key is its body's own, so however the sort goes about it, the order is one.
         self.keys.sort_unstable();
@@ -130,7 +197,7 @@ impl Bodies {
     /// cell, row by row, and within a cell by index, as a uniform grid would. The caller checks
     /// how far each is.
     pub fn near(&self, centre: Point, radius: f32, mut visit: impl FnMut(usize)) {
-        if self.keys.is_empty() {
+        if self.count == 0 {
             return;
         }
         let (low_column, low_row) =
@@ -138,12 +205,22 @@ impl Bodies {
         let (high_column, high_row) =
             self.coordinates(Point::new(centre.x + radius, centre.y + radius));
         for row in low_row..=high_row {
-            let run = &self.keys[self.starts[row] as usize..self.starts[row + 1] as usize];
+            let first = row * self.columns + low_column;
+            let last = row * self.columns + high_column;
+            if self.by_cell {
+                // A row's cells are one run, each cell's bodies by index.
+                let run = self.cell_starts[first] as usize..self.cell_starts[last + 1] as usize;
+                for &item in &self.items[run] {
+                    visit(item as usize);
+                }
+                continue;
+            }
+            let run = &self.keys[self.row_starts[row] as usize..self.row_starts[row + 1] as usize];
             if run.is_empty() {
                 continue;
             }
-            let first = ((row * self.columns + low_column) as u64) << 32;
-            let last = (((row * self.columns + high_column) as u64) << 32) | u64::from(u32::MAX);
+            let first = (first as u64) << 32;
+            let last = ((last as u64) << 32) | u64::from(u32::MAX);
             let start = run.partition_point(|&key| key < first);
             for &key in &run[start..] {
                 if key > last {
@@ -212,6 +289,37 @@ mod tests {
         bodies.reframe(bounds(), 4.0);
         assert!(bodies.is_empty());
         bodies.near(Point::ZERO, 100.0, |_| panic!("there are none"));
+    }
+
+    #[test]
+    fn lists_by_cell_where_cells_are_few_for_the_bodies_and_by_row_where_they_are_many() {
+        let spread = |count: usize, side: f32| -> Vec<Point> {
+            (0..count)
+                .map(|index| {
+                    let along = index as f32 / count as f32;
+                    Point::new(along * side, (along * 7919.0).fract() * side)
+                })
+                .collect()
+        };
+        let square = |side: f32| Area::from_corners(Point::ZERO, Point::new(side, side));
+        let by = |side: f32, count: usize| {
+            let mut bodies = Bodies::new(square(side), 2.0);
+            bodies.build(&spread(count, side));
+            bodies.by_cell
+        };
+        // A stage's thousand, five cells a body; and a field of 51 by 51 cells, 2,601, with
+        // about 24 a body and about 25.
+        assert!(by(140.0, 1_000));
+        assert!(by(100.0, 109));
+        assert!(!by(100.0, 104));
+        // A city's size of field: 1,201 by 1,201 cells with 2,000 bodies by row; and 801 by
+        // 801, 641,601 cells, a list too long to be small, by cell only with eight a body or
+        // fewer.
+        assert!(!by(2_400.0, 2_000));
+        assert!(!by(1_600.0, 30_000));
+        assert!(by(1_600.0, 170_000));
+        // With none, by row, which has no list of cells to clear.
+        assert!(!by(10.0, 0));
     }
 
     #[test]

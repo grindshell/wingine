@@ -143,11 +143,17 @@ uniform grid of the same bounds and cells would give.** A game that sums what it
 each other in that order, as pushing apart does, can move a grid of its own onto it and play the
 same, to the bit.
 
-A uniform grid lists where every cell's bodies start, so it costs by its cells: over a city's
-floor in cells of a body's width, most of a millisecond and more, however few bodies there are.
-`Bodies` sorts the bodies instead, each by its cell and then its index, and lists where each row's
-run starts, so it costs by the bodies, and a question searches only its own rows. Asking is about
-what a grid's is with bodies spread out, and up to twice where they're packed.
+It lists the bodies one of two ways at each `build`, whichever costs less for its bounds and so
+many bodies, and answers the same either way:
+
+- **By cell**, as a uniform grid does, where every cell's run starts, so a question goes
+  straight to its cells. Building it costs by the cells as well as the bodies: over a city's
+  floor in cells of a body's width, most of a millisecond and more, however few bodies there
+  are. It lists by cell while the bounds have no more than 24 cells a body and no more than
+  65,536 in all, or no more than 8 a body however many: a stage's field, say, or a city packed.
+- **By row**, past that: the bodies sorted, each by its cell and then its index, with where each
+  row's run starts, so building costs by the bodies, and a question searches its own rows. Asking
+  is about what a grid's is with bodies spread out, and up to twice where they're packed.
 
 ## The same on every platform
 
@@ -186,13 +192,22 @@ And `Bodies`, in cells of 2, against a uniform grid of the same cells that keeps
 allocated between builds: building each, and every body asking which are in the cells within 0.9
 of it, as bodies pushing apart do. The bodies are 1000 in rows 1.2 apart on a field 200 across,
 2000 to 20000 scattered over a city's floor 2400 by 1340, and 20000 packed into five squares of it
-150 across:
+150 across; then scattered over square fields of 4,096 to 808,201 cells, a few of which are here:
 
-| Bodies | Building the index | Building a grid | Every body asking, of the index | Of the grid |
-|---|---:|---:|---:|---:|
-| 1000 in rows on a field 200 across | 0.009 ms | 0.012 ms | 0.045 ms | 0.028 ms |
-| 2000 over a city | 0.019 ms | 1.228 ms | 0.038 ms | 0.039 ms |
-| 5000 over a city | 0.050 ms | 1.337 ms | 0.138 ms | 0.140 ms |
-| 10000 over a city | 0.106 ms | 1.510 ms | 0.321 ms | 0.316 ms |
-| 20000 over a city | 0.234 ms | 1.875 ms | 0.722 ms | 0.675 ms |
-| 20000 packed in five squares | 0.232 ms | 1.446 ms | 1.273 ms | 0.743 ms |
+| Bodies | Listed | Building the index | Building a grid | Every body asking, of the index | Of the grid |
+|---|---|---:|---:|---:|---:|
+| 1000 in rows on a field 200 across | by cell | 0.012 ms | 0.012 ms | 0.026 ms | 0.028 ms |
+| 2000 over a city | by row | 0.019 ms | 1.194 ms | 0.038 ms | 0.039 ms |
+| 5000 over a city | by row | 0.049 ms | 1.302 ms | 0.142 ms | 0.137 ms |
+| 10000 over a city | by row | 0.103 ms | 1.496 ms | 0.327 ms | 0.308 ms |
+| 20000 over a city | by row | 0.235 ms | 1.844 ms | 0.710 ms | 0.651 ms |
+| 20000 packed in five squares | by row | 0.227 ms | 1.423 ms | 1.247 ms | 0.726 ms |
+| 2048 over 65,536 cells, 32 a body | by row | 0.019 ms | 0.192 ms | 0.044 ms | 0.037 ms |
+| 4096 over 65,536 cells, 16 a body | by cell | 0.060 ms | 0.236 ms | 0.066 ms | 0.091 ms |
+| 16384 over 262,144 cells, 16 a body | by row | 0.179 ms | 0.929 ms | 0.619 ms | 0.531 ms |
+| 32768 over 262,144 cells, 8 a body | by cell | 0.897 ms | 1.377 ms | 0.959 ms | 1.202 ms |
+| 101026 over 808,201 cells, 8 a body | by cell | 2.657 ms | 4.241 ms | 3.188 ms | 3.862 ms |
+
+Where it's chosen, each way built and asked cost less, together, than the other: by cell, about
+half as much to ask, packed in rows on a field 200 across, 0.039 ms against 0.054 by row; and by
+row, over a city's floor with 2000 bodies, 0.060 ms against 0.714 by cell.
