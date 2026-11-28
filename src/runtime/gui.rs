@@ -761,7 +761,10 @@ fn add_widgets(methods: &mut Methods<'_, '_>) {
         "combo",
         |_, ui, (text, current, choices): (String, Value, Vec<Value>)| {
             let mut chosen = current.clone();
-            egui::ComboBox::from_label(text)
+            // By where it is as well as its label, as egui keeps whether a list is open by its
+            // id, and lists in a container's rows would otherwise share one with their label.
+            let id = (ui.next_auto_id(), text.clone());
+            egui::ComboBox::new(id, text)
                 .selected_text(current.to_string()?)
                 .show_ui(ui, |ui| {
                     for choice in choices {

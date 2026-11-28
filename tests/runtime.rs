@@ -8875,6 +8875,36 @@ mod gui {
     }
 
     #[test]
+    fn combos_with_the_same_label_are_told_apart() {
+        let mut simulation = interface(
+            "gui_combo_twice",
+            "first = 'start'
+            second = 'start'",
+            "ui:window('Quests', function(ui)
+                ui:horizontal(function(ui)
+                    first = ui:combo('Stage', first, { 'start', 'middle', 'end' })
+                end)
+                ui:horizontal(function(ui)
+                    second = ui:combo('Stage', second, { 'start', 'middle', 'end' })
+                end)
+            end)",
+        );
+        // The second's list, below the first's, each named by its label.
+        let rects = simulation.gui_rects("Stage");
+        let second = *rects
+            .iter()
+            .find(|rect| rect.y > rects[0].y + rects[0].h)
+            .expect("a second list");
+        simulation.click(MouseButton::Left, second.x + 4.0, second.y + second.h / 2.0);
+        simulation.run_frames(2);
+        assert_eq!(simulation.gui_rects("end").len(), 1, "one list is open");
+        simulation.click_gui("end");
+        simulation.step();
+        assert_eq!(simulation.eval::<String>("first"), "start");
+        assert_eq!(simulation.eval::<String>("second"), "end");
+    }
+
+    #[test]
     fn sliders_and_number_fields_change_numbers() {
         let mut simulation = interface(
             "gui_numbers",

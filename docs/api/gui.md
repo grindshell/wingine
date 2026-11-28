@@ -340,7 +340,8 @@ ui:combo(text: string, current: T, choices: { T }): T
 ```
 
 A drop-down list of `choices`, each shown as `tostring` shows it, labelled `text`: returns the
-choice picked, or `current`.
+choice picked, or `current`. Lists are told apart by where they are as well as by their labels, so
+any number can share one, as a list in each row of a table does.
 
 ```lua
 rpg.quest = ui:combo("Quest", rpg.quest, story.STAGES)
