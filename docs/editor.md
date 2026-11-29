@@ -35,7 +35,9 @@ Folder…** opens any game.
   [animate rigs](#animating-rigs). Click a tab to show it, and click it again to hide the panel.
 - **The middle**: in the 2D screen, a tab for each open scene, the viewport's toolbar, and the
   viewport; in the Script screen, the open scripts and the one being edited; in the Music screen,
-  the open songs, and the one shown's instruments, arrangement and patterns.
+  the open songs, and the one shown's instruments, arrangement and patterns. More tabs than fit
+  across, of scenes, songs or a plugin screen's files, scroll sideways, by the mouse wheel too,
+  and the row scrolls to the tab shown as it changes.
 
 Drag the edges between them to resize them.
 
@@ -407,8 +409,7 @@ return {
   FileSystem dock, by patterns of paths in the game's folder, `*` standing for any run of
   characters: `opens = { ["*.card.luau"] = "cards" }`. The file opens in a tab of the screen,
   whose `gui` is given its document; the screen as the top bar opens it shows no file, and its
-  `gui` is given nil. More tabs than fit across scroll sideways, by the mouse wheel too, and the
-  row scrolls to the tab shown as it changes. Where patterns of more than one screen match a file, the longest wins. The
+  `gui` is given nil. Where patterns of more than one screen match a file, the longest wins. The
   file's menu in the dock still opens it in the Script screen, **Open as a Script**, as one that
   isn't plain values needs to be.
 

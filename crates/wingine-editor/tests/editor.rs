@@ -3043,6 +3043,48 @@ fn pitch(name: &str) -> Pitch {
     Pitch::from_name(name).unwrap()
 }
 
+#[test]
+fn scene_and_song_tabs_scroll_rather_than_widen_their_screens() {
+    let folder = copy_of("garden", "many_tabs");
+    let song = SongFile::parse(SONG, "tune.song.luau").unwrap();
+    for i in 1..=12 {
+        let scene = format!("a-scene-with-a-long-name-{i}.scene.luau");
+        fs::copy(folder.join("garden.scene.luau"), folder.join(scene)).unwrap();
+        let tune = folder.join(format!("a-song-with-a-long-name-{i}.song.luau"));
+        song.write(tune).unwrap();
+    }
+    let mut simulation = editor(Some(folder));
+
+    // More scenes than fit across leave the Inspector where it was, and the tab of the one
+    // opened last scrolls into view.
+    for i in 1..=12 {
+        let scene = format!("a-scene-with-a-long-name-{i}.scene.luau");
+        simulation.game_mut().open_scene(&scene).unwrap();
+        simulation.run_frames(4);
+    }
+    simulation.run_frames(30);
+    let inspector = simulation.gui_rect("Inspector").expect("the Inspector");
+    let last = simulation
+        .gui_rect("a-scene-with-a-long-name-12.scene.luau")
+        .expect("its tab");
+    assert!(
+        last.x + last.w <= inspector.x,
+        "{last:?} is under {inspector:?}"
+    );
+
+    // And so with songs, whose screen is the window's width.
+    for i in 1..=12 {
+        let tune = format!("a-song-with-a-long-name-{i}.song.luau");
+        simulation.game_mut().open_song(&tune).unwrap();
+        simulation.run_frames(4);
+    }
+    simulation.run_frames(30);
+    let last = simulation
+        .gui_rect("a-song-with-a-long-name-12.song.luau")
+        .expect("its tab");
+    assert!(last.x + last.w <= 1600.0, "{last:?} is past the window");
+}
+
 /// Where `beat` of `pitch`'s row is in the piano roll.
 fn roll_point(simulation: &Simulation<Editor>, beat: f64, pitch: Pitch) -> [f32; 2] {
     simulation

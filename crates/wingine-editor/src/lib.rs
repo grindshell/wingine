@@ -21,6 +21,7 @@ pub mod script;
 pub mod script_editor;
 pub mod song_document;
 pub mod songs;
+pub mod tabs;
 pub mod theme;
 pub mod viewport;
 

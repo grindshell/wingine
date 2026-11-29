@@ -1034,26 +1034,35 @@ impl Editor {
     /// The open scenes' tabs, along the top of the middle.
     fn tabs(&mut self, ui: &mut egui::Ui) {
         let mut close = None;
-        ui.horizontal(|ui| {
+        let mut show = None;
+        let shown = self
+            .documents
+            .get(self.current)
+            .map(|doc| doc.path.as_str());
+        crate::tabs::row(ui, "scenes", shown, |ui, reveal| {
             for (i, document) in self.documents.iter().enumerate() {
                 let title = if document.is_dirty() {
                     format!("{}*", document.name())
                 } else {
                     document.name().to_owned()
                 };
-                if ui.selectable_label(i == self.current, title).clicked() {
-                    self.current = i;
+                let label = ui.selectable_label(i == self.current, title);
+                if label.clicked() {
+                    show = Some(i);
                 }
-                if ui
-                    .small_button("✖")
-                    .on_hover_text("Close the scene")
-                    .clicked()
-                {
+                let closing = ui.small_button("✖").on_hover_text("Close the scene");
+                if closing.clicked() {
                     close = Some(i);
+                }
+                if reveal && i == self.current {
+                    label.union(closing).scroll_to_me(None);
                 }
                 ui.separator();
             }
         });
+        if let Some(i) = show {
+            self.current = i;
+        }
         if let Some(i) = close {
             self.close_tab(i, false);
         }

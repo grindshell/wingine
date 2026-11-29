@@ -535,31 +535,35 @@ impl MusicEditor {
 
     /// The open songs' tabs.
     fn tabs(&mut self, ui: &mut egui::Ui, action: &mut Option<Action>) {
-        ui.horizontal(|ui| {
+        let mut show = None;
+        let shown = self.songs.get(self.current).map(|song| song.path.as_str());
+        crate::tabs::row(ui, "songs", shown, |ui, reveal| {
             for (i, song) in self.songs.iter().enumerate() {
                 let title = if song.is_dirty() {
                     format!("{}*", song.name())
                 } else {
                     song.name().to_owned()
                 };
-                if ui
+                let label = ui
                     .selectable_label(i == self.current, title)
-                    .on_hover_text(&song.path)
-                    .clicked()
-                {
-                    self.current = i;
-                    self.drag = None;
+                    .on_hover_text(&song.path);
+                if label.clicked() {
+                    show = Some(i);
                 }
-                if ui
-                    .small_button("✖")
-                    .on_hover_text("Close the song")
-                    .clicked()
-                {
+                let closing = ui.small_button("✖").on_hover_text("Close the song");
+                if closing.clicked() {
                     *action = Some(Action::Close(i));
+                }
+                if reveal && i == self.current {
+                    label.union(closing).scroll_to_me(None);
                 }
                 ui.separator();
             }
         });
+        if let Some(i) = show {
+            self.current = i;
+            self.drag = None;
+        }
     }
 
     /// Play and Stop, the song's tempo, meter and start, and where it's playing.
