@@ -257,11 +257,12 @@ impl Library for Particles {
             .method(
                 "burst_each",
                 |particles, emitter, _, (points, count): (Vec<f32>, u32)| {
-                    if !points.len().is_multiple_of(2) {
+                    let (points, rest) = points.as_chunks::<2>();
+                    if !rest.is_empty() {
                         return Err(Error::new("points are an x and a y each"));
                     }
-                    for point in points.chunks_exact(2) {
-                        particles.burst([point[0], point[1]], count, emitter.color);
+                    for &point in points {
+                        particles.burst(point, count, emitter.color);
                     }
                     emitter.bursts += 1;
                     Ok(())

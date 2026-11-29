@@ -2922,7 +2922,7 @@ fn light_box_faces_survive_world_roundoff() {
             *n = -*n;
         }
     }
-    for triangle in data.indices.chunks_exact_mut(3) {
+    for triangle in data.indices.as_chunks_mut::<3>().0 {
         triangle.swap(1, 2);
     }
     let mesh = headless.context().create_mesh(&data).unwrap();
@@ -2961,7 +2961,9 @@ fn light_box_faces_survive_world_roundoff() {
             assert!(
                 padded
                     .pixels()
-                    .chunks_exact(4)
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
                     .filter(|p| p[0] > 40)
                     .count()
                     > 1000
@@ -2972,8 +2974,10 @@ fn light_box_faces_survive_world_roundoff() {
             assert!(
                 outside
                     .pixels()
-                    .chunks_exact(4)
-                    .all(|p| p == [0, 0, 0, 255])
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .all(|p| *p == [0, 0, 0, 255])
             );
         }
     }
