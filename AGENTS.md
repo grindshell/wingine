@@ -537,7 +537,9 @@ there too, with `web/wasm-env.sh` sourced:
 (`.github/workflows/ci.yml`) runs fmt, clippy with `-D warnings` with and without default
 features, and `cargo test` on Linux and Windows.
 `release.yml` builds the runtime and editor for Windows and Linux (on the oldest Ubuntu runner,
-for glibc; Windows links the C runtime statically), and a `v*` tag publishes them. Each archive
+for glibc; Windows links the C runtime statically), and a `v*` tag publishes them. Each night the
+default branch has commits the last nightly wasn't built from, it builds its head and publishes a
+prerelease tagged `nightly-<date>-<commit>`, deleting all but the last seven. Each archive
 has `THIRD-PARTY-NOTICES.txt`, written by `cargo about` (pinned in `release.yml`) with `about.toml`
 and `about.hbs`. It fails on a license `about.toml` doesn't accept, so a new dependency may need
 its license added there; its clarifications match license files by checksum, which upgrading

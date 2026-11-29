@@ -75,9 +75,10 @@ cargo run -- examples/rpg
 ```
 
 Each tagged release also has the runtime (`wingine`) and the editor (`wingine-editor`) built for
-Windows and Linux, on the [releases page](https://github.com/grindshell/wingine/releases). Run a
-game with `wingine path/to/game`, or edit one with `wingine-editor path/to/game`. On Linux they
-need ALSA's library (`libasound2`) and glibc 2.35 or newer.
+Windows and Linux, on the [releases page](https://github.com/grindshell/wingine/releases), and
+so does a nightly prerelease, built from `master` each night it has new commits; the last seven
+are kept. Run a game with `wingine path/to/game`, or edit one with `wingine-editor path/to/game`.
+On Linux they need ALSA's library (`libasound2`) and glibc 2.35 or newer.
 
 ## Examples
 

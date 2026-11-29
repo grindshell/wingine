@@ -1,12 +1,21 @@
 name: Release
 
 # Builds the runtime (`wingine`) and the editor (`wingine-editor`) for Windows and Linux. Pushing a
-# tag such as `v0.1.0` publishes them as a GitHub release of that tag; running the workflow by hand
-# from the Actions tab only builds them, as the run's artifacts.
+# tag such as `v0.1.0` publishes them as a GitHub release of that tag. Each night, if the default
+# branch has commits the last nightly wasn't built from, they're built from its head and published
+# as a prerelease tagged `nightly-<date>-<commit>`. Running the workflow by hand from the Actions
+# tab only builds them, as the run's artifacts, unless it's asked for a nightly.
 on:
   push:
     tags: ["v*"]
+  schedule:
+    - cron: "23 4 * * *"
   workflow_dispatch:
+    inputs:
+      nightly:
+        description: Publish a nightly, if the default branch has commits the last one lacks
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -14,9 +23,61 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
 
+# One run at a time for a branch, so two nightlies can't both find the same commits new.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+
 jobs:
+  # Names the build, and for a nightly, finds the last one and whether there's anything new.
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      build: ${{ steps.plan.outputs.build }}
+      nightly: ${{ steps.plan.outputs.nightly }}
+      previous: ${{ steps.plan.outputs.previous }}
+    steps:
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NIGHTLY: ${{ github.event_name == 'schedule' || inputs.nightly }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [ "$NIGHTLY" != true ]; then
+            echo "version=${GITHUB_REF_NAME//\//-}" >> "$GITHUB_OUTPUT"
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] &&
+            [ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
+            echo "::error::Nightlies are built from $DEFAULT_BRANCH, not $GITHUB_REF_NAME"
+            exit 1
+          fi
+          previous=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --limit 100 \
+            --json tagName,createdAt \
+            --jq '[.[] | select(.tagName | startswith("nightly-"))] | sort_by(.createdAt)
+              | last | .tagName // ""')
+          if [ -n "$previous" ] &&
+            [ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$previous" --jq .sha)" = "$GITHUB_SHA" ]; then
+            echo "::notice::Nothing has changed since $previous"
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          {
+            echo "version=nightly-$(date -u +%F)-${GITHUB_SHA::7}"
+            echo "build=true"
+            echo "nightly=true"
+            echo "previous=$previous"
+          } >> "$GITHUB_OUTPUT"
+
   build:
     name: Build (${{ matrix.platform }})
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -36,7 +97,7 @@ jobs:
             rustflags: -C target-feature=+crt-static
     runs-on: ${{ matrix.os }}
     env:
-      PACKAGE: wingine-${{ github.ref_name }}-${{ matrix.platform }}
+      PACKAGE: wingine-${{ needs.plan.outputs.version }}-${{ matrix.platform }}
       RUSTFLAGS: ${{ matrix.rustflags }}
       # Lists the licenses of the crates built into the binaries, for their third-party notices.
       CARGO_ABOUT_VERSION: 0.9.3
@@ -107,3 +168,53 @@ jobs:
         run: >-
           gh release create "$GITHUB_REF_NAME" dist/*
           --repo "$GITHUB_REPOSITORY" --title "Wingine $GITHUB_REF_NAME" --generate-notes
+
+  nightly:
+    name: Publish the nightly
+    if: needs.plan.outputs.nightly == 'true'
+    needs: [plan, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      PREVIOUS: ${{ needs.plan.outputs.previous }}
+      # How many nightlies are kept: older ones are deleted, with their tags.
+      KEEP: 7
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          path: dist
+          merge-multiple: true
+      # The commits since the last nightly, newest first.
+      - name: Write the notes
+        run: |
+          {
+            echo "A nightly build of \`$GITHUB_REF_NAME\` at $GITHUB_SHA."
+            if [ -n "$PREVIOUS" ]; then
+              echo
+              echo "Since $PREVIOUS:"
+              echo
+              gh api "repos/$GITHUB_REPOSITORY/compare/$PREVIOUS...$GITHUB_SHA" \
+                --jq '.commits | reverse | .[] | "- \(.commit.message | split("\n") | first) (\(.sha))"'
+            fi
+          } > "$RUNNER_TEMP/notes.md"
+      # A prerelease, so the latest release stays the last tagged one. The release makes its tag.
+      - name: Create the release
+        run: >-
+          gh release create "$VERSION" dist/*
+          --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Wingine $VERSION"
+          --notes-file "$RUNNER_TEMP/notes.md" --prerelease --latest=false
+      - name: Delete old nightlies
+        run: |
+          gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --limit 100 \
+            --json tagName,createdAt \
+            --jq '[.[] | select(.tagName | startswith("nightly-"))] | sort_by(.createdAt) | reverse
+              | .[(env.KEEP | tonumber):] | .[].tagName' |
+            while read -r tag; do
+              gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes
+            done
