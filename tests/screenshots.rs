@@ -2101,6 +2101,89 @@ fn models_repeat_textures_and_show_double_sided_backs() {
     assert_eq!(render(&both_sided, -5.0), [blue, red, blue, red]);
 }
 
+/// A model's parts drawn one by one: a table as `draw_model` draws it, each part in its
+/// material's color; one without its top, left out by its node's name, so the floor shows where
+/// it was; and one whose legs, found by their material's name, are green where that material is
+/// a dark wood. A few pixels may differ, as for `meshes_textured`.
+#[test]
+#[cfg(feature = "models")]
+fn models_parts_are_left_out_and_recolored() {
+    let models = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/models");
+    let mut headless = headless();
+    let ctx = headless.context();
+    let table = ctx.load_model(format!("{models}/table.glb")).unwrap();
+    let ground = ctx.create_mesh(&MeshData::plane([5.0, 3.0])).unwrap();
+    let camera = Camera3d::perspective([0.0, 2.2, 3.2], [0.0, 0.3, 0.0], 0.8);
+    let view = View3d::new(camera, Rect::new(0.0, 0.0, 128.0, 96.0));
+    let green = Color::rgb8(0x40, 0xb0, 0x50);
+    let at = |x: f32| Affine3::from_translation([x, 0.0, 0.0]);
+    let [whole, topless, recolored] = [-1.2, 0.0, 1.2];
+    let mut render = |part_by_part: bool| {
+        headless
+            .render(128, 96, |canvas| {
+                canvas.clear(Color::rgb8(0x10, 0x10, 0x18));
+                let mut view = canvas.begin_3d(view);
+                view.draw_mesh(
+                    &ground,
+                    Affine3::IDENTITY,
+                    None,
+                    Color::rgb8(0x4a, 0x40, 0x38),
+                );
+                if !part_by_part {
+                    view.draw_model(&table, at(whole), Color::WHITE);
+                }
+                for part in table.parts() {
+                    if part_by_part {
+                        view.draw_part(part, at(whole), part.color);
+                    }
+                    if part.node.as_deref() != Some("Table") {
+                        view.draw_part(part, at(topless), part.color);
+                    }
+                    let leg = part.material.as_deref() == Some("Table leg");
+                    let color = if leg { green } else { part.color };
+                    view.draw_part(part, at(recolored), color);
+                }
+            })
+            .unwrap()
+    };
+    let by_model = render(false);
+    let frame = render(true);
+    // Part by part, each in its own color, a model shows as it does drawn whole.
+    assert!(
+        frame.compare(&by_model, 0).differs_by_at_most(0),
+        "a part's own color isn't its model's"
+    );
+
+    let pixel = |point: [f32; 3]| {
+        let [x, y] = view.project(point).expect("it's in view");
+        frame.pixel(x as u32, y as u32)
+    };
+    // Each table's top is half a unit up. Where one was left out, the floor behind shows.
+    let floor = pixel([0.0, 0.0, 1.2]);
+    let top = pixel([whole, 0.5, 0.0]);
+    assert_ne!(top, floor);
+    assert_eq!(pixel([recolored, 0.5, 0.0]), top, "its top keeps its color");
+    assert_eq!(pixel([topless, 0.5, 0.0]), floor, "the top is left out");
+    // Only the recolored table's legs are green, on the right of the frame.
+    let green = |x: u32, y: u32| {
+        let [r, g, b, _] = frame.pixel(x, y);
+        g > r.saturating_add(30) && g > b.saturating_add(30)
+    };
+    let greens = |columns: std::ops::Range<u32>| {
+        let pixels = columns.flat_map(|x| (0..96).map(move |y| (x, y)));
+        pixels.filter(|&(x, y)| green(x, y)).count()
+    };
+    assert_eq!(greens(0..80), 0, "the other tables' legs are wood");
+    assert!(greens(80..128) > 30, "{} green pixels", greens(80..128));
+
+    assert_screenshot_allowing(
+        &headless.adapter_name(),
+        "models_parts_are_left_out_and_recolored",
+        frame,
+        16,
+    );
+}
+
 /// Sprites standing upright on the ground of a 3D view seen from above at an angle, each facing
 /// the camera: a hero in front of a crate, a tree behind it and partly hidden, and the hero
 /// mirrored by a negative width. They're lit as the ground is, so the white hero shows as bright
@@ -2819,12 +2902,9 @@ fn glow_shows_in_the_dark() {
     let sheet = SpriteSheet::new(ctx.load_texture(TILESET).unwrap(), 16, 16);
     let sprite = sheet.sprite(27, 0);
     let part = |mesh: &Mesh, x: f32, emission: Color| ModelPart {
-        mesh: mesh.clone(),
-        sprite: None,
         transform: Affine3::from_translation([x, 0.0, 0.0]),
-        double_sided: false,
         emission,
-        emission_sprite: None,
+        ..ModelPart::new(mesh.clone())
     };
     let sign = Model::new(vec![
         part(&cube, -0.55, Color::rgb8(0xff, 0x90, 0x20)),

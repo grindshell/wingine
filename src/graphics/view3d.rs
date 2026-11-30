@@ -7,7 +7,8 @@ use bytemuck::{Pod, Zeroable};
 use wingine_abi as abi;
 
 use super::{
-    Align, Blend, Camera3d, Canvas, Color, Font, Mesh, Model, Projection, Ray, Sprite, Texture,
+    Align, Blend, Camera3d, Canvas, Color, Font, Mesh, Model, ModelPart, Projection, Ray, Sprite,
+    Texture,
     camera3d::{Basis, Mat4},
 };
 use crate::{
@@ -1078,22 +1079,49 @@ impl Canvas3d<'_> {
     }
 
     /// Draws each part of `model` as [`draw_mesh`](Self::draw_mesh) would, placed in the model,
-    /// and the model placed by `transform`, all multiplied by `tint`: a draw call for each part.
+    /// and the model placed by `transform`, each in its material's
+    /// [`color`](ModelPart::color), all multiplied by `tint`: a draw call for each part.
     /// Double-sided parts show from behind too, and each part gives off its
     /// [`emission`](ModelPart::emission).
     pub fn draw_model(&mut self, model: &Model, transform: Affine3, tint: Color) {
         let in_sight = self.model_in_sight(model, &transform);
         for part in model.parts() {
-            let placed = transform * part.transform;
-            let sprite = part.sprite.as_ref();
-            let colors = Colors {
-                tint,
-                emission: part.emission,
-                emission_sprite: part.emission_sprite.as_ref(),
-            };
-            let sides = part.double_sided;
-            self.draw_sides(&part.mesh, placed, sprite, colors, sides, in_sight);
+            self.draw_part_in(part, transform, part.color.times(tint), in_sight);
         }
+    }
+
+    /// Draws one part of a model as [`draw_model`](Self::draw_model) draws each of them, placed
+    /// in the model, and the model placed by `transform`, but in `color` where that draws it in
+    /// its material's: `part.color` draws it as it is, another color recolors it, and that
+    /// color multiplied by a tint tints it. So a game shows some of a model's
+    /// [parts](Model::parts) and not others, a house without the roof over the player, by
+    /// drawing those it wants, which it finds by their [`node`](ModelPart::node) and
+    /// [`material`](ModelPart::material); and it recolors a part by the color it hands this.
+    /// Unlike [`draw_mesh`](Self::draw_mesh) of the part's mesh, it keeps the part's sides and
+    /// what it gives off. A part out of sight is left out, tested by its own box.
+    pub fn draw_part(&mut self, part: &ModelPart, transform: Affine3, color: Color) {
+        self.draw_part_in(part, transform, color, None);
+    }
+
+    /// Draws `part` of a model placed by `transform`, its mesh's colors multiplied by `color`,
+    /// unless it's out of sight and casts no shadow: as `in_sight` says of its whole model, or
+    /// by its own box if that's `None`.
+    fn draw_part_in(
+        &mut self,
+        part: &ModelPart,
+        transform: Affine3,
+        color: Color,
+        in_sight: Option<bool>,
+    ) {
+        let placed = transform * part.transform;
+        let sprite = part.sprite.as_ref();
+        let colors = Colors {
+            tint: color,
+            emission: part.emission,
+            emission_sprite: part.emission_sprite.as_ref(),
+        };
+        let sides = part.double_sided;
+        self.draw_sides(&part.mesh, placed, sprite, colors, sides, in_sight);
     }
 
     /// Whether `model`, placed by `transform`, is wholly in sight or wholly out of it, by its
@@ -3028,7 +3056,7 @@ mod tests {
     #[test]
     fn meshes_and_models_parts_out_of_sight_are_left_out_unless_they_cast_shadows() {
         use crate::{
-            graphics::{MeshData, MeshVertex, ModelPart},
+            graphics::{MeshData, MeshVertex},
             headless::Headless,
         };
         let mut headless = Headless::new().expect("a GPU adapter is available");
@@ -3036,12 +3064,8 @@ mod tests {
         let box_data = MeshData::cube(1.0);
         let cube = ctx.create_mesh(&box_data).unwrap();
         let mut part = |at: [f32; 3]| ModelPart {
-            mesh: ctx.create_mesh(&box_data).unwrap(),
-            sprite: None,
             transform: Affine3::from_translation(at),
-            double_sided: false,
-            emission: Color::BLACK,
-            emission_sprite: None,
+            ..ModelPart::new(ctx.create_mesh(&box_data).unwrap())
         };
         // Two parts 20 apart across.
         let pair = Model::new(vec![part([0.0; 3]), part([20.0, 0.0, 0.0])]);

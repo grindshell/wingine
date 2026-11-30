@@ -143,7 +143,14 @@ references in their own right.
   The test is the ABI's so a native library handed the view's sight (`view_sight`) leaves out
   what the engine would, to the bit. Particles aren't tested. A unit test renders with and without leaving out (the canvas's test-only
   `leaves_out`) and holds the frames to the same. `model_file::read` reads glTF without a GPU into `ModelData`, leaving out the lights of a file
-  that requires them (`KHR_lights_punctual`) as of one that only uses them. Picking is by boxes
+  that requires them (`KHR_lights_punctual`) as of one that only uses them. It keeps the file's
+  names: a `ModelPart` has its node's and its material's (`node`, `material`), and a `Model` its
+  scene's named nodes with where each is (`Model::node`), mesh or none. A material's base color
+  is its part's `color` and not in its mesh's vertices: `draw_model` multiplies it by the tint
+  (`Color::times`, which leaves white's other as it is, to the bit, so a model of white
+  materials or drawn untinted shows as it did when the color was in the vertices), and
+  `Canvas3d::draw_part` draws one part in a color it's handed, which is how a Rust game leaves
+  a part out or recolors one. Luau has neither: a script draws a model whole. Picking is by boxes
   (`Bounds3`, `Ray::hit_box`), and in Rust by triangles a game holds itself (`Ray::hit_triangle`):
   no mesh keeps its own where games read them, so a model file's are read again, without a GPU
   or its textures (`Model::read_triangles`). A mesh's vertices can be written again

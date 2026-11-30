@@ -25,7 +25,8 @@ and games laid out in [scenes](docs/scenes.md). Scenes and scripts are edited in
   into fog with distance, under a sky that fog fades into, for 2.5D games, rendered at the
   canvas's resolution, leaving out what's out of sight, drawing the meshes that show one texture
   together, which model files storing the same image share, and picked with the mouse, by their
-  boxes or, in Rust, their triangles.
+  boxes or, in Rust, their triangles. In Rust, a model's parts and nodes keep their file's names,
+  so a part is left out or recolored and a marker found.
 - **Tilemaps** with layers, and a **camera** that follows the player.
 - **Particles**: emitters of sprites or squares that fly, turn, change color and size as they
   age, and leave trails, in scenes or made by scripts, the same to the bit on every platform.
@@ -290,7 +291,8 @@ outlined.
 by the sun, with a HUD over it, flies a flag whose corners it writes again each update, in
 colors it works out pixel by pixel, and has a puddle the grass shows through. The cursor names
 the model under it, by the model's triangles and not its box, so between a table's legs it's over
-the grass. Its models are in [`examples/models`](examples/models), made in Blender
+the grass, and the part of the table under it, drawn paler, by the name its file gives the node
+that places it. Its models are in [`examples/models`](examples/models), made in Blender
 ([`props.blend`](examples/models/props.blend)).
 
 ![Crates, a table, barrels, a post flying a flag and a ball over a puddle on a field of grass](docs/screenshots/meshes.png)

@@ -450,6 +450,12 @@ impl Context {
     /// refused, but for `KHR_lights_punctual`, which a file with a lamp in it says it needs: its
     /// lights are left out all the same.
     ///
+    /// The file's names are kept. Each [part](Model::parts) has the name of the node that
+    /// places it and of its material, with the material's base color apart from its mesh's
+    /// colors, so a game can leave a part out or draw it in another color
+    /// ([`Canvas3d::draw_part`](crate::graphics::Canvas3d::draw_part)); and
+    /// [`Model::node`] says where a named node is, though it places no mesh.
+    ///
     /// Models share textures: a file storing an image the same way as one a model loaded before
     /// does, byte for byte, and showing it the same way, opaque or not and wrapped the same, gets
     /// that model's texture, without decoding it again, while any model holds it. So a world of
@@ -519,6 +525,11 @@ impl Context {
                 texture.sprite()
             })
             .collect();
+        // Each name held once, however many parts and nodes have it.
+        fn shared<'a>(names: &mut HashMap<&'a str, Arc<str>>, name: &'a str) -> Arc<str> {
+            names.entry(name).or_insert_with(|| name.into()).clone()
+        }
+        let mut names = HashMap::new();
         let parts = data
             .parts
             .iter()
@@ -534,10 +545,15 @@ impl Context {
                     emission_sprite: part
                         .emission_texture
                         .map(|texture| sprites[texture].clone()),
+                    node: (part.node.as_deref()).map(|name| shared(&mut names, name)),
+                    material: (part.material.as_deref()).map(|name| shared(&mut names, name)),
+                    color: Color::from_linear(part.color),
                 }
             })
             .collect();
-        Ok(Model::read_from(parts, data.files))
+        let nodes = data.nodes.iter();
+        let nodes = nodes.map(|(name, at)| (shared(&mut names, name), *at));
+        Ok(Model::read_from(parts, nodes.collect(), data.files))
     }
 }
 
@@ -592,6 +608,51 @@ mod tests {
         // Linear 0.5 is sRGB 0.735.
         assert_eq!(part.emission.to_rgba8(), [255, 188, 0, 255]);
         assert!(part.emission_sprite.is_none());
+    }
+
+    #[cfg(feature = "models")]
+    #[test]
+    fn models_keep_their_files_names_and_their_materials_colors() {
+        use crate::graphics::{Color, Model, ModelPart};
+        let mut headless = Headless::new().expect("a GPU adapter is available");
+        let ctx = headless.context();
+        let folder = TemporaryFolder::new();
+        std::fs::create_dir(folder.path()).unwrap();
+        let positions: [f32; 9] = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+        let bytes: &[u8] = bytemuck::cast_slice(&positions);
+        std::fs::write(folder.path().join("tri.bin"), bytes).unwrap();
+        // A roof of thatch, half of white's red in linear light, with a vent on it that holds
+        // no mesh.
+        let json = r#"{"asset":{"version":"2.0"},
+            "buffers":[{"byteLength":36,"uri":"tri.bin"}],
+            "bufferViews":[{"buffer":0,"byteLength":36}],
+            "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}],
+            "materials":[{"name":"thatch","pbrMetallicRoughness":{"baseColorFactor":[0.5,1,0,1]}}],
+            "meshes":[{"primitives":[{"attributes":{"POSITION":0},"material":0}]}],
+            "nodes":[{"name":"Roof","mesh":0,"translation":[0,3,0],"children":[1]},
+                {"name":"Vent","translation":[1,0.5,0]},
+                {"name":"Vent","translation":[9,9,9]}],
+            "scenes":[{"nodes":[0,2]}],"scene":0}"#;
+        let path = folder.path().join("roof.gltf");
+        std::fs::write(&path, json).unwrap();
+        let model = ctx.load_model(&path).unwrap();
+        let part = &model.parts()[0];
+        assert_eq!(part.node.as_deref(), Some("Roof"));
+        assert_eq!(part.material.as_deref(), Some("thatch"));
+        // Linear 0.5 is sRGB 0.735.
+        assert_eq!(part.color.to_rgba8(), [188, 255, 0, 255]);
+        // The vent is where the roof above it puts it, and the roof where its part is. Of two
+        // nodes of a name, it's the first the scene reaches.
+        assert_eq!(model.node("Vent").unwrap().translation, [1.0, 3.5, 0.0]);
+        assert_eq!(model.node("Roof"), Some(part.transform));
+        assert!(model.node("Chimney").is_none());
+
+        // A model a game makes of parts has no nodes, and a part made of a mesh no names.
+        let made = Model::new(vec![ModelPart::new(part.mesh.clone())]);
+        assert!(made.node("Roof").is_none());
+        let part = &made.parts()[0];
+        assert!(part.node.is_none() && part.material.is_none());
+        assert_eq!(part.color, Color::WHITE);
     }
 
     #[cfg(feature = "models")]

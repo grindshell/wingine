@@ -1848,6 +1848,16 @@ or nothing if it has none. Add where it's drawn to place the box there, for
 A model is meshes placed together, each showing a sprite or none, loaded from a model file made in
 a 3D modelling program such as Blender. Models are drawn with [`draw_model`](#graphicsdraw_model).
 
+A script draws a model whole. A game in Rust also has its parts one by one (`Model::parts`), each
+with the name its file gives the node that places it and its material (`ModelPart::node`,
+`ModelPart::material`) and its material's base color (`ModelPart::color`), kept apart from its
+mesh's vertex colors. `Canvas3d::draw_part` draws one part in whatever color it's handed, so
+such a game leaves a part out by not drawing it, as a house's roof while the player is under it,
+and recolors one by the color it draws it in. `Model::node` says where a named node of the file
+is in the model, whether or not it places a mesh: a marker a modeller left, such as where a
+chimney's smoke rises from. Names are the file's, so they needn't be unique: `Model::node` gives
+the first of a name that the file's scene reaches.
+
 ### `graphics.load_model`
 
 ```lua
@@ -1861,8 +1871,9 @@ same model. Works while the game loads and in `update`.
 The engine draws what a model looks like, not how it moves. It reads the file's default scene: its
 nodes, each placing a mesh by its transform, and their meshes' triangles, with their normals (flat
 where the file has none), first texture coordinates and first vertex colors. Of each material, it
-reads the base color and its texture, which must be a PNG; pixels of it less than half opaque
-aren't drawn, unless the material is opaque. Where texture coordinates leave the texture, it
+reads the base color, which multiplies its parts' vertex colors as a tint does, and its texture,
+which must be a PNG; pixels of it less than half opaque aren't drawn, unless the material is
+opaque. Where texture coordinates leave the texture, it
 repeats, mirrors or stretches its edge as the texture's sampler says (repeating, by default), and
 a texture's `KHR_texture_transform` moves its coordinates. A double-sided material shows from behind
 too, lit as though it faced that way; the rest show only from the side their triangles face, as

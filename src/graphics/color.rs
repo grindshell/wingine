@@ -65,6 +65,19 @@ impl Color {
     pub fn from_linear([r, g, b, a]: [f32; 4]) -> Self {
         Self::rgba(linear_to_srgb(r), linear_to_srgb(g), linear_to_srgb(b), a)
     }
+
+    /// The color multiplied by `other` as the renderer multiplies a tint by what it tints: in
+    /// linear space, and their alphas as they are. White leaves the other as it is, to the bit.
+    pub(crate) fn times(self, other: Self) -> Self {
+        if other == Self::WHITE {
+            return self;
+        }
+        if self == Self::WHITE {
+            return other;
+        }
+        let [a, b] = [self.to_linear(), other.to_linear()];
+        Self::from_linear([0, 1, 2, 3].map(|c| a[c] * b[c]))
+    }
 }
 
 fn srgb_to_linear(c: f32) -> f32 {
@@ -125,6 +138,19 @@ mod tests {
             );
             assert!((b - (1.0 - c)).abs() < 1e-5 && a == c, "{back:?}");
         }
+    }
+
+    #[test]
+    fn colors_multiply_in_linear_light() {
+        let wood = Color::rgba(0.5, 0.25, 0.75, 0.5);
+        assert_eq!(wood.times(Color::WHITE), wood);
+        assert_eq!(Color::WHITE.times(wood), wood);
+        // Half of sRGB is 0.214 of linear light, and that twice over is sRGB 0.237.
+        let grey = Color::rgba(0.5, 0.5, 0.5, 0.5);
+        let both = grey.times(grey);
+        assert!((both.r - 0.237).abs() < 0.001, "{both:?}");
+        assert_eq!(both.a, 0.25, "alphas multiply as they are");
+        assert_eq!(wood.times(Color::BLACK).to_rgba8(), [0, 0, 0, 128]);
     }
 
     #[test]

@@ -8,6 +8,11 @@
 //! morph targets, animations, cameras, lights and the rest of materials are left out, and files
 //! that require an extension the engine doesn't read are refused, but for
 //! `KHR_lights_punctual`, whose lights are left out whether a file requires them or not.
+//!
+//! It keeps the names a file gives its nodes and materials: each part has those of the node that
+//! places it and of its material, and every named node the scene reaches is kept with where it
+//! is, whether or not it places a mesh. A material's base color is its part's, apart from its
+//! mesh's vertex colors, so a draw can put another in its place.
 
 use std::{
     borrow::Cow,
@@ -48,6 +53,9 @@ pub(crate) struct ModelData {
     /// The parts' textures, decoded.
     pub textures: Vec<TextureData>,
     pub parts: Vec<PartData>,
+    /// The file's named nodes that its scene reaches, parents before their children, and where
+    /// each is in the model, whether or not it places a mesh.
+    pub nodes: Vec<(String, Affine3)>,
     /// The files beside the model file that it read, such as a `.gltf`'s buffers and images.
     pub files: Vec<PathBuf>,
 }
@@ -117,6 +125,13 @@ pub(crate) struct PartData {
     /// Which of its textures its emission is multiplied by, if any, on the same texture
     /// coordinates as the one it shows.
     pub emission_texture: Option<usize>,
+    /// The name of the node that places it, if the node has one.
+    pub node: Option<String>,
+    /// The name of its material, if it has one with a name.
+    pub material: Option<String>,
+    /// Its material's base color, linear, which its mesh's vertex colors are multiplied by as
+    /// it's drawn. Its alpha is 1 for an opaque material, whose alpha is ignored.
+    pub color: [f32; 4],
 }
 
 /// Reads a model file's `bytes`, `.gltf` or `.glb`, finding the files it names in `folder`.
@@ -280,6 +295,9 @@ impl Reader<'_> {
             ));
         }
         let transform = parent * affine(node.transform().matrix());
+        if let Some(name) = node.name() {
+            self.data.nodes.push((name.to_owned(), transform));
+        }
         if let Some(mesh) = node.mesh() {
             for primitive in mesh.primitives() {
                 let mesh_index = self.mesh(&mesh, &primitive).map_err(|err| {
@@ -297,6 +315,10 @@ impl Reader<'_> {
                 let emitted = material.emissive_texture();
                 let emission_texture = self.texture(emitted.as_ref(), true, mesh_index)?;
                 let strength = material.emissive_strength().unwrap_or(1.0);
+                let mut color = material.pbr_metallic_roughness().base_color_factor();
+                if opaque {
+                    color[3] = 1.0;
+                }
                 self.data.parts.push(PartData {
                     mesh: mesh_index,
                     texture,
@@ -304,6 +326,9 @@ impl Reader<'_> {
                     double_sided: material.double_sided(),
                     emission: material.emissive_factor().map(|c| c * strength),
                     emission_texture,
+                    node: node.name().map(str::to_owned),
+                    material: material.name().map(str::to_owned),
+                    color,
                 });
             }
         }
@@ -425,11 +450,11 @@ fn decode(stored: &[u8]) -> Result<RgbaImage, String> {
         .map_err(|err| err.to_string())
 }
 
-/// The triangles of `primitive`, its material's base color made part of its vertices' colors.
+/// The triangles of `primitive`, in its vertices' own colors: its material's base color is its
+/// part's, which a draw multiplies them by.
 fn mesh_data(primitive: &::gltf::Primitive, buffers: &[Vec<u8>]) -> Result<MeshData, String> {
     let material = primitive.material();
     let pbr = material.pbr_metallic_roughness();
-    let factor = pbr.base_color_factor();
     let opaque = material.alpha_mode() == AlphaMode::Opaque;
     let info = pbr.base_color_texture();
     let transform = info.as_ref().and_then(texture::Info::texture_transform);
@@ -501,9 +526,7 @@ fn mesh_data(primitive: &::gltf::Primitive, buffers: &[Vec<u8>]) -> Result<MeshD
         .map(|colors| colors.into_rgba_f32().collect())
         .unwrap_or_default();
     let vertex = |i: usize, normal: [f32; 3]| {
-        // Both are linear, so they multiply as they are.
-        let color = colors.get(i).copied().unwrap_or([1.0; 4]);
-        let mut linear = [0, 1, 2, 3].map(|c| color[c] * factor[c]);
+        let mut linear = colors.get(i).copied().unwrap_or([1.0; 4]);
         if opaque {
             linear[3] = 1.0;
         }
@@ -976,7 +999,7 @@ mod tests {
     }
 
     #[test]
-    fn colors_are_made_srgb_and_multiplied_by_the_material() {
+    fn colors_are_made_srgb_and_a_materials_is_kept_apart_from_them() {
         let mut buffer = Buffer::new();
         let (positions, indices) = triangle(&mut buffer);
         let normals = buffer.floats(&[0.0, 0.0, 1.0].repeat(3), "VEC3", 3);
@@ -994,28 +1017,99 @@ mod tests {
         };
         let json = buffer.gltf(&format!(
             r#""materials":[
-                {{"pbrMetallicRoughness":{{"baseColorFactor":[1,0.214,1,1]}}}},
+                {{"pbrMetallicRoughness":{{"baseColorFactor":[1,0.214,1,0.5]}}}},
+                {{"alphaMode":"MASK","pbrMetallicRoughness":{{"baseColorFactor":[0.5,1,1,0.75]}}}},
                 {{"alphaMode":"MASK"}}
             ],
-            "meshes":[{{"primitives":[{},{}]}}],
+            "meshes":[{{"primitives":[{},{},{}]}}],
             "nodes":[{{"mesh":0}}]"#,
             primitive(0),
-            primitive(1)
+            primitive(1),
+            primitive(2)
         ));
         let model = read_str(&json).unwrap();
         let near = |a: f32, b: f32| (a - b).abs() < 0.01;
-        // Opaque: halfway in linear light is about 0.5 in sRGB, and alpha is ignored.
+        // Opaque: the vertices' colors as the file has them, halfway in linear light about 0.5
+        // in sRGB, and their alpha ignored. The material's color isn't in them.
         let [white, red, blue] = [0, 1, 2].map(|i| model.meshes[0].vertices[i].color);
-        assert!(
-            near(white.r, 1.0) && near(white.g, 0.5) && near(white.b, 1.0),
-            "{white:?}"
-        );
-        assert!(near(red.r, 0.5) && red.a == 1.0, "{red:?}");
+        assert_eq!(white.to_rgba8(), [255; 4]);
+        assert!(near(red.r, 0.5) && red.g == 0.0 && red.a == 1.0, "{red:?}");
         assert!(near(blue.b, 1.0) && blue.a == 1.0, "{blue:?}");
-        // Masked, alpha stays.
+        // It's the part's, linear as the file has it, with its alpha ignored as theirs is.
+        assert_eq!(model.parts[0].color, [1.0, 0.214, 1.0, 1.0]);
+        // Masked, both alphas stay, each where it was.
         let masked = &model.meshes[1].vertices;
         assert!(near(masked[1].color.a, 0.5) && near(masked[2].color.a, 0.25));
         assert!(masked.iter().all(|v| v.normal == [0.0, 0.0, 1.0]));
+        assert_eq!(model.parts[1].color, [0.5, 1.0, 1.0, 0.75]);
+        // A material that says no color is white, and its part shows its vertices' own.
+        assert_eq!(model.parts[2].color, [1.0; 4]);
+        assert_eq!(model.meshes[2], model.meshes[1]);
+    }
+
+    #[test]
+    fn nodes_and_materials_keep_their_names() {
+        let mut buffer = Buffer::new();
+        let (positions, indices) = triangle(&mut buffer);
+        let primitive = |material: &str| {
+            format!(r#"{{"attributes":{{"POSITION":{positions}}},"indices":{indices}{material}}}"#)
+        };
+        // A house: its walls, with a roof of two materials and a vent on it, which holds no
+        // mesh, a nameless node between them, and two nodes of one name.
+        let json = buffer.gltf(&format!(
+            r#""materials":[{{"name":"thatch"}},{{}},{{"name":"plaster"}}],
+            "meshes":[
+                {{"name":"roof mesh","primitives":[{},{}]}},
+                {{"primitives":[{},{}]}}
+            ],
+            "nodes":[
+                {{"name":"Walls","mesh":1,"translation":[1,0,0],"children":[1,4]}},
+                {{"translation":[0,3,0],"children":[2]}},
+                {{"name":"Roof","mesh":0,"children":[3]}},
+                {{"name":"Vent","translation":[0,1,0.5]}},
+                {{"name":"Post","translation":[0,0,2]}},
+                {{"name":"Post","translation":[0,0,9]}},
+                {{"name":"Elsewhere"}}
+            ],
+            "scenes":[{{"nodes":[0,5]}}],"scene":0"#,
+            primitive(r#","material":0"#),
+            primitive(r#","material":1"#),
+            primitive(r#","material":2"#),
+            primitive(""),
+        ));
+        let model = read_str(&json).unwrap();
+        // Each part has its node's name and its material's, where they have one.
+        let named: Vec<_> = model
+            .parts
+            .iter()
+            .map(|part| (part.node.as_deref(), part.material.as_deref()))
+            .collect();
+        assert_eq!(
+            named,
+            [
+                (Some("Walls"), Some("plaster")),
+                (Some("Walls"), None),
+                (Some("Roof"), Some("thatch")),
+                (Some("Roof"), None),
+            ]
+        );
+        // Every named node the scene reaches, parents first, each where the nodes above put it:
+        // the vent among them, which places nothing.
+        let nodes: Vec<_> = model
+            .nodes
+            .iter()
+            .map(|(name, at)| (name.as_str(), at.translation))
+            .collect();
+        assert_eq!(
+            nodes,
+            [
+                ("Walls", [1.0, 0.0, 0.0]),
+                ("Roof", [1.0, 3.0, 0.0]),
+                ("Vent", [1.0, 4.0, 0.5]),
+                ("Post", [1.0, 0.0, 2.0]),
+                ("Post", [0.0, 0.0, 9.0]),
+            ]
+        );
     }
 
     #[test]
@@ -1141,6 +1235,13 @@ mod tests {
         ));
         let [plain, lit] = [plain, lit].map(|json| read_str(&json).unwrap());
         assert_eq!(lit.parts.len(), 1, "the lamp is no part");
+        // It's a node all the same, found where it hangs.
+        let nodes = lit.nodes.iter();
+        let nodes: Vec<_> = nodes
+            .map(|(name, at)| (name.as_str(), at.translation))
+            .collect();
+        assert_eq!(nodes, [("lamp", [0.0, 2.0, 0.0])]);
+        assert!(plain.nodes.is_empty(), "its nodes have no names");
         assert_eq!(lit.meshes, plain.meshes);
         assert_eq!(lit.parts[0].transform, plain.parts[0].transform);
         assert_eq!(lit.parts[0].emission, [0.0; 3], "nor does it glow");
@@ -1482,5 +1583,29 @@ mod tests {
             .iter()
             .filter(|part| part.mesh == table.parts[1].mesh);
         assert_eq!(legs.count(), 4);
+        // Each as Blender named its object and its material, in the material's color, which
+        // isn't in its vertices: the top's node is the table's, and each leg's its own.
+        let top = &table.parts[0];
+        assert_eq!(
+            (top.node.as_deref(), top.material.as_deref()),
+            (Some("Table"), Some("Table top"))
+        );
+        let leg = &table.parts[1];
+        assert_eq!(leg.material.as_deref(), Some("Table leg"));
+        assert!(
+            leg.node
+                .as_deref()
+                .is_some_and(|node| node.starts_with("Leg "))
+        );
+        assert!(
+            top.color[0] > 2.0 * leg.color[0],
+            "the top is the paler wood"
+        );
+        let white = |mesh: &MeshData| mesh.vertices.iter().all(|v| v.color.to_rgba8() == [255; 4]);
+        assert!(table.meshes.iter().all(white));
+        assert_eq!(table.nodes.len(), 5);
+        // The barrel's material has no color of its own.
+        assert_eq!(barrel.parts[0].color, [1.0; 4]);
+        assert_eq!(barrel.parts[0].node.as_deref(), Some("Barrel"));
     }
 }

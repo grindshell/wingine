@@ -19,6 +19,10 @@
 //! The cursor names the model under it, by the model's triangles (`Model::read_triangles`,
 //! `Ray::hit_triangle`) and not its box: between a table's legs, it's over the grass.
 //!
+//! The table is drawn part by part (`Canvas3d::draw_part`), so the part under the cursor, its top
+//! or a leg, shows paler than its material's color, and is named by the node that places it in
+//! the file, where that node is in the world (`ModelPart::node`, `Model::node`).
+//!
 //! Left and Right (or A and D) turn the camera round faster either way. Run with
 //! `cargo run --example meshes`.
 
@@ -27,8 +31,8 @@ use std::f32::consts::TAU;
 use wingine::{
     Context, FrameStats, Game, WindowConfig,
     graphics::{
-        Blend, Camera3d, Canvas, Canvas3d, Color, Font, Mesh, MeshData, MeshVertex, Model, Ray,
-        Resolution, Sprite, SpriteSheet, View3d,
+        Blend, Camera3d, Canvas, Canvas3d, Color, Font, Mesh, MeshData, MeshVertex, Model,
+        ModelPart, Ray, Resolution, Sprite, SpriteSheet, View3d,
     },
     input::Key,
     math::{Affine3, Rect},
@@ -87,9 +91,10 @@ struct Meshes {
     /// The models' triangles, as their files place them, which the cursor is tried against.
     table_triangles: Vec<[[f32; 3]; 3]>,
     barrel_triangles: Vec<[[f32; 3]; 3]>,
-    /// Where the cursor is, and the model under it, if it's over the view and over one.
+    /// Where the cursor is, and the model under it with which of its parts, if it's over the
+    /// view and over one.
     cursor: Option<[f32; 2]>,
-    under: Option<&'static str>,
+    under: Option<(&'static str, usize)>,
     grass: Sprite,
     /// What the flag shows, made of pixels worked out here.
     banner: Sprite,
@@ -160,7 +165,12 @@ impl Meshes {
         view.draw_mesh(&self.flag, hoist, Some(&self.banner), Color::WHITE);
 
         // The models, as they were made: a table across from the crates, and barrels by the post.
-        view.draw_model(&self.table, placed(TABLE_PLACE), Color::WHITE);
+        // The table part by part, each in its material's color but the one under the cursor.
+        for (index, part) in self.table.parts().iter().enumerate() {
+            let lit = self.under == Some(("table", index));
+            let color = if lit { paler(part.color) } else { part.color };
+            view.draw_part(part, placed(TABLE_PLACE), color);
+        }
         for barrel in BARRELS {
             view.draw_model(&self.barrel, placed(barrel), Color::WHITE);
         }
@@ -182,27 +192,34 @@ impl Meshes {
         view.set_blend(None);
     }
 
-    /// The model that shows at `point` of the canvas, if one does: the nearest whose triangles
-    /// the ray through the point meets. A model's box is tried first, since most rays miss it
-    /// and a box is one test where a model is a triangle each.
-    fn model_at(&self, point: [f32; 2]) -> Option<&'static str> {
-        let [width, height] = match RESOLUTION {
-            Resolution::Fixed { width, height } => [width as f32, height as f32],
-            Resolution::Window => unreachable!("the example draws at a fixed resolution"),
-        };
-        let ray = self.camera().ray(point, [width, height]);
+    /// The model that shows at `point` of the canvas, and which of its parts, if one does: the
+    /// nearest whose triangles the ray through the point meets. A model's box is tried first,
+    /// since most rays miss it and a box is one test where a model is a triangle each.
+    fn model_at(&self, point: [f32; 2]) -> Option<(&'static str, usize)> {
+        let ray = self.camera().ray(point, canvas_size());
         let table = ("table", &self.table, &self.table_triangles, TABLE_PLACE);
         let barrels = BARRELS.map(|place| ("barrel", &self.barrel, &self.barrel_triangles, place));
-        let mut nearest: Option<(f32, &'static str)> = None;
+        let mut nearest: Option<(f32, &'static str, usize)> = None;
         for (name, model, triangles, place) in [table].into_iter().chain(barrels) {
-            let Some(distance) = hit(&ray, model, triangles, placed(place)) else {
+            let Some((distance, triangle)) = hit(&ray, model, triangles, placed(place)) else {
                 continue;
             };
-            if nearest.is_none_or(|(least, _)| distance < least) {
-                nearest = Some((distance, name));
+            if nearest.is_none_or(|(least, ..)| distance < least) {
+                nearest = Some((distance, name, part_of(model, triangle)));
             }
         }
-        nearest.map(|(_, name)| name)
+        nearest.map(|(_, name, part)| (name, part))
+    }
+
+    /// The name of the table's part under the cursor, if it's over one, and where on the
+    /// canvas the node of that name is: a file's node is found by its name, wherever the model
+    /// stands.
+    fn part_label(&self) -> Option<(&str, [f32; 2])> {
+        let (_, index) = self.under.filter(|(name, _)| *name == "table")?;
+        let name = self.table.parts()[index].node.as_deref()?;
+        let node = placed(TABLE_PLACE) * self.table.node(name)?;
+        let at = self.camera().project(node.translation, canvas_size())?;
+        Some((name, at))
     }
 
     /// Where the ball's middle is: bouncing on the spot, slowing toward the top of each bounce.
@@ -218,16 +235,48 @@ fn placed((position, turn): ([f32; 3], f32)) -> Affine3 {
     Affine3::from_translation(position) * Affine3::from_rotation_y(turn)
 }
 
-/// How far along `ray` it meets `model`, standing at `place`, by its `triangles`, if it does.
-fn hit(ray: &Ray, model: &Model, triangles: &[[[f32; 3]; 3]], place: Affine3) -> Option<f32> {
+/// The canvas's size, which the view fills.
+fn canvas_size() -> [f32; 2] {
+    match RESOLUTION {
+        Resolution::Fixed { width, height } => [width as f32, height as f32],
+        Resolution::Window => unreachable!("the example draws at a fixed resolution"),
+    }
+}
+
+/// How far along `ray` it meets `model`, standing at `place`, by its `triangles`, and which of
+/// them it meets first, if it meets any.
+fn hit(
+    ray: &Ray,
+    model: &Model,
+    triangles: &[[[f32; 3]; 3]],
+    place: Affine3,
+) -> Option<(f32, usize)> {
     ray.hit_box(&model.bounds()?.transformed(&place))?;
-    triangles
+    let met = triangles
         .iter()
-        .filter_map(|triangle| {
+        .enumerate()
+        .filter_map(|(index, triangle)| {
             let [a, b, c] = triangle.map(|corner| place.apply(corner));
-            ray.hit_triangle(a, b, c)
-        })
-        .min_by(f32::total_cmp)
+            Some((ray.hit_triangle(a, b, c)?, index))
+        });
+    met.min_by(|a, b| a.0.total_cmp(&b.0))
+}
+
+/// Which of `model`'s parts the triangle `triangle` of its file is in: a file's triangles are
+/// read part by part, in the order the parts are drawn.
+fn part_of(model: &Model, triangle: usize) -> usize {
+    let mut before = 0;
+    let holds = |part: &ModelPart| {
+        before += part.mesh.triangle_count() as usize;
+        triangle < before
+    };
+    model.parts().iter().position(holds).unwrap_or(0)
+}
+
+/// `color` halfway to white.
+fn paler(color: Color) -> Color {
+    let half = |c: f32| (c + 1.0) / 2.0;
+    Color::rgba(half(color.r), half(color.g), half(color.b), color.a)
 }
 
 /// The field: a quad for each tile, facing up, each showing the whole sprite, alternately a
@@ -358,9 +407,15 @@ impl Game for Meshes {
             canvas.draw_text(&self.font, label, [x - width / 2.0, y - 10.0], Color::WHITE);
         }
 
-        // The model under the cursor, named beside it.
-        if let (Some([x, y]), Some(name)) = (self.cursor, self.under) {
+        // The model under the cursor, named beside it, and the part of the table under it, named
+        // over where its node is.
+        if let (Some([x, y]), Some((name, _))) = (self.cursor, self.under) {
             canvas.draw_text(&self.font, name, [x + 8.0, y - 4.0], Color::WHITE);
+        }
+        if let Some((part, [x, y])) = self.part_label() {
+            let width = self.font.measure(part)[0];
+            let gold = Color::rgb8(0xf0, 0xd0, 0x70);
+            canvas.draw_text(&self.font, part, [x - width / 2.0, y - 10.0], gold);
         }
 
         let stats = format!(
@@ -496,12 +551,13 @@ mod tests {
         for y in 0..180 {
             for x in 0..320 {
                 let point = [x as f32 + 0.5, y as f32 + 0.5];
+                let named = game.model_at(point).map(|(name, _)| name);
                 if camera.ray(point, size).hit_box(&bounds).is_none() {
-                    assert_ne!(game.model_at(point), Some("table"), "{point:?}");
+                    assert_ne!(named, Some("table"), "{point:?}");
                     continue;
                 }
                 boxed += 1;
-                match game.model_at(point) {
+                match named {
                     Some("table") => shown += 1,
                     None => between = Some(point),
                     Some(_) => {}
@@ -522,12 +578,113 @@ mod tests {
             let [x, y] = simulation.game().camera().project(place, size).unwrap();
             simulation.move_mouse(x, y);
             simulation.step();
-            assert_eq!(simulation.game().under, Some(name));
+            assert_eq!(simulation.game().under.map(|(name, _)| name), Some(name));
         }
         // Off the models, it names nothing.
         simulation.move_mouse(4.0, 170.0);
         simulation.step();
         assert_eq!(simulation.game().under, None);
+    }
+
+    #[test]
+    fn the_cursor_names_the_part_of_the_table_under_it_by_its_node() {
+        let mut simulation = simulation();
+        simulation.run_frames(1);
+        let game = simulation.game();
+        // The file names the node that places each part, and the material it's colored by.
+        let parts = game.table.parts();
+        let names: Vec<_> = parts.iter().map(|part| part.node.as_deref()).collect();
+        let top = names
+            .iter()
+            .position(|name| *name == Some("Table"))
+            .unwrap();
+        assert_eq!(parts[top].material.as_deref(), Some("Table top"));
+        let legs = names
+            .iter()
+            .flatten()
+            .filter(|name| name.starts_with("Leg "));
+        assert_eq!(legs.count(), 4);
+        // Each node is where its part is, and a model's triangles are its parts', in turn.
+        for (index, part) in parts.iter().enumerate() {
+            let name = part.node.as_deref().unwrap();
+            assert_eq!(game.table.node(name), Some(part.transform), "{name}");
+            assert_eq!(part_of(&game.table, index * 12), index);
+            assert_eq!(part_of(&game.table, index * 12 + 11), index);
+            // Every corner of its twelve triangles is in the box about it.
+            let bounds = part.mesh.bounds().unwrap().transformed(&part.transform);
+            let within = |corner: &[f32; 3]| {
+                (0..3).all(|axis| {
+                    corner[axis] > bounds.min[axis] - 1e-4 && corner[axis] < bounds.max[axis] + 1e-4
+                })
+            };
+            let own = &game.table_triangles[index * 12..index * 12 + 12];
+            assert!(own.iter().flatten().all(within), "{name}");
+        }
+        assert!(game.table.node("Drawer").is_none());
+        assert_eq!(game.part_label(), None, "the cursor isn't over the window");
+
+        // Over every pixel of the view, the table's top shows, and a leg of it at least.
+        let mut shown = vec![0; parts.len()];
+        for y in 0..180 {
+            for x in 0..320 {
+                if let Some(("table", part)) = game.model_at([x as f32 + 0.5, y as f32 + 0.5]) {
+                    shown[part] += 1;
+                }
+            }
+        }
+        assert!(shown[top] > 100, "{shown:?}");
+        assert!(shown.iter().filter(|&&pixels| pixels > 0).count() >= 2);
+
+        // The cursor over the middle of its top names the top, over where its node is.
+        let table = placed(TABLE_PLACE);
+        let height = game.table.bounds().unwrap().max[1];
+        let size = canvas_size();
+        let [x, y] = game
+            .camera()
+            .project(table.apply([0.0, height, 0.0]), size)
+            .unwrap();
+        simulation.move_mouse(x, y);
+        simulation.step();
+        let game = simulation.game();
+        assert_eq!(game.under, Some(("table", top)));
+        let (name, at) = game.part_label().unwrap();
+        assert_eq!(name, "Table");
+        let node = table.apply(game.table.node("Table").unwrap().translation);
+        let [x, y] = game.camera().project(node, size).unwrap();
+        assert!(
+            (at[0] - x).abs() < 0.01 && (at[1] - y).abs() < 0.01,
+            "{at:?}"
+        );
+        // A barrel is one part, and no part of the table.
+        let (position, _) = BARRELS[0];
+        let place = [position[0], 0.35, position[2]];
+        let [x, y] = game.camera().project(place, size).unwrap();
+        simulation.move_mouse(x, y);
+        simulation.step();
+        assert_eq!(simulation.game().under, Some(("barrel", 0)));
+        assert_eq!(simulation.game().part_label(), None);
+    }
+
+    #[test]
+    fn the_part_under_the_cursor_is_drawn_paler_in_as_many_draw_calls() {
+        let mut simulation = simulation();
+        simulation.run_frames(2);
+        let before = simulation.game().stats;
+        let game = simulation.game();
+        let top = game.table.bounds().unwrap().max[1];
+        let over = placed(TABLE_PLACE).apply([0.0, top, 0.0]);
+        let [x, y] = game.camera().project(over, canvas_size()).unwrap();
+        simulation.move_mouse(x, y);
+        simulation.run_frames(2);
+        let game = simulation.game();
+        assert!(matches!(game.under, Some(("table", _))));
+        // A part's color is each draw's own, so the table's parts batch as they did, with the
+        // labels' text in the HUD's one call.
+        assert_eq!(game.stats.draw_calls, before.draw_calls);
+        assert_eq!(game.stats.triangles, before.triangles);
+        let wood = game.table.parts()[0].color;
+        let lit = paler(wood);
+        assert!(lit.r > wood.r && lit.g > wood.g && lit.b > wood.b && lit.a == wood.a);
     }
 
     #[test]
