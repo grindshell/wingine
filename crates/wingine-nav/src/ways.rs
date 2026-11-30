@@ -8,19 +8,38 @@
 //! are kept in groups, so a way that doesn't exist can be known without searching for it
 //! ([`Ways::reachable`]).
 //!
-//! A search runs A* from every corner, as if the start saw it, with the straight line to the end
-//! as its guess, taking the lower-numbered corner of two as near. It asks whether the start sees a
-//! corner, and whether a corner sees the end, only as it comes to the corner, so it asks about
-//! few of them: most are further round than the way it finds.
+//! A search runs A* from every corner the start might see, with the straight line to the end as
+//! its guess, taking the lower-numbered corner of two as near. It asks whether the start sees a
+//! corner, and whether a corner sees the end, only as it comes to the corner, so it asks about few
+//! of them: most are further round than the way it finds.
+//!
+//! **By region** ([`Ways::by_region`]), the bounds are cut into squares, and a corner is joined
+//! only to those of its own square, and to **doors**: points along each side two squares share
+//! where a body can stand, at the ends of each open stretch of it and between them. A door is in
+//! both squares, as a point of each, the two joined at no length. Making the ways then asks only
+//! the pairs within each square, a box added or taken out makes again only the squares it reaches
+//! and those beside them, and a search starts from the start's square alone and asks only the
+//! end's whether they see the end, so it goes about as far round as its way needs. The ways are
+//! the shortest through the corners and the doors, which may be a little longer than the shortest
+//! of all, where one crosses a side away from a door. One square is the ways made whole, to the
+//! bit: [`Ways::new`].
 
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
-use crate::area::Point;
+use crate::area::{Area, Point};
 use crate::obstacles::Obstacles;
 
-/// No corner, in a list of them.
+/// No point, in a list of them.
 const NONE: u32 = u32::MAX;
+
+/// The sides of a square, by their number: toward `-x`, toward `+x`, toward `-y` and toward
+/// `+y`. A side's opposite is the one the square beside it across that side has there.
+const SIDES: usize = 4;
+
+fn opposite(side: usize) -> usize {
+    side ^ 1
+}
 
 /// The ways round an index's boxes for bodies reaching `radius` from their middle, passing
 /// `clearance` further off each corner.
@@ -28,35 +47,60 @@ const NONE: u32 = u32::MAX;
 pub struct Ways {
     radius: f32,
     clearance: f32,
-    /// The index's version the corners are of.
+    /// How wide each square is, and how far apart its doors along a side are at most.
+    region: f32,
+    door: f32,
+    /// The index's version the squares are of, and the boxes they were made from, by id.
     version: Option<u64>,
-    /// Each box's corners, out by the radius and the clearance, by the box's id, but for those out
-    /// of the bounds or where a body can't stand.
-    corners: Vec<Point>,
-    /// Each corner's joins, as runs of `joined` and `lengths`, from `starts[corner]` up to the
-    /// next corner's.
+    made_from: Vec<(usize, Area)>,
+    /// The bounds the squares are cut from, and how many columns and rows of them.
+    bounds: Area,
+    columns: usize,
+    rows: usize,
+    squares: Vec<Square>,
+    /// Every square's points, square by square, row by row: where each square's start, and one
+    /// past the last.
+    offsets: Vec<u32>,
+    points: Vec<Point>,
+    /// Each point's joins, as runs of `joined` and `lengths`, from `starts[point]` up to the next
+    /// point's.
     starts: Vec<u32>,
     joined: Vec<u32>,
     lengths: Vec<f32>,
-    /// Each corner's group: the lowest corner it's joined to, however far round.
+    /// Each point's square, and for a door the same door of the square across its side.
+    homes: Vec<u32>,
+    twins: Vec<u32>,
+    /// Each point's group: the lowest point it's joined to, however far round.
     groups: Vec<u32>,
     search: Search,
+}
+
+/// What a square holds: its points, the corners in it by their box's id and then its doors, and
+/// their joins, by their number in it.
+#[derive(Clone, Debug, Default)]
+struct Square {
+    points: Vec<Point>,
+    /// Each side's doors among its points: where they start and how many.
+    sides: [(u32, u32); SIDES],
+    starts: Vec<u32>,
+    joined: Vec<u32>,
+    lengths: Vec<f32>,
 }
 
 /// What a search keeps, kept between searches so they don't allocate.
 #[derive(Clone, Debug, Default)]
 struct Search {
-    /// How far each corner is from the start, by the best way so far that it's known to see.
+    /// How far each point is from the start, by the best way so far that it's known to see.
     cost: Vec<f32>,
-    /// The corner each was come to from, or `NONE` for one the start sees.
+    /// The point each was come to from, or `NONE` for one the start sees.
     came: Vec<u32>,
     closed: Vec<bool>,
-    /// Which groups have a corner that sees the end, for `reachable`.
+    /// Which groups have a point that sees the end, for `reachable`.
     groups: Vec<bool>,
     open: BinaryHeap<Open>,
 }
 
-/// A corner to search on from, by how long a way through it could be at least.
+/// A point to search on from, by how long a way through it could be at least.
 #[derive(Clone, Copy, Debug)]
 struct Open {
     least: f32,
@@ -80,8 +124,8 @@ impl PartialOrd for Open {
 }
 
 impl Ord for Open {
-    /// The least first, out of a heap that gives the greatest; of two as short, the lower corner,
-    /// and of one corner's two, the one straight from the start.
+    /// The least first, out of a heap that gives the greatest; of two as short, the lower point,
+    /// and of one point's two, the one straight from the start.
     fn cmp(&self, other: &Self) -> Ordering {
         other
             .least
@@ -93,12 +137,36 @@ impl Ord for Open {
 
 impl Ways {
     /// The ways round the boxes of `obstacles` for bodies reaching `radius` from their middle,
-    /// passing `clearance` further off each corner.
+    /// passing `clearance` further off each corner, made whole: every two corners that see each
+    /// other joined.
     ///
     /// # Panics
     ///
     /// If `radius` or `clearance` is less than 0, or either isn't finite.
     pub fn new(obstacles: &Obstacles, radius: f32, clearance: f32) -> Self {
+        Self::by_region(obstacles, radius, clearance, f32::INFINITY, f32::INFINITY)
+    }
+
+    /// The ways round the boxes of `obstacles`, as [`new`](Self::new) makes them, but with the
+    /// index's bounds cut into squares `region` across, counted from their least corner, the last
+    /// row and column cut short. Each corner is joined to those of its own square that it sees,
+    /// and to the doors on its sides: points along each side where a body reaching `radius` can
+    /// stand, at each end of each open stretch of it, in by `clearance`, and between them no
+    /// further than `door` apart, or at its middle alone, for a stretch too narrow for both.
+    ///
+    /// Squares as wide as the bounds are one square, and its ways are `new`'s, to the bit.
+    ///
+    /// # Panics
+    ///
+    /// If `radius` or `clearance` is less than 0, or either isn't finite, or `region` or `door`
+    /// isn't more than 0.
+    pub fn by_region(
+        obstacles: &Obstacles,
+        radius: f32,
+        clearance: f32,
+        region: f32,
+        door: f32,
+    ) -> Self {
         assert!(
             radius >= 0.0 && radius.is_finite(),
             "a radius can't be less than 0: {radius}"
@@ -107,14 +175,39 @@ impl Ways {
             clearance >= 0.0 && clearance.is_finite(),
             "a clearance can't be less than 0: {clearance}"
         );
+        assert!(region > 0.0, "a square must be wider than 0, not {region}");
+        assert!(door > 0.0, "doors must be further apart than 0, not {door}");
+        let bounds = obstacles.bounds();
+        let count = |span: f32| {
+            let whole = (span / region) as usize;
+            if (whole as f32) * region < span {
+                whole + 1
+            } else {
+                whole.max(1)
+            }
+        };
+        let (columns, rows) = (
+            count(bounds.max.x - bounds.min.x),
+            count(bounds.max.y - bounds.min.y),
+        );
         let mut ways = Self {
             radius,
             clearance,
+            region,
+            door,
             version: None,
-            corners: Vec::new(),
+            made_from: Vec::new(),
+            bounds,
+            columns,
+            rows,
+            squares: Vec::new(),
+            offsets: Vec::new(),
+            points: Vec::new(),
             starts: Vec::new(),
             joined: Vec::new(),
             lengths: Vec::new(),
+            homes: Vec::new(),
+            twins: Vec::new(),
             groups: Vec::new(),
             search: Search::default(),
         };
@@ -122,37 +215,191 @@ impl Ways {
         ways
     }
 
-    /// How many corners its ways turn at.
+    /// How many points its ways turn at: every square's corners, and each door once a square.
     pub fn len(&self) -> usize {
-        self.corners.len()
+        self.points.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.corners.is_empty()
+        self.points.is_empty()
+    }
+
+    /// How many squares its bounds are cut into.
+    pub fn regions(&self) -> usize {
+        self.columns * self.rows
     }
 
     /// Catches up with boxes added to `obstacles` or taken out since it was made, or last caught
-    /// up, by making its corners again. `find` and `reachable` call it first.
+    /// up: the squares each reaches, and those beside them, made again. `find` and `reachable`
+    /// call it first.
     pub fn update(&mut self, obstacles: &Obstacles) {
         if self.version == Some(obstacles.version()) {
             return;
         }
+        let first = self.version.is_none();
         self.version = Some(obstacles.version());
-        let bounds = obstacles.bounds();
+        let now: Vec<(usize, Area)> = obstacles.iter().collect();
+        if first {
+            let every = vec![true; self.regions()];
+            self.make(obstacles, &every);
+        } else {
+            // The boxes added or taken out since, from the two lists by id.
+            let mut changed = Vec::new();
+            let (mut i, mut j) = (0, 0);
+            loop {
+                match (self.made_from.get(i), now.get(j)) {
+                    (Some(&(a, _)), Some(&(b, _))) if a == b => {
+                        i += 1;
+                        j += 1;
+                    }
+                    (Some(&(a, area)), Some(&(b, _))) if a < b => {
+                        changed.push(area);
+                        i += 1;
+                    }
+                    (Some(&(_, area)), None) => {
+                        changed.push(area);
+                        i += 1;
+                    }
+                    (_, Some(&(_, area))) => {
+                        changed.push(area);
+                        j += 1;
+                    }
+                    (None, None) => break,
+                }
+            }
+            let mut redo = vec![false; self.regions()];
+            let out = self.radius + self.clearance;
+            for area in changed {
+                let reach = area.grown(out + 0.01);
+                let (low_column, low_row) = self.square_at(reach.min);
+                let (high_column, high_row) = self.square_at(reach.max);
+                for row in low_row.saturating_sub(1)..=(high_row + 1).min(self.rows - 1) {
+                    for column in
+                        low_column.saturating_sub(1)..=(high_column + 1).min(self.columns - 1)
+                    {
+                        // The squares it reaches, and those across a side from them.
+                        let within_rows = (low_row..=high_row).contains(&row);
+                        let within_columns = (low_column..=high_column).contains(&column);
+                        if within_rows || within_columns {
+                            redo[row * self.columns + column] = true;
+                        }
+                    }
+                }
+            }
+            self.make(obstacles, &redo);
+        }
+        self.made_from = now;
+    }
+
+    /// The column and row of the square `point` is in: the one after a side it's on, and the
+    /// nearest for a point outside the bounds.
+    fn square_at(&self, point: Point) -> (usize, usize) {
+        let along = |value: f32, low: f32, count: usize| {
+            let at = ((value - low) / self.region).max(0.0) as usize;
+            at.min(count - 1)
+        };
+        (
+            along(point.x, self.bounds.min.x, self.columns),
+            along(point.y, self.bounds.min.y, self.rows),
+        )
+    }
+
+    fn square_of(&self, point: Point) -> usize {
+        let (column, row) = self.square_at(point);
+        row * self.columns + column
+    }
+
+    /// The square at `column` and `row`, as the bounds cut it: the last row and column cut
+    /// short, at the bounds' edge.
+    fn square_area(&self, column: usize, row: usize) -> Area {
+        let edge = |index: usize, low: f32| {
+            if index == 0 {
+                low
+            } else {
+                low + index as f32 * self.region
+            }
+        };
+        let (min, max) = (self.bounds.min, self.bounds.max);
+        let x1 = if column + 1 == self.columns {
+            max.x
+        } else {
+            edge(column + 1, min.x)
+        };
+        let y1 = if row + 1 == self.rows {
+            max.y
+        } else {
+            edge(row + 1, min.y)
+        };
+        Area {
+            min: Point::new(edge(column, min.x), edge(row, min.y)),
+            max: Point::new(x1, y1),
+        }
+    }
+
+    /// The square across side `side` of the square at `column` and `row`, if there's one.
+    fn beside(&self, column: usize, row: usize, side: usize) -> Option<usize> {
+        let (column, row) = match side {
+            0 => (column.checked_sub(1)?, row),
+            1 => (column + 1, row),
+            2 => (column, row.checked_sub(1)?),
+            _ => (column, row + 1),
+        };
+        (column < self.columns && row < self.rows).then(|| row * self.columns + column)
+    }
+
+    /// Makes again each square `redo` marks, from the boxes of `obstacles`, then lays every
+    /// square's points and joins out together.
+    fn make(&mut self, obstacles: &Obstacles, redo: &[bool]) {
+        if self.squares.len() != self.regions() {
+            self.squares = vec![Square::default(); self.regions()];
+        }
+        // The corners in each square made again, by their box's id.
         let out = self.radius + self.clearance;
-        self.corners.clear();
+        let mut corners: Vec<Vec<Point>> = vec![Vec::new(); self.regions()];
         for (_, area) in obstacles.iter() {
             for at in area.corners(out) {
-                if bounds.contains(at) && obstacles.inside(at, self.radius).is_none() {
-                    self.corners.push(at);
+                let square = self.square_of(at);
+                if redo[square]
+                    && self.bounds.contains(at)
+                    && obstacles.inside(at, self.radius).is_none()
+                {
+                    corners[square].push(at);
                 }
             }
         }
+        for (index, corners) in corners.into_iter().enumerate() {
+            if redo[index] {
+                self.squares[index] = self.square(obstacles, index, corners);
+            }
+        }
+        self.lay_out();
+    }
 
-        let count = self.corners.len();
+    /// The square `index`, holding `corners`: those and the doors on its sides, and every two of
+    /// them that see each other joined.
+    fn square(&self, obstacles: &Obstacles, index: usize, corners: Vec<Point>) -> Square {
+        let (column, row) = (index % self.columns, index / self.columns);
+        let area = self.square_area(column, row);
+        let mut points = corners;
+        let mut sides = [(0, 0); SIDES];
+        for (side, doors) in sides.iter_mut().enumerate() {
+            let start = points.len() as u32;
+            if self.beside(column, row, side).is_some() {
+                let (a, b) = match side {
+                    0 => (area.min, Point::new(area.min.x, area.max.y)),
+                    1 => (Point::new(area.max.x, area.min.y), area.max),
+                    2 => (area.min, Point::new(area.max.x, area.min.y)),
+                    _ => (Point::new(area.min.x, area.max.y), area.max),
+                };
+                self.doors(obstacles, a, b, &mut points);
+            }
+            *doors = (start, points.len() as u32 - start);
+        }
+
+        let count = points.len();
         let mut joins: Vec<Vec<(u32, f32)>> = vec![Vec::new(); count];
-        for (i, &a) in self.corners.iter().enumerate() {
-            for (j, &b) in self.corners.iter().enumerate().skip(i + 1) {
+        for (i, &a) in points.iter().enumerate() {
+            for (j, &b) in points.iter().enumerate().skip(i + 1) {
                 if obstacles.first(a, b, self.radius).is_none() {
                     let length = (b - a).length();
                     joins[i].push((j as u32, length));
@@ -160,41 +407,179 @@ impl Ways {
                 }
             }
         }
+        let mut square = Square {
+            points,
+            sides,
+            ..Square::default()
+        };
+        for list in &joins {
+            square.starts.push(square.joined.len() as u32);
+            for &(point, length) in list {
+                square.joined.push(point);
+                square.lengths.push(length);
+            }
+        }
+        square.starts.push(square.joined.len() as u32);
+        square
+    }
+
+    /// Adds to `points` the doors along the side from `a` to `b`, which runs along an axis, `a`
+    /// the lesser end: where a body can stand on it, the open stretches between the boxes its way
+    /// passes through, grown by the radius.
+    fn doors(&self, obstacles: &Obstacles, a: Point, b: Point, points: &mut Vec<Point>) {
+        let along_x = a.y == b.y;
+        let (start, end) = if along_x { (a.x, b.x) } else { (a.y, b.y) };
+        let mut blocked: Vec<(f32, f32)> = Vec::new();
+        obstacles.crossed(a, b, self.radius, |id, _| {
+            let area = obstacles
+                .area(id)
+                .expect("a box a way crosses is there")
+                .grown(self.radius);
+            blocked.push(if along_x {
+                (area.min.x, area.max.x)
+            } else {
+                (area.min.y, area.max.y)
+            });
+        });
+        blocked.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.total_cmp(&q.1)));
+        let at_place = |value: f32| {
+            if along_x {
+                Point::new(value, a.y)
+            } else {
+                Point::new(a.x, value)
+            }
+        };
+        let mut stretch = |low: f32, high: f32| {
+            if high <= low {
+                return;
+            }
+            let inset = self.clearance;
+            let mut places = Vec::new();
+            if high - low > 2.0 * inset {
+                let (first, last) = (low + inset, high - inset);
+                let span = last - first;
+                let mut parts = (span / self.door) as u32;
+                if (parts as f32) * self.door < span {
+                    parts += 1;
+                }
+                let parts = parts.max(1);
+                for part in 0..=parts {
+                    places.push(if part == parts {
+                        last
+                    } else {
+                        first + span * (part as f32 / parts as f32)
+                    });
+                }
+                if span == 0.0 {
+                    places.truncate(1);
+                }
+            } else {
+                places.push((low + high) / 2.0);
+            }
+            for place in places {
+                let point = at_place(place);
+                if self.bounds.contains(point) && obstacles.inside(point, self.radius).is_none() {
+                    points.push(point);
+                }
+            }
+        };
+        let mut at = start;
+        for (low, high) in blocked {
+            if low > at {
+                stretch(at, low.min(end));
+            }
+            at = at.max(high);
+            if at >= end {
+                break;
+            }
+        }
+        if at < end {
+            stretch(at, end);
+        }
+    }
+
+    /// Lays every square's points and joins out together, square by square: each door joined to
+    /// the same door of the square across its side, and the groups of points joined however far
+    /// round.
+    fn lay_out(&mut self) {
+        self.offsets.clear();
+        self.points.clear();
         self.starts.clear();
         self.joined.clear();
         self.lengths.clear();
-        for list in &joins {
-            self.starts.push(self.joined.len() as u32);
-            for &(corner, length) in list {
-                self.joined.push(corner);
-                self.lengths.push(length);
+        self.homes.clear();
+        for (index, square) in self.squares.iter().enumerate() {
+            let offset = self.points.len() as u32;
+            self.offsets.push(offset);
+            self.points.extend_from_slice(&square.points);
+            for point in 0..square.points.len() {
+                self.starts.push(self.joined.len() as u32);
+                let (from, to) = (square.starts[point], square.starts[point + 1]);
+                for join in from..to {
+                    self.joined.push(offset + square.joined[join as usize]);
+                    self.lengths.push(square.lengths[join as usize]);
+                }
+                self.homes.push(index as u32);
             }
         }
+        self.offsets.push(self.points.len() as u32);
         self.starts.push(self.joined.len() as u32);
 
-        // Each group by its lowest corner: joined pairs merged, the higher root under the lower.
-        let mut parents: Vec<u32> = (0..count as u32).collect();
-        fn root(parents: &mut [u32], mut corner: u32) -> u32 {
-            while parents[corner as usize] != corner {
-                let up = parents[parents[corner as usize] as usize];
-                parents[corner as usize] = up;
-                corner = up;
+        let count = self.points.len();
+        self.twins.clear();
+        self.twins.resize(count, NONE);
+        for (index, square) in self.squares.iter().enumerate() {
+            let (column, row) = (index % self.columns, index / self.columns);
+            for (side, &(start, doors)) in square.sides.iter().enumerate() {
+                let Some(other) = self.beside(column, row, side) else {
+                    continue;
+                };
+                let (their_start, theirs) = self.squares[other].sides[opposite(side)];
+                debug_assert_eq!(
+                    doors, theirs,
+                    "a side's doors are the same from either side"
+                );
+                for door in 0..doors.min(theirs) {
+                    self.twins[(self.offsets[index] + start + door) as usize] =
+                        self.offsets[other] + their_start + door;
+                }
             }
-            corner
         }
-        for (corner, list) in joins.iter().enumerate() {
-            for &(other, _) in list {
-                let (a, b) = (root(&mut parents, corner as u32), root(&mut parents, other));
-                parents[a.max(b) as usize] = a.min(b);
+
+        // Each group by its lowest point: joined pairs merged, the higher root under the lower.
+        let mut parents: Vec<u32> = (0..count as u32).collect();
+        fn root(parents: &mut [u32], mut point: u32) -> u32 {
+            while parents[point as usize] != point {
+                let up = parents[parents[point as usize] as usize];
+                parents[point as usize] = up;
+                point = up;
+            }
+            point
+        }
+        let merge = |parents: &mut [u32], a: u32, b: u32| {
+            let (a, b) = (root(parents, a), root(parents, b));
+            parents[a.max(b) as usize] = a.min(b);
+        };
+        for point in 0..count {
+            for join in self.starts[point] as usize..self.starts[point + 1] as usize {
+                merge(&mut parents, point as u32, self.joined[join]);
+            }
+            if self.twins[point] != NONE {
+                merge(&mut parents, point as u32, self.twins[point]);
             }
         }
         self.groups = (0..count as u32)
-            .map(|corner| root(&mut parents, corner))
+            .map(|point| root(&mut parents, point))
             .collect();
     }
 
+    /// The points of the square `square`, by their numbers among every square's.
+    fn square_points(&self, square: usize) -> std::ops::Range<usize> {
+        self.offsets[square] as usize..self.offsets[square + 1] as usize
+    }
+
     /// Whether a body at `from`, reaching the ways' radius, can get to `to` at all. It asks
-    /// whether each end sees each corner, but doesn't search.
+    /// whether each end sees each point of its square, but doesn't search.
     pub fn reachable(&mut self, obstacles: &Obstacles, from: Point, to: Point) -> bool {
         self.update(obstacles);
         if obstacles.inside(to, self.radius).is_some() {
@@ -203,24 +588,33 @@ impl Ways {
         if obstacles.first(from, to, self.radius).is_none() {
             return true;
         }
+        let (ends, starts) = (
+            self.square_points(self.square_of(to)),
+            self.square_points(self.square_of(from)),
+        );
         let groups = &mut self.search.groups;
         groups.clear();
-        groups.resize(self.corners.len(), false);
-        for (index, &corner) in self.corners.iter().enumerate() {
-            if obstacles.first(corner, to, self.radius).is_none() {
+        groups.resize(self.points.len(), false);
+        for index in ends {
+            if obstacles
+                .first(self.points[index], to, self.radius)
+                .is_none()
+            {
                 groups[self.groups[index] as usize] = true;
             }
         }
-        self.corners.iter().enumerate().any(|(index, &corner)| {
+        starts.into_iter().any(|index| {
             groups[self.groups[index] as usize]
-                && obstacles.first(from, corner, self.radius).is_none()
+                && obstacles
+                    .first(from, self.points[index], self.radius)
+                    .is_none()
         })
     }
 
     /// Fills `way` with the shortest way for a body at `from`, reaching the ways' radius, to
-    /// `to`: the corners to pass, in order, then `to`. Returns false, with `way` empty, if `to`
-    /// is inside a box, grown by the radius, or can't be got to from `from`: which takes the
-    /// longest to find out, as it asks about every corner the start sees.
+    /// `to`: the points to pass, in order, then `to`. Returns false, with `way` empty, if `to` is
+    /// inside a box, grown by the radius, or can't be got to from `from`: which takes the longest
+    /// to find out, as it asks about every point the start's square sees.
     pub fn find(&mut self, obstacles: &Obstacles, from: Point, to: Point, way: &mut Way) -> bool {
         self.update(obstacles);
         way.clear();
@@ -232,7 +626,8 @@ impl Ways {
             return true;
         }
 
-        let count = self.corners.len();
+        let count = self.points.len();
+        let (start, end) = (self.square_of(from), self.square_of(to));
         let search = &mut self.search;
         search.cost.clear();
         search.cost.resize(count, f32::INFINITY);
@@ -241,7 +636,9 @@ impl Ways {
         search.closed.clear();
         search.closed.resize(count, false);
         search.open.clear();
-        for (index, &corner) in self.corners.iter().enumerate() {
+        let seeds = self.offsets[start] as usize..self.offsets[start + 1] as usize;
+        for index in seeds {
+            let corner = self.points[index];
             search.open.push(Open {
                 least: (corner - from).length() + (to - corner).length(),
                 corner: index as u32,
@@ -262,9 +659,9 @@ impl Ways {
             if search.closed[index] {
                 continue;
             }
-            let at = self.corners[index];
+            let at = self.points[index];
             if direct {
-                // Straight from the start, if it sees the corner and there's no better way known.
+                // Straight from the start, if it sees the point and there's no better way known.
                 let cost = (at - from).length();
                 if cost >= search.cost[index] || obstacles.first(from, at, self.radius).is_some() {
                     continue;
@@ -274,32 +671,45 @@ impl Ways {
             }
             search.closed[index] = true;
             let cost = search.cost[index];
-            if obstacles.first(at, to, self.radius).is_none() {
+            if self.homes[index] as usize == end && obstacles.first(at, to, self.radius).is_none() {
                 let whole = cost + (to - at).length();
                 if whole < best.0 {
                     best = (whole, corner);
                 }
             }
-            for join in self.starts[index]..self.starts[index + 1] {
-                let next = self.joined[join as usize];
-                let further = cost + self.lengths[join as usize];
+            let joins = self.starts[index]..self.starts[index + 1];
+            let twin = self.twins[index];
+            let across = (twin != NONE).then_some((twin, 0.0));
+            let mut relax = |next: u32, length: f32| {
+                let further = cost + length;
                 if !search.closed[next as usize] && further < search.cost[next as usize] {
                     search.cost[next as usize] = further;
                     search.came[next as usize] = corner;
                     search.open.push(Open {
-                        least: further + (to - self.corners[next as usize]).length(),
+                        least: further + (to - self.points[next as usize]).length(),
                         corner: next,
                         direct: false,
                     });
                 }
+            };
+            for join in joins {
+                relax(self.joined[join as usize], self.lengths[join as usize]);
+            }
+            if let Some((next, length)) = across {
+                relax(next, length);
             }
         }
         if best.1 == NONE {
             return false;
         }
         let mut corner = best.1;
+        let mut last = NONE;
         while corner != NONE {
-            way.points.push(self.corners[corner as usize]);
+            // A door and the same door of the square across its side are one place: passed once.
+            if last == NONE || self.twins[last as usize] != corner {
+                way.points.push(self.points[corner as usize]);
+            }
+            last = corner;
             corner = search.came[corner as usize];
         }
         way.points.reverse();

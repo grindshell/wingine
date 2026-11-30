@@ -133,6 +133,19 @@ impl Obstacles {
         id
     }
 
+    /// Adds every box of `areas`, in order, sorting them into the cells once rather than once
+    /// each, as adding them one at a time does. Returns their ids, in order.
+    pub fn extend(&mut self, areas: impl IntoIterator<Item = Area>) -> std::ops::Range<usize> {
+        let first = self.areas.len();
+        for area in areas {
+            self.areas.push(area);
+            self.present.push(true);
+            self.live += 1;
+        }
+        self.reindex();
+        first..self.areas.len()
+    }
+
     /// Takes the box `id` out, if it's there. Its id isn't given to another.
     pub fn remove(&mut self, id: usize) -> bool {
         if !self.present.get(id).copied().unwrap_or(false) {

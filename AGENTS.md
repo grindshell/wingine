@@ -318,7 +318,9 @@ references in their own right.
   `crates/wingine-nav` is obstacles on a plane, the ways round them, and the bodies on it, which a
   library or a Rust game compiles in: it depends on nothing, uses only `+`, `-`, `*`, `/` and
   `sqrt`, and each of its index's answers is held, by its tests, to the one asking every box would
-  give, to the bit, and each of `Bodies`' to a uniform grid's, in its order.
+  give, to the bit, and each of `Bodies`' to a uniform grid's, in its order. Its ways by region
+  (`Ways::by_region`) are held to the ways made whole: one square is them, to the bit, several
+  find a way wherever they do, and made again in part they're made whole.
 - `export.rs`: `wingine export`, the CLI's executable copied as the game, beside `game/` and
   `licenses/`; on Windows it's patched to open no console and given the game's icon.
 - `testing.rs`: Luau games' own tests in `*.test.luau`, each against a fresh `Simulation`. A test

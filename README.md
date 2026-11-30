@@ -38,7 +38,8 @@ and games laid out in [scenes](docs/scenes.md). Scenes and scripts are edited in
 - **Grid movement** from tile to tile, and **sprite animation**.
 - **Ways round obstacles**, for crowds in Rust and native libraries
   ([`wingine-nav`](docs/api/nav.md)): walls and buildings indexed in cells, what a body walks
-  into, is near or is pushed out of, the shortest way round them, and the bodies near a place,
+  into, is near or is pushed out of, the shortest way round them, by region over a city's floor,
+  and the bodies near a place,
   rebuilt every frame at a cost by the bodies however big the ground, the same to the bit on
   every platform.
 - **Physics** with [Rapier](https://rapier.rs), the same to the bit on every platform: solid

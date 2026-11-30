@@ -397,6 +397,241 @@ fn the_same_fields_give_the_same_ways_on_every_platform() {
     assert_eq!(hash, 3_183_234_137_555_634_245);
 }
 
+/// Squares 50 across, four by four over `bounds()`, and doors no more than 16 apart.
+const REGION: f32 = 50.0;
+const DOOR: f32 = 16.0;
+
+/// Each leg of `way` from `from` walks into nothing.
+fn clear(obstacles: &Obstacles, from: Point, way: &Way) {
+    let mut at = from;
+    for &point in way.points() {
+        assert_eq!(obstacles.first(at, point, 0.4), None, "{at:?} to {point:?}");
+        at = point;
+    }
+}
+
+#[test]
+fn ways_in_one_square_are_the_ways_made_whole() {
+    for seed in [4, 5, 6] {
+        for count in [6, 47, 100] {
+            let obstacles = field(seed, count, 8.0);
+            let mut whole = Ways::new(&obstacles, 0.4, 0.6);
+            let mut one = Ways::by_region(&obstacles, 0.4, 0.6, 1000.0, DOOR);
+            assert_eq!(one.regions(), 1);
+            assert_eq!(one.len(), whole.len());
+            let (mut a, mut b) = (Way::new(), Way::new());
+            let mut rng = Rng(seed * 13 + count as u32);
+            for _ in 0..20 {
+                let (from, to) = (rng.point(95.0), rng.point(95.0));
+                let found = whole.find(&obstacles, from, to, &mut a);
+                assert_eq!(one.find(&obstacles, from, to, &mut b), found);
+                let bits = |way: &Way| -> Vec<(u32, u32)> {
+                    way.points()
+                        .iter()
+                        .map(|p| (p.x.to_bits(), p.y.to_bits()))
+                        .collect()
+                };
+                assert_eq!(bits(&a), bits(&b), "{from:?} to {to:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn ways_by_region_walk_into_nothing_and_are_found_wherever_there_are_some() {
+    let mut longest: f32 = 1.0;
+    let mut longer = 0;
+    let mut found_count = 0;
+    let mut sum = 0.0;
+    for seed in [4, 5, 6, 9, 10, 11] {
+        for count in [20, 47, 100, 200] {
+            let obstacles = field(seed, count, 8.0);
+            let mut whole = Ways::new(&obstacles, 0.4, 0.6);
+            let mut squares = Ways::by_region(&obstacles, 0.4, 0.6, REGION, DOOR);
+            assert_eq!(squares.regions(), 16);
+            let (mut a, mut b) = (Way::new(), Way::new());
+            let mut rng = Rng(seed * 7 + count as u32);
+            for _ in 0..30 {
+                let (from, to) = (rng.point(95.0), rng.point(95.0));
+                if obstacles.inside(from, 0.4).is_some() {
+                    continue;
+                }
+                let found = whole.find(&obstacles, from, to, &mut a);
+                assert_eq!(
+                    squares.find(&obstacles, from, to, &mut b),
+                    found,
+                    "found whole and by region alike, {from:?} to {to:?}"
+                );
+                assert_eq!(squares.reachable(&obstacles, from, to), found);
+                if !found {
+                    continue;
+                }
+                found_count += 1;
+                clear(&obstacles, from, &b);
+                assert_eq!(b.end(), Some(to));
+                // A door stands only the radius off a box, where a corner stands the clearance
+                // further, so a way through one may pass a little nearer, and be a little
+                // shorter than the shortest made whole.
+                let ratio = length(from, &b) / length(from, &a).max(1e-3);
+                assert!(ratio > 0.95, "{ratio} of the shortest, {from:?} to {to:?}");
+                longest = longest.max(ratio);
+                longer += usize::from(ratio > 1.0 + 1e-3);
+                sum += ratio;
+            }
+        }
+    }
+    println!(
+        "{found_count} ways found; {longer} longer than the shortest, {} times it on average, \
+         {longest} at most",
+        sum / found_count as f32
+    );
+    assert!(
+        longest < 1.2,
+        "a way by region is {longest} times the shortest"
+    );
+}
+
+#[test]
+fn a_wall_along_a_side_is_passed_through_its_one_gap() {
+    // A wall along the side between the squares either side of `x` = 0, but for a gap of 4.
+    let mut obstacles = Obstacles::new(bounds(), 8.0, 8.0);
+    obstacles.add(Area::from_corners(
+        Point::new(-1.0, -100.0),
+        Point::new(1.0, 20.0),
+    ));
+    obstacles.add(Area::from_corners(
+        Point::new(-1.0, 24.0),
+        Point::new(1.0, 100.0),
+    ));
+    let mut ways = Ways::by_region(&obstacles, 0.4, 0.6, REGION, DOOR);
+    let mut way = Way::new();
+    let (from, to) = (Point::new(-30.0, -60.0), Point::new(30.0, -60.0));
+    assert!(ways.reachable(&obstacles, from, to));
+    assert!(ways.find(&obstacles, from, to, &mut way));
+    clear(&obstacles, from, &way);
+    assert!(
+        way.points()
+            .iter()
+            .any(|point| point.y > 20.0 && point.y < 24.0),
+        "through the gap: {:?}",
+        way.points()
+    );
+}
+
+#[test]
+fn a_box_where_four_squares_meet_is_walked_round() {
+    let mut obstacles = Obstacles::new(bounds(), 8.0, 8.0);
+    obstacles.add(Area::from_corners(
+        Point::new(-5.0, -5.0),
+        Point::new(5.0, 5.0),
+    ));
+    let mut ways = Ways::by_region(&obstacles, 0.4, 0.6, REGION, DOOR);
+    let mut way = Way::new();
+    for (from, to) in [
+        (Point::new(-20.0, 0.0), Point::new(20.0, 0.0)),
+        (Point::new(0.0, -20.0), Point::new(0.0, 20.0)),
+        // From on a side to on another.
+        (Point::new(0.0, -50.0), Point::new(0.0, 50.0)),
+    ] {
+        assert!(
+            ways.find(&obstacles, from, to, &mut way),
+            "{from:?} to {to:?}"
+        );
+        clear(&obstacles, from, &way);
+    }
+    // Into a square with nothing in it but its doors, and out of the bounds' far corner.
+    let far = Point::new(95.0, 95.0);
+    assert!(ways.find(&obstacles, Point::new(-95.0, -95.0), far, &mut way));
+}
+
+#[test]
+fn ways_made_again_in_part_are_the_ways_made_whole() {
+    for seed in [12, 13] {
+        let mut obstacles = field(seed, 60, 8.0);
+        let mut ways = Ways::by_region(&obstacles, 0.4, 0.6, 40.0, 12.0);
+        let mut rng = Rng(seed);
+        // Some taken out, and others added, as walls that give way and things put up do.
+        let ids: Vec<usize> = obstacles.iter().map(|(id, _)| id).collect();
+        for &id in ids.iter().step_by(9) {
+            obstacles.remove(id);
+        }
+        for _ in 0..5 {
+            let at = rng.point(90.0);
+            obstacles.add(Area::from_corners(at, at + Point::new(6.0, 3.0)));
+        }
+        let mut fresh = Ways::by_region(&obstacles, 0.4, 0.6, 40.0, 12.0);
+        let (mut a, mut b) = (Way::new(), Way::new());
+        for _ in 0..40 {
+            let (from, to) = (rng.point(95.0), rng.point(95.0));
+            assert_eq!(
+                ways.find(&obstacles, from, to, &mut a),
+                fresh.find(&obstacles, from, to, &mut b)
+            );
+            assert_eq!(ways.len(), fresh.len());
+            assert_eq!(a.points(), b.points(), "{from:?} to {to:?}");
+        }
+    }
+}
+
+#[test]
+fn boxes_added_at_once_are_those_added_one_at_a_time() {
+    let mut rng = Rng(21);
+    let areas: Vec<Area> = (0..80)
+        .map(|_| {
+            let at = rng.point(110.0);
+            Area::from_corners(at, at + Point::new(rng.between(1.0, 15.0), 4.0))
+        })
+        .collect();
+    let mut one_by_one = Obstacles::new(bounds(), 8.0, 8.0);
+    for &area in &areas {
+        one_by_one.add(area);
+    }
+    let mut at_once = Obstacles::new(bounds(), 8.0, 8.0);
+    let version = at_once.version();
+    assert_eq!(at_once.extend(areas.iter().copied()), 0..80);
+    assert_eq!(at_once.version(), version + 1, "sorted into the cells once");
+    assert_eq!(
+        at_once.iter().collect::<Vec<_>>(),
+        one_by_one.iter().collect::<Vec<_>>()
+    );
+    let points = points(&at_once, 22, 60);
+    for pair in points.windows(2) {
+        assert_eq!(
+            at_once.first(pair[0], pair[1], 0.4),
+            one_by_one.first(pair[0], pair[1], 0.4)
+        );
+    }
+    assert_eq!(at_once.extend([]), 80..80);
+}
+
+/// As `the_same_fields_give_the_same_ways_on_every_platform`, of ways by region.
+#[test]
+fn the_same_fields_give_the_same_ways_by_region_on_every_platform() {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut fold = |bits: u32| {
+        for byte in bits.to_le_bytes() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    for seed in [7, 8] {
+        let obstacles = field(seed, 100, 8.0);
+        let mut ways = Ways::by_region(&obstacles, 0.4, 0.6, REGION, DOOR);
+        fold(ways.len() as u32);
+        let mut way = Way::new();
+        let mut rng = Rng(seed);
+        for _ in 0..60 {
+            let (from, to) = (rng.point(95.0), rng.point(95.0));
+            fold(u32::from(ways.find(&obstacles, from, to, &mut way)));
+            for point in way.points() {
+                fold(point.x.to_bits());
+                fold(point.y.to_bits());
+            }
+        }
+    }
+    assert_eq!(hash, 14_422_852_973_397_716_097);
+}
+
 /// The index lays out a list as long as its cells at once, so it refuses a field of more than
 /// 2³² of them, as `Bodies` does, rather than ask for the memory.
 #[test]

@@ -7,6 +7,11 @@
 //! crowd ordered across a ground of walls and buildings. Each case reports the median of
 //! [`RUNS`] runs of what a frame of 1000 bodies would ask, or of making the ways.
 //!
+//! Then the ways over a city's floor, 2400 by 1340 metres, of blocks in a grid and of the same
+//! with 1,500 stalls about it: made whole, and by region at squares 60 to 480 across, doors 16 to
+//! 64 apart or at the ends alone, each made, made again for a box taken out, and searched a short
+//! way, across a district and across the city, with how much longer than the shortest they are.
+//!
 //! Then the index of bodies against a uniform grid, in cells of 2 metres: building each, and
 //! every body asking which are in the cells within 0.9 metres of it, as bodies pushing apart
 //! would. The bodies are 1000 in rows on a field 200 metres square, 2000 to 20000 scattered over
@@ -25,7 +30,183 @@ const RADIUS: f32 = 0.4;
 
 fn main() {
     obstacles_and_ways();
+    ways_over_a_city();
     index_of_bodies();
+}
+
+/// The ways over a city's floor, 2400 by 1340 metres: blocks 72 across in a grid, 16 apart, every
+/// seventh left out for a square, and then 1,500 stalls 4 by 2.4 scattered over the lanes and
+/// squares as well. Made whole, and by region in squares 60 to 480 across with doors 16 to 64
+/// apart or at the ends of each open stretch alone: making them, making them again for one box
+/// taken out, a way found a short way, across a district and across the city, and how much longer
+/// the ways by region are than the shortest.
+fn ways_over_a_city() {
+    let city = Area::from_corners(Point::new(-1200.0, -600.0), Point::new(1200.0, 740.0));
+    let mut blocks = Vec::new();
+    let mut index = 0;
+    let mut y = city.min.y + 8.0;
+    while y + 72.0 < city.max.y {
+        let mut x = city.min.x + 8.0;
+        while x + 72.0 < city.max.x {
+            if index % 7 != 3 {
+                blocks.push(Area::from_corners(
+                    Point::new(x, y),
+                    Point::new(x + 72.0, y + 72.0),
+                ));
+            }
+            index += 1;
+            x += 88.0;
+        }
+        y += 88.0;
+    }
+    let mut seed = 9_u32;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        (seed % 100_000) as f32 / 100_000.0
+    };
+    let open = |obstacles: &Obstacles, next: &mut dyn FnMut() -> f32| loop {
+        let at = Point::new(
+            city.min.x + next() * (city.max.x - city.min.x),
+            city.min.y + next() * (city.max.y - city.min.y),
+        );
+        if obstacles.inside(at, 3.0).is_none() {
+            return at;
+        }
+    };
+    let mut plain = Obstacles::new(city, 10.0, 8.0);
+    plain.extend(blocks.iter().copied());
+    let mut stalls = plain.clone();
+    let scattered: Vec<Area> = (0..1500)
+        .map(|_| {
+            let at = open(&plain, &mut next);
+            Area::from_corners(at, at + Point::new(4.0, 2.4))
+        })
+        .collect();
+    stalls.extend(scattered);
+
+    println!("Ways over a city 2400 by 1340:");
+    for (name, obstacles) in [("blocks", &plain), ("blocks and 1500 stalls", &stalls)] {
+        // Pairs of open points, a short way, across a district and across the city apart.
+        let mut pairs: Vec<(&str, Point, Point)> = Vec::new();
+        for (kind, least, most) in [
+            ("100 m", 60.0, 140.0),
+            ("500 m", 400.0, 600.0),
+            ("2000 m", 1700.0, 2500.0),
+        ] {
+            while pairs.iter().filter(|pair| pair.0 == kind).count() < 40 {
+                let (a, b) = (open(obstacles, &mut next), open(obstacles, &mut next));
+                if (least..most).contains(&(b - a).length()) {
+                    pairs.push((kind, a, b));
+                }
+            }
+        }
+        println!("{name}, {} boxes:", obstacles.len());
+        let started = Instant::now();
+        let mut whole = Ways::new(obstacles, RADIUS, 0.6);
+        let making = started.elapsed().as_secs_f64() * 1000.0;
+        report(
+            &format!("making them whole, {} corners, once", whole.len()),
+            making,
+        );
+        let mut way = Way::new();
+        let shortest: Vec<f32> = pairs
+            .iter()
+            .map(|&(_, a, b)| {
+                if whole.find(obstacles, a, b, &mut way) {
+                    walked(a, &way)
+                } else {
+                    f32::NAN
+                }
+            })
+            .collect();
+        searches(&mut whole, obstacles, &pairs);
+        for region in [60.0, 120.0, 240.0, 480.0] {
+            for door in [16.0, 32.0, 64.0, f32::INFINITY] {
+                let doors = if door.is_finite() {
+                    format!("doors {door} apart")
+                } else {
+                    "doors at the ends".to_string()
+                };
+                println!(" squares {region} across, {doors}:");
+                let mut ways = Ways::by_region(obstacles, RADIUS, 0.6, region, door);
+                report(
+                    &format!("making them, {} points", ways.len()),
+                    time_some(5, || {
+                        black_box(Ways::by_region(obstacles, RADIUS, 0.6, region, door));
+                    }),
+                );
+                // One box taken out, and the ways caught up with it.
+                let mut fewer = obstacles.clone();
+                fewer.remove(blocks.len() / 2);
+                report(
+                    "making them again for one box taken out",
+                    time_some(5, || {
+                        let mut again = ways.clone();
+                        again.update(&fewer);
+                        black_box(again);
+                    }),
+                );
+                searches(&mut ways, obstacles, &pairs);
+                let (mut sum, mut most, mut count) = (0.0, 1.0_f32, 0);
+                for (index, &(_, a, b)) in pairs.iter().enumerate() {
+                    if shortest[index].is_finite() && ways.find(obstacles, a, b, &mut way) {
+                        let ratio = walked(a, &way) / shortest[index];
+                        sum += ratio;
+                        most = most.max(ratio);
+                        count += 1;
+                    }
+                }
+                println!(
+                    "  the ways {:.3} times the shortest on average, {most:.3} at most",
+                    sum / count.max(1) as f32
+                );
+            }
+        }
+    }
+}
+
+/// The median time of a way found between each kind of `pairs`.
+fn searches(ways: &mut Ways, obstacles: &Obstacles, pairs: &[(&str, Point, Point)]) {
+    let mut way = Way::new();
+    for kind in ["100 m", "500 m", "2000 m"] {
+        let mut times: Vec<f64> = pairs
+            .iter()
+            .filter(|pair| pair.0 == kind)
+            .map(|&(_, a, b)| {
+                let started = Instant::now();
+                black_box(ways.find(obstacles, a, b, &mut way));
+                started.elapsed().as_secs_f64() * 1000.0
+            })
+            .collect();
+        times.sort_by(f64::total_cmp);
+        report(&format!("a way {kind} long"), times[times.len() / 2]);
+    }
+}
+
+/// How long `way` is, walked from `from`.
+fn walked(from: Point, way: &Way) -> f32 {
+    let mut at = from;
+    let mut length = 0.0;
+    for &point in way.points() {
+        length += (point - at).length();
+        at = point;
+    }
+    length
+}
+
+/// The median of `runs` runs of `run`, in milliseconds, for what's too slow for [`RUNS`].
+fn time_some(runs: usize, mut run: impl FnMut()) -> f64 {
+    let mut times: Vec<f64> = (0..runs)
+        .map(|_| {
+            let start = Instant::now();
+            run();
+            start.elapsed().as_secs_f64() * 1000.0
+        })
+        .collect();
+    times.sort_by(f64::total_cmp);
+    times[runs / 2]
 }
 
 fn obstacles_and_ways() {
