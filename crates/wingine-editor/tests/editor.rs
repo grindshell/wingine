@@ -371,6 +371,60 @@ fn plugins_load_again_as_the_game_changes_showing_errors_until_fixed() {
     wait_for_gui(&mut simulation, "All the Items");
 }
 
+#[test]
+fn a_game_s_plugins_are_edited_as_scripts_from_the_file_system_dock() {
+    let folder = copy_of("rpg", "plugins_as_scripts");
+    // An image of the plugin's, which the game leaves out, and a hidden folder of another sort.
+    fs::copy(
+        folder.join("frame.png"),
+        folder.join(".editor/items/look.png"),
+    )
+    .unwrap();
+    fs::create_dir_all(folder.join(".notes")).unwrap();
+    fs::write(folder.join(".notes/todo.luau"), "").unwrap();
+    let mut simulation = editor(Some(folder.clone()));
+    simulation.game_mut().scripts_mut().set_program(None);
+    simulation.click_gui("Trust Folder");
+    simulation.run_frames(2);
+    assert!(simulation.gui_rect("📁 .editor").is_some());
+    assert!(simulation.gui_rect("📁 .notes").is_none());
+    // What panels offer scenes is only the game's.
+    let images = &simulation.game().project().unwrap().listed().images;
+    assert!(images.contains(&"frame.png".to_owned()), "{images:?}");
+    assert!(
+        !images.iter().any(|image| image.starts_with(".editor")),
+        "{images:?}"
+    );
+
+    simulation.click_gui("📁 .editor");
+    simulation.run_frames(2);
+    simulation.click_gui("📁 items");
+    double_click_gui(&mut simulation, "plugin.luau");
+    simulation.run_frames(2);
+    assert_eq!(simulation.game().screen(), MainScreen::Script);
+    let plugin = folder.join(".editor/items/plugin.luau");
+    let source = fs::read_to_string(&plugin).unwrap().replace("\r\n", "\n");
+    assert_eq!(script_text(&simulation), source);
+
+    // Saved there, it loads again.
+    let at = source.find("Every Item").unwrap() + "Every ".len();
+    let at = source[..at].chars().count();
+    simulation.game_mut().scripts_mut().go_to(at);
+    simulation.run_frames(2);
+    simulation.type_text("Single ");
+    simulation.run_frames(2);
+    control(&mut simulation, Key::S);
+    let saved = fs::read_to_string(&plugin).unwrap();
+    let heading = saved.lines().find(|line| line.contains("heading"));
+    assert_eq!(heading, Some("    ui:heading(\"Every Single Item\")"));
+    simulation.click_gui("🔌 Items");
+    wait_for_gui(&mut simulation, "Every Single Item");
+
+    // A file added to the plugins' folder shows, though the project's watcher leaves it out.
+    fs::write(folder.join(".editor/items/more.luau"), "return {}\n").unwrap();
+    wait_for_gui(&mut simulation, "more.luau");
+}
+
 /// A plugin editing two documents: buttons that change the first, and a canvas whose drags
 /// change the second, a change each frame.
 const NOTES_PLUGIN: &str = r#"

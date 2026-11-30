@@ -1333,8 +1333,15 @@ impl Game for Editor {
             plugins.reload_if_changed();
             plugins.reload_documents();
         }
-        if changed && let Some(project) = &mut self.project {
+        if (changed || plugins_changed)
+            && let Some(project) = &mut self.project
+        {
+            // The FileSystem dock shows the plugins' files too, and the Script screen may have
+            // them open.
             project.rescan();
+            self.scripts.rescan();
+        }
+        if changed && let Some(project) = &self.project {
             self.palette = None;
             // The scenes themselves may have changed, images and files they use, and scripts.
             for document in &mut self.documents {
@@ -1359,7 +1366,6 @@ impl Game for Editor {
                 }
                 document.rebuild();
             }
-            self.scripts.rescan();
             self.music.reload_changed();
         }
         self.music.keep_playing(ctx);

@@ -1,4 +1,5 @@
-//! The FileSystem dock: the files in the game's folder. Double-clicking a scene opens it, and
+//! The FileSystem dock: the files in the game's folder, its plugins' among them, though not other
+//! hidden ones, whose names start with `.`. Double-clicking a scene opens it, and
 //! dragging one into the viewport or onto a node of the Scene dock places it there. Dragging a
 //! model file into a 3D view in the viewport adds a model node showing it. Double-clicking a song
 //! opens it in the Music screen, and any other Luau file in the Script screen. A file a plugin of
@@ -8,6 +9,7 @@
 use wingine::gui::egui;
 
 use crate::{
+    plugins,
     project::{Entry, is_model_file},
     theme,
 };
@@ -97,7 +99,7 @@ impl FileSystem {
             return;
         }
         if let Some(children) = &entry.children {
-            egui::CollapsingHeader::new(format!("📁 {}", entry.name))
+            let folder = egui::CollapsingHeader::new(format!("📁 {}", entry.name))
                 .id_salt(&entry.path)
                 // While filtering, show what matched.
                 .open((!filter.is_empty()).then_some(true))
@@ -106,6 +108,11 @@ impl FileSystem {
                         self.entry(ui, child, filter, opener, action);
                     }
                 });
+            if entry.path == plugins::FOLDER {
+                folder.header_response.on_hover_text(
+                    "The game's editor plugins, which it leaves out as it's exported",
+                );
+            }
             return;
         }
         let is_scene = entry.name.ends_with(".scene.luau");

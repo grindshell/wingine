@@ -25,9 +25,10 @@ Folder…** opens any game.
   open scene, the **Script** screen of the open scripts and the **Music** screen of the open songs,
   then any the game's [plugins](#plugins) add, marked 🔌; and **Play** and **Stop** on the right.
 - **The Scene dock**, at the top left: the open scene's tree of nodes.
-- **The FileSystem dock**, below it: the files in the game's folder. Double-click a scene to open
-  it, or drag it into the viewport or onto a node to place it there. Drag a model file, `.glb` or
-  `.gltf`, into a [3D view](#3d-views) to add it. Double-click a song to
+- **The FileSystem dock**, below it: the files in the game's folder, with its
+  [plugins'](#plugins) in `.editor`, but no other whose name starts with `.`. Double-click a scene
+  to open it, or drag it into the viewport or onto a node to place it there. Drag a model file,
+  `.glb` or `.gltf`, into a [3D view](#3d-views) to add it. Double-click a song to
   [write it](#writing-songs), and any other Luau file to [edit it](#editing-scripts).
 - **The Inspector**, on the right: every field of the selected node.
 - **The bottom panel**: **Output**, with what the editor says and what a game played from it
@@ -461,10 +462,12 @@ changes is kept, and the screens that opened it show that its file changed, aski
 doesn't choose for them.
 
 Plugins run in the editor, not the game: export and the web build leave out every name starting
-with `.`, so `.editor` never ships. They don't run until the person trusts the game's folder, as a
-bar along the top asks, naming the plugins' folders, the first time the folder is opened. The
-editor remembers the folders trusted; the repository's examples are trusted without asking. Each
-plugin runs in a Luau VM of its own, kept from the rest of the editor:
+with `.`, so `.editor` never ships. Their files are in the FileSystem dock all the same, to open
+in the Script screen, though the images, scenes and models in `.editor` aren't offered to scenes.
+They don't run until the person trusts the game's folder, as a bar along the top asks, naming the
+plugins' folders, the first time the folder is opened. The editor remembers the folders trusted;
+the repository's examples are trusted without asking. Each plugin runs in a Luau VM of its own,
+kept from the rest of the editor:
 
 - **`require` and files stay in the game's folder.** A plugin requires the game's own modules, as
   the RPG's requires `items.luau`, but not one outside the folder, wherever links lead.

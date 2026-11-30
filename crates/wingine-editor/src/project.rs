@@ -16,6 +16,8 @@ use wingine::{
     watch::Watcher,
 };
 
+use crate::plugins;
+
 /// How deep into the folder's folders the file tree looks, as deep as a [`Watcher`] looks.
 const MAX_DEPTH: usize = 8;
 /// How often the editor's [`Watcher`] looks at the folder's files.
@@ -130,11 +132,15 @@ impl Project {
         }
     }
 
-    /// The paths of the project's files whose names end in `suffix`, such as `.scene.luau`, in
-    /// order.
+    /// The paths of the game's files whose names end in `suffix`, such as `.scene.luau`, in order:
+    /// not its plugins', which it leaves out as it's exported.
     pub fn files_ending(&self, suffix: &str) -> Vec<String> {
         let mut found = Vec::new();
-        collect(&self.files, &mut |entry| {
+        let game = self
+            .files
+            .iter()
+            .filter(|entry| entry.path != plugins::FOLDER);
+        collect(game, &mut |entry| {
             if entry.children.is_none() && entry.name.ends_with(suffix) {
                 found.push(entry.path.clone());
             }
@@ -149,7 +155,7 @@ pub fn is_model_file(path: &str) -> bool {
     path.ends_with(".glb") || path.ends_with(".gltf")
 }
 
-fn collect(entries: &[Entry], visit: &mut impl FnMut(&Entry)) {
+fn collect<'a>(entries: impl IntoIterator<Item = &'a Entry>, visit: &mut impl FnMut(&Entry)) {
     for entry in entries {
         visit(entry);
         if let Some(children) = &entry.children {
@@ -159,7 +165,7 @@ fn collect(entries: &[Entry], visit: &mut impl FnMut(&Entry)) {
 }
 
 /// The entries of the folder at `path` in `root`, folders first, each in order of name, without
-/// hidden ones.
+/// hidden ones but the game's plugins' folder, whose files are edited here too.
 fn scan(root: &Path, path: &str, depth: usize) -> Vec<Entry> {
     let Ok(read) = fs::read_dir(root.join(path)) else {
         return Vec::new();
@@ -168,7 +174,7 @@ fn scan(root: &Path, path: &str, depth: usize) -> Vec<Entry> {
         .filter_map(Result::ok)
         .filter_map(|entry| {
             let name = entry.file_name().into_string().ok()?;
-            if name.starts_with('.') {
+            if name.starts_with('.') && !(path.is_empty() && name == plugins::FOLDER) {
                 return None;
             }
             let path = if path.is_empty() {
@@ -190,9 +196,9 @@ fn scan(root: &Path, path: &str, depth: usize) -> Vec<Entry> {
 }
 
 /// Watches a game's folder for files changed, added or removed, by the editor or anything else,
-/// looking at the files the file tree shows every second, and waking the editor when they've
-/// changed. So the editor reads the folder again only when it's changed, and needn't run frames
-/// to find out.
+/// looking at the files the file tree shows every second but its plugins' folder, which leaves
+/// out hidden ones, and waking the editor when they've changed. So the editor reads the folder
+/// again only when it's changed, and needn't run frames to find out.
 pub fn watch(folder: PathBuf, waker: Waker) -> Watcher {
     Watcher::new(folder, WATCH_INTERVAL, waker)
 }
