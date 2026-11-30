@@ -613,6 +613,61 @@ fn plugins_edit_documents_with_undo_saving_and_conflicts() {
     assert_eq!(document_value(&simulation, "notes/b.luau"), dragged);
 }
 
+/// A plugin whose screen scrolls a long list, the same in each of its tabs.
+const SCROLLS_PLUGIN: &str = r#"
+local function gui(ui, editor, doc)
+    ui:scroll(function(ui)
+        for i = 1, 200 do
+            ui:label(`{if doc then doc:path() else "none"} {i}`)
+        end
+    end)
+end
+
+return {
+    name = "Scrolls",
+    api = 1,
+    screens = { scrolls = { title = "Scrolls", gui = gui } },
+    opens = { ["*.card.luau"] = "scrolls" },
+}
+"#;
+
+#[test]
+fn each_tab_of_a_plugin_s_screen_keeps_its_own_scroll() {
+    let folder = copy_of("rpg", "plugins_tab_scroll");
+    let plugin = folder.join(".editor/scrolls");
+    fs::create_dir_all(&plugin).unwrap();
+    fs::write(plugin.join("plugin.luau"), SCROLLS_PLUGIN).unwrap();
+    let cards = folder.join("cards");
+    fs::create_dir_all(&cards).unwrap();
+    fs::write(cards.join("a.card.luau"), "return {}").unwrap();
+    fs::write(cards.join("b.card.luau"), "return {}").unwrap();
+    let mut simulation = editor(Some(folder));
+    simulation.run_frames(2);
+    simulation.click_gui("Trust Folder");
+    simulation.run_frames(2);
+    simulation.click_gui("📁 cards");
+    double_click_gui(&mut simulation, "a.card.luau");
+    simulation.run_frames(2);
+    let top = simulation.gui_rect("cards/a.card.luau 1").unwrap();
+    let [x, y] = middle(top);
+    simulation.move_mouse(x, y + 100.0);
+    simulation.scroll(0.0, -20.0);
+    simulation.run_frames(30);
+    let scrolled = simulation.gui_rect("cards/a.card.luau 1").unwrap();
+    assert!(scrolled.y < top.y - 100.0, "{top:?} {scrolled:?}");
+
+    // Each tab lays out in the same place, but the other is at its top, as it was.
+    double_click_gui(&mut simulation, "b.card.luau");
+    simulation.run_frames(30);
+    assert_eq!(simulation.gui_rect("cards/b.card.luau 1").unwrap().y, top.y);
+    double_click_gui(&mut simulation, "a.card.luau");
+    simulation.run_frames(30);
+    assert_eq!(
+        simulation.gui_rect("cards/a.card.luau 1").unwrap().y,
+        scrolled.y
+    );
+}
+
 /// A plugin that opens cards, files of a kind, each in a tab of its screen, and one card in a
 /// screen of its own, and requires another as a module.
 const CARDS_PLUGIN: &str = r#"

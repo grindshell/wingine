@@ -581,11 +581,16 @@ impl Plugins {
                     redraw: &self.redraw,
                     documents: &self.documents,
                 };
+                // Each tab lays out in the same place, so what egui keeps of a widget by where it
+                // is, as how far an area is scrolled, is each tab's own.
+                let scope = ("plugin tab", shown.clone());
                 match running.document(shown, shared) {
                     Ok(doc) => {
                         let gui = &running.guis[screen];
                         let args = (running.editor.clone(), doc);
-                        let called = running.vm.call_gui::<()>(ui, gui, args);
+                        let called = ui
+                            .push_id(scope, |ui| running.vm.call_gui::<()>(ui, gui, args))
+                            .inner;
                         called.map_err(|err| err.to_string())
                     }
                     Err(err) => Err(err.to_string()),
