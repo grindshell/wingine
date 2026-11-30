@@ -334,6 +334,8 @@ pub(crate) fn run_frame(
     {
         ctx.output = (output, scale_factor);
     }
+    // What rendering draws is counted from here, canvases an interface shows among it.
+    ctx.renderer.begin_frame();
     let (updates, dt) = timestep.updates(elapsed);
     // With an update rate, a frame may come too soon after the last for an update, as one a window
     // that redraws on demand runs for input may: another comes when one's due, so the game sees
@@ -1336,6 +1338,7 @@ impl<G: Game> State<G> {
                 #[cfg(feature = "egui")]
                 gui.render(&gpu.device, &gpu.queue, renderer, &frame.texture);
                 self.stats.render = start.elapsed().as_secs_f32();
+                self.stats.shadow_meshes = renderer.shadow_meshes();
                 self.surface.present(gpu, frame);
             }
             // Nothing was shown, so the next frame tries again.

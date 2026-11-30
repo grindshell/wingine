@@ -125,7 +125,18 @@ references in their own right.
   it in the world worked out from its middle and reach. One that casts shadows is recorded
   apart (`Canvas::shadow_draws`, `shadow_instances`), so what the view draws keeps its order
   and its fast path, and only a view with shadow maps arranges and uploads them, after its other
-  instances, for its shadow maps alone (`shadow_runs`). A billboard, and so each glyph of 3D
+  instances, for its shadow maps alone (`shadow_runs`). Each shadow map draws only the meshes
+  that cast shadows whose boxes, placed, reach into what it takes in (`MapSight`: the six sides
+  of what a light's map sees, and no farther from the light than its range; or a sun's map's
+  sides but its near one, since `vs_sun` draws what's nearer at its near side). A light's own
+  box doesn't bound what casts for it. The boxes are worked out once a view for all its maps
+  (`Casters`), and whether a light reaches each once for the light, not for each of its maps
+  (`near`); a draw call a map takes in whole draws from where its instances are, and one it
+  takes in part of from copies after the rest (`map_instances`). The renderer counts what the
+  maps draw as it uploads (`FrameStats::shadow_meshes`, zero for a frame not rendered), and a
+  unit test renders with and without leaving out (the canvas's test-only `maps_leave_out`) and
+  holds the frames to the same. Working it out costs a few nanoseconds for each mesh that casts
+  in each map, which `benches/drawing`'s lamps measure. A billboard, and so each glyph of 3D
   text, is left out the same way, but tested as the flat quad it is, against all the sides at
   once (`wingine_abi::Sight::hides_billboard`, eight lanes, two of them nothing): `sees_placed`
   cost a crowd in sight half again what recording it did, and this costs a few nanoseconds.

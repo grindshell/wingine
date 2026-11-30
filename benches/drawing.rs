@@ -5,7 +5,8 @@
 //! the median time `draw` took over [`FRAMES`] frames, per sprite, from the frame stats. The last
 //! cases render the frames too, for what rendering that many quads, billboards and meshes costs,
 //! billboards all in sight and most out of it, and what one blended particle among meshes of
-//! many kinds adds to it; and the last draws a
+//! many kinds adds to it; one lights the cubes with lamps apart that cast shadows, each of whose
+//! shadow maps draws only the cubes round its lamp; and the last draws a
 //! city of models all round the camera, as a game set in one would, most of them out of sight,
 //! each block loaded from a file of its own storing the same few images as the rest.
 
@@ -18,8 +19,8 @@ use std::{
 use wingine::{
     Context, FrameStats, Game, WindowConfig,
     graphics::{
-        Camera3d, Canvas, Color, Font, FontSettings, Mesh, MeshData, MeshVertex, Model, Sprite,
-        View3d,
+        Camera3d, Canvas, Color, Font, FontSettings, Light, Mesh, MeshData, MeshVertex, Model,
+        Sprite, View3d,
     },
     headless::Simulation,
     math::{Affine, Affine3, Rect},
@@ -40,6 +41,15 @@ const STREET: f32 = 24.0;
 const PARTS: u32 = 6;
 /// How many images its blocks' files store between them, its parts showing each in turn.
 const IMAGES: u32 = 3;
+/// Where [`Shape::Lamps`]'s lamps are over its grid of cubes, a quarter of the way in from each
+/// corner, and how far each reaches: point lights with shadows, six shadow maps each.
+const LAMPS: [[f32; 3]; 4] = [
+    [25.0, 3.0, 25.0],
+    [75.0, 3.0, 25.0],
+    [25.0, 3.0, 75.0],
+    [75.0, 3.0, 75.0],
+];
+const LAMP_RANGE: f32 = 12.0;
 /// Frames run before measuring, so caches and buffers have warmed up.
 const WARMUP: u32 = 30;
 const FRAMES: u32 = 120;
@@ -210,6 +220,26 @@ fn main() {
             frame * 1000.0,
             stats.draw_calls,
             stats.out_of_sight,
+        );
+    }
+    {
+        let mut simulation =
+            Simulation::new(&config(), |ctx| RustGame::load(ctx, &image, Shape::Lamps)).unwrap();
+        simulation.set_render_every_frame(true);
+        let draw = draw_time(&mut simulation);
+        let render = median(&mut simulation, |stats| stats.render);
+        let frame = median(&mut simulation, |stats| stats.frame);
+        let stats = simulation.context().frame_stats();
+        println!(
+            "Rendering {SPRITES} cubes under {} lamps apart that cast shadows: {:.3} ms drawing, \
+             {:.3} ms rendering on the CPU, {:.3} ms for the whole frame waiting for the GPU, \
+             {} shadow maps, {} meshes drawn into them",
+            LAMPS.len(),
+            draw * 1000.0,
+            render * 1000.0,
+            frame * 1000.0,
+            stats.shadow_maps,
+            stats.shadow_meshes,
         );
     }
     // Its blocks are model files, which the engine reads with its `models` feature.
@@ -488,6 +518,9 @@ enum Shape {
     /// As [`Shape::Kinds`], with one blended particle in the view, which its draws are then
     /// ordered around.
     KindsAndParticle,
+    /// As [`Shape::Cube`], lit by [`LAMPS`], whose shadows the cubes cast: a view of many
+    /// meshes that cast shadows under lights apart, each of which only a few stand near.
+    Lamps,
     /// The sprite as particles of an emitter, each colored and sized by its age, unturned.
     Particles,
     /// [`TEXT`] in lines of [`SPRITES`] characters in all, in the built-in font.
@@ -625,7 +658,8 @@ impl Game for RustGame {
         | Shape::Cube
         | Shape::CubesAndPosts
         | Shape::Kinds
-        | Shape::KindsAndParticle = self.shape
+        | Shape::KindsAndParticle
+        | Shape::Lamps = self.shape
         {
             // A grid on the ground, 100 by 100, seen from above at an angle, or from its middle
             // at a person's height, looking along it.
@@ -637,6 +671,14 @@ impl Game for RustGame {
             };
             let view = View3d::new(camera, Rect::new(0.0, 0.0, 320.0, 180.0));
             let mut world = canvas.begin_3d(view);
+            if let Shape::Lamps = self.shape {
+                for at in LAMPS {
+                    world.add_light(Light {
+                        shadows: true,
+                        ..Light::point(at, Color::WHITE, LAMP_RANGE)
+                    });
+                }
+            }
             for i in 0..SPRITES {
                 let at = [(i % 100) as f32, 0.0, (i / 100) as f32];
                 match self.shape {
@@ -695,6 +737,7 @@ impl Game for RustGame {
                 | Shape::CubesAndPosts
                 | Shape::Kinds
                 | Shape::KindsAndParticle
+                | Shape::Lamps
                 | Shape::Particles
                 | Shape::Text
                 | Shape::VectorText

@@ -5090,6 +5090,104 @@ fn views_take_a_suns_shadows_from_luau() {
     assert!(err.contains("`reach`"), "{err}");
 }
 
+/// A lamp 4 over a floor, shining straight down on a cone half a radian either way, 6 far, so
+/// its shadow map sees 2.3 from under it on the floor; a sun whose shadows reach 5 from the
+/// middle; and blocks a unit across. A shadow map draws the blocks that reach into what it takes
+/// in, and the frame's stats count them.
+#[test]
+fn shadow_maps_draw_the_meshes_that_reach_into_them() {
+    let folder = game(
+        "shadow_meshes",
+        &[
+            ("conf.luau", SMALL_WINDOW),
+            (
+                "main.luau",
+                "local wg = require('@wingine')
+                floor = wg.graphics.new_cuboid(40, 0.1, 40)
+                block = wg.graphics.new_cuboid(1, 1, 1)
+                lamp = {
+                    position = vector.create(0, 4, 0), direction = vector.create(0, -1, 0),
+                    cone = 0.5, range = 6, shadows = true,
+                }
+                blocks = {}
+                sun = nil
+                function draw()
+                    wg.graphics.clear('#000000')
+                    wg.graphics.begin_3d({
+                        camera = { position = vector.create(0, 30, 0), target = vector.zero, height = 40 },
+                        lighting = {
+                            direction = vector.create(1, -1, 0),
+                            color = '#ffffff',
+                            ambient = '#000000',
+                            lights = { lamp },
+                            shadows = sun,
+                        },
+                    })
+                    wg.graphics.draw_mesh(floor, vector.create(0, -0.05, 0))
+                    for _, at in blocks do
+                        wg.graphics.draw_mesh(block, at)
+                    end
+                    stats = wg.graphics.frame_stats()
+                end",
+            ),
+        ],
+    );
+    let mut simulation = simulation(&folder);
+    simulation.set_render_every_frame(true);
+    simulation.step();
+    assert_eq!(simulation.game().error().map(ToString::to_string), None);
+    // The shadow maps a frame took with one more block, and the meshes it drew into them.
+    let mut blocks = String::new();
+    let mut drawn = |simulation: &mut Simulation<LuauGame>, [x, y, z]: [f32; 3]| {
+        blocks += &format!("vector.create({x}, {y}, {z}),");
+        simulation.exec(&format!("blocks = {{ {blocks} }}"));
+        simulation.step();
+        let stats = simulation.context().frame_stats();
+        (stats.shadow_maps, stats.shadow_meshes)
+    };
+    // The floor and a block under the lamp.
+    assert_eq!(drawn(&mut simulation, [0.0, 0.5, 0.0]), (1, 2));
+    assert_eq!(
+        drawn(&mut simulation, [3.0, 0.5, 0.0]),
+        (1, 2),
+        "past its edge"
+    );
+    assert_eq!(
+        drawn(&mut simulation, [2.5, 0.5, 0.0]),
+        (1, 3),
+        "astride it"
+    );
+    assert_eq!(drawn(&mut simulation, [0.0, 5.0, 0.0]), (1, 3), "behind it");
+    assert_eq!(
+        drawn(&mut simulation, [0.0, -3.0, 0.0]),
+        (1, 3),
+        "past its range"
+    );
+
+    // The sun's map takes in all six of those, the lamp's still its three.
+    simulation.exec("sun = { reach = 5 }");
+    assert_eq!(
+        drawn(&mut simulation, [0.0, 0.5, 8.0]),
+        (2, 9),
+        "beside both"
+    );
+    // Over the camera, out of sight, far up the sunlight from the middle: it may shade it.
+    assert_eq!(drawn(&mut simulation, [-40.0, 40.5, 0.0]), (2, 10));
+    // Scripts read the frame before's.
+    simulation.step();
+    assert_eq!(
+        simulation.eval::<(u32, u32)>("stats.shadow_maps, stats.shadow_meshes"),
+        (2, 10)
+    );
+    assert_eq!(simulation.game().error().map(ToString::to_string), None);
+
+    // A frame that isn't rendered draws nothing into them.
+    simulation.set_render_every_frame(false);
+    simulation.step();
+    let stats = simulation.context().frame_stats();
+    assert_eq!((stats.shadow_maps, stats.shadow_meshes), (2, 0));
+}
+
 /// A 3D view filling the canvas, seen from the front through an orthographic camera 2 units high,
 /// unlit, so a unit is 10 pixels with the world's origin in the middle: a red box to the left in
 /// front of a blue wall, and a red billboard to the right, inside a plain node.

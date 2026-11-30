@@ -256,9 +256,14 @@ export type FrameStats = {
     --- Lights that reached what a 3D view saw but didn't light it, there being more than the 32
     --- that light a view at once.
     lights_left_out: number,
-    --- Shadow maps those lights took. Each draws its view's meshes that cast shadows again, from
-    --- a light, in draw calls `draw_calls` doesn't count.
+    --- Shadow maps those lights took, and one for each 3D view whose sun cast shadows. Each draws
+    --- its view's meshes that cast shadows again, from a light or along the sunlight, in draw
+    --- calls `draw_calls` doesn't count.
     shadow_maps: number,
+    --- Meshes and parts of models drawn into those shadow maps, each counted once for each map
+    --- that drew it: a map leaves out those wholly outside what it takes in. 0 for a frame that
+    --- wasn't rendered.
+    shadow_meshes: number,
     --- Lights with `shadows` that lit a 3D view without them, there being more than the 24
     --- shadow maps a view has.
     shadows_left_out: number,

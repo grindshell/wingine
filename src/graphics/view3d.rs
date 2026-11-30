@@ -684,7 +684,12 @@ pub(crate) fn lights_of(view: &View3d, lights: &[Light], chosen: &mut Vec<u32>) 
 /// but zeros, which leaves nothing outside it.
 fn sides_of(view: &View3d) -> [[f32; 4]; 6] {
     let aspect = view.rect.w / view.rect.h;
-    let matrix = view.camera.view_projection(aspect);
+    sides_onto(&view.camera.view_projection(aspect))
+}
+
+/// The sides of what `matrix` maps onto clip space, as [`sides_of`] gives a view's: a camera's
+/// view and projection, or what maps the world onto a shadow map.
+fn sides_onto(matrix: &Mat4) -> [[f32; 4]; 6] {
     let row = |i: usize| [matrix[0][i], matrix[1][i], matrix[2][i], matrix[3][i]];
     let [x, y, z, w] = [row(0), row(1), row(2), row(3)];
     let add = |a: [f32; 4], b: [f32; 4]| [0, 1, 2, 3].map(|i| a[i] + b[i]);
@@ -698,17 +703,162 @@ fn sides_of(view: &View3d) -> [[f32; 4]; 6] {
 /// CPU and a mesh's placed by the GPU.
 const ROUNDOFF: f32 = 1e-5;
 
+/// Six sides of what a camera or a shadow map takes in, each facing inward, as [`sides_of`]
+/// gives them, kept by their terms so a box is tested against all of them together.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Sides {
+    /// Every side's `a`, then every side's `b`, `c` and `d`.
+    terms: [[f32; 6]; 4],
+    /// How far a box reaching 1 along each axis from its middle reaches across each side: the
+    /// sizes of every side's `a`, `b` and `c`.
+    spans: [[f32; 6]; 3],
+}
+
+impl Sides {
+    /// None at all, which leave nothing outside them.
+    const NONE: Self = Self {
+        terms: [[0.0; 6]; 4],
+        spans: [[0.0; 6]; 3],
+    };
+
+    fn new(sides: [[f32; 4]; 6]) -> Self {
+        let terms = [0, 1, 2, 3].map(|term| sides.map(|side| side[term]));
+        Self {
+            terms,
+            spans: [0, 1, 2].map(|term| terms[term].map(f32::abs)),
+        }
+    }
+
+    /// Whether a box in the world, by its middle and how far it reaches from there along each
+    /// axis ([`placed_box`]), is wholly outside one of the sides, and whether it's wholly inside
+    /// them all.
+    #[inline]
+    fn test(&self, [x, y, z]: [f32; 3], reach: [f32; 3]) -> (bool, bool) {
+        let ([a, b, c, d], [sa, sb, sc]) = (&self.terms, &self.spans);
+        let (mut outside, mut wholly) = (false, true);
+        // Every side in turn, with nothing to stop for, which tests them a few at once.
+        for side in 0..6 {
+            // How far inside the side its middle is, and how far it reaches across it.
+            let inside = a[side] * x + b[side] * y + c[side] * z + d[side];
+            let across = sa[side] * reach[0] + sb[side] * reach[1] + sc[side] * reach[2];
+            outside |= inside + across < 0.0;
+            wholly &= inside >= across;
+        }
+        (outside, wholly)
+    }
+}
+
+/// The smallest box round `bounds` placed by `transform` with its sides along the world's axes,
+/// as [`Bounds3::transformed`] gives, by its middle and how far it reaches from there along each
+/// axis, which is quicker to work out than its corners and to test. It's grown by a little of how
+/// far it is from the world's origin, for the roundoff between its corners worked out here and a
+/// mesh's placed by the GPU. `None` for a box that isn't numbers, of which nothing can be said.
+#[inline]
+pub(crate) fn placed_box(bounds: &Bounds3, transform: &Affine3) -> Option<([f32; 3], [f32; 3])> {
+    let middle = transform.apply(bounds.center());
+    let half = bounds.size().map(|size| size / 2.0);
+    let axes = [transform.x_axis, transform.y_axis, transform.z_axis];
+    let reach = [0, 1, 2].map(|i| {
+        let reach = (axes[0][i] * half[0]).abs()
+            + (axes[1][i] * half[1]).abs()
+            + (axes[2][i] * half[2]).abs();
+        reach + (middle[i].abs() + reach) * ROUNDOFF
+    });
+    let numbers = middle.iter().chain(&reach).all(|v| v.is_finite());
+    numbers.then_some((middle, reach))
+}
+
+/// What a shadow map takes in, of a light's or a sun's. A mesh that casts shadows is drawn into
+/// the map only if the box round it, placed ([`placed_box`]), reaches into this: one left out
+/// would have drawn nothing into the map, or shaded only what the map's light doesn't reach, so
+/// the view looks the same.
+///
+/// A light's own box ([`Light::bounds`]) doesn't bound what casts for it: a mesh outside the box,
+/// between it and the light, still shades what's in it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct MapSight {
+    /// The sides of what the map sees. A sun's has no near side: what's nearer the sun than its
+    /// map begins is drawn where it begins (`shadow.wgsl`'s `vs_sun`), and still casts.
+    sides: Sides,
+    /// For a light's map, where the light is and how far it reaches: a mesh wholly farther from
+    /// it than that shades only what the light doesn't reach, though it may be in the corners of
+    /// what the map sees.
+    light: Option<([f32; 3], f32)>,
+}
+
+impl MapSight {
+    /// Everything: what a map takes in that leaves nothing out, as tests draw to hold what's
+    /// left out to what shows.
+    pub(crate) const EVERYTHING: Self = Self {
+        sides: Sides::NONE,
+        light: None,
+    };
+
+    /// What the shadow map of `light` that `onto_map` maps the world onto takes in
+    /// ([`Light::shadow_views`]).
+    pub(crate) fn of_light(light: &Light, onto_map: &Mat4) -> Self {
+        Self {
+            sides: Sides::new(sides_onto(onto_map)),
+            light: Some((light.position, light.range * (1.0 + ROUNDOFF))),
+        }
+    }
+
+    /// What a sun's shadow map takes in, which `onto_map` maps the world onto
+    /// ([`View3d::sun_map`]).
+    pub(crate) fn of_sun(onto_map: &Mat4) -> Self {
+        let mut sides = sides_onto(onto_map);
+        // The near side, which a matrix that gives none leaves nothing outside of.
+        sides[4] = [0.0; 4];
+        Self {
+            sides: Sides::new(sides),
+            light: None,
+        }
+    }
+
+    /// Whether any of a box in the world, by its middle and how far it reaches from there along
+    /// each axis ([`placed_box`]), may be in what the map takes in: whether its light
+    /// [reaches](Self::reaches) the box and the map [sees](Self::sees) it.
+    #[cfg(test)]
+    pub(crate) fn takes_in(&self, middle: [f32; 3], reach: [f32; 3]) -> bool {
+        self.reaches(middle, reach) && self.sees(middle, reach)
+    }
+
+    /// Where the map's light is and how far it reaches, which is the same for all of a light's
+    /// maps, or `None` for a sun's.
+    pub(crate) fn light(&self) -> Option<([f32; 3], f32)> {
+        self.light
+    }
+
+    /// Whether the map's light reaches any of a box: whether the box's nearest point is within
+    /// its range. A sun reaches everything. It's the same for all of a light's maps, so it's
+    /// asked once for them all.
+    #[inline]
+    pub(crate) fn reaches(&self, middle: [f32; 3], reach: [f32; 3]) -> bool {
+        let Some((position, range)) = self.light else {
+            return true;
+        };
+        let mut nearest = 0.0f32;
+        for i in 0..3 {
+            let off = ((middle[i] - position[i]).abs() - reach[i]).max(0.0);
+            nearest += off * off;
+        }
+        nearest <= range * range
+    }
+
+    /// Whether any of a box may be inside the sides of what the map sees.
+    #[inline]
+    pub(crate) fn sees(&self, middle: [f32; 3], reach: [f32; 3]) -> bool {
+        !self.sides.test(middle, reach).0
+    }
+}
+
 /// What a 3D view can show: the sides of what its camera sees, and in a view with a sky, how far
 /// its fog lets anything show. A mesh or billboard wholly outside it is left out of the view,
 /// having nothing that would show (see [`Canvas3d`]).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Sight {
-    /// The sides, as [`sides_of`] gives them, by their terms: every side's `a`, then every
-    /// side's `b`, `c` and `d`, so the sides are tested together.
-    sides: [[f32; 6]; 4],
-    /// How far a box reaching 1 along each axis from its middle reaches across each side: the
-    /// sizes of every side's `a`, `b` and `c`.
-    spans: [[f32; 6]; 3],
+    /// The sides of what its camera sees.
+    sides: Sides,
     /// Where the camera is, which the fog measures from.
     eye: [f32; 3],
     /// For an orthographic camera, the way it looks: its fog measures how far ahead of it
@@ -739,8 +889,7 @@ impl Sight {
     /// out to what shows.
     #[cfg(test)]
     pub(crate) const EVERYTHING: Self = Self {
-        sides: [[0.0; 6]; 4],
-        spans: [[0.0; 6]; 3],
+        sides: Sides::NONE,
         eye: [0.0; 3],
         ahead: None,
         hidden: None,
@@ -755,7 +904,6 @@ impl Sight {
             Projection::Orthographic { .. } => Some(camera.forward()),
         };
         let sides = sides_of(view);
-        let terms = [0, 1, 2, 3].map(|term| sides.map(|side| side[term]));
         let hidden = view.sky().and(view.fog()).map(|fog| fog.far);
         // A billboard's right points across the ground, as the view's do, or the other way, as
         // it's turned about to face a camera that sees it from behind.
@@ -769,8 +917,7 @@ impl Sight {
             vec3(right),
         );
         Self {
-            sides: terms,
-            spans: [0, 1, 2].map(|term| terms[term].map(f32::abs)),
+            sides: Sides::new(sides),
             eye: camera.position,
             ahead,
             hidden,
@@ -810,33 +957,10 @@ impl Sight {
     /// its sides along the world's axes, as [`Bounds3::transformed`] gives. A box that isn't
     /// numbers is taken in partly, as nothing can be said of it.
     pub(crate) fn sees_placed(&self, bounds: &Bounds3, transform: &Affine3) -> Seen {
-        // The box round it in the world, by its middle and how far it reaches from there along
-        // each axis, which is quicker to work out than its corners and to test.
-        let middle = transform.apply(bounds.center());
-        let half = bounds.size().map(|size| size / 2.0);
-        let axes = [transform.x_axis, transform.y_axis, transform.z_axis];
-        // Grown by a little of how far it is from the world's origin, for the roundoff between
-        // its corners worked out here and a mesh's placed by the GPU.
-        let reach = [0, 1, 2].map(|i| {
-            let reach = (axes[0][i] * half[0]).abs()
-                + (axes[1][i] * half[1]).abs()
-                + (axes[2][i] * half[2]).abs();
-            reach + (middle[i].abs() + reach) * ROUNDOFF
-        });
-        if !middle.iter().chain(&reach).all(|v| v.is_finite()) {
+        let Some((middle, reach)) = placed_box(bounds, transform) else {
             return Seen::Partly;
-        }
-        let [x, y, z] = middle;
-        let ([a, b, c, d], [sa, sb, sc]) = (&self.sides, &self.spans);
-        let (mut outside, mut wholly) = (false, true);
-        // Every side in turn, with nothing to stop for, which tests them a few at once.
-        for side in 0..6 {
-            // How far inside the side its middle is, and how far it reaches across it.
-            let inside = a[side] * x + b[side] * y + c[side] * z + d[side];
-            let across = sa[side] * reach[0] + sb[side] * reach[1] + sc[side] * reach[2];
-            outside |= inside + across < 0.0;
-            wholly &= inside >= across;
-        }
+        };
+        let (outside, mut wholly) = self.sides.test(middle, reach);
         if outside {
             return Seen::Not;
         }
@@ -3180,6 +3304,230 @@ mod tests {
         assert!(
             frame.compare(&without_slab, 0).differs_by_at_most(0),
             "with no shadows, the slab out of sight changes nothing"
+        );
+    }
+
+    /// Whether `sight` takes in any of a box a unit across with its middle at `at`.
+    fn takes_in(sight: &MapSight, at: [f32; 3]) -> bool {
+        let unit = Bounds3 {
+            min: [-0.5; 3],
+            max: [0.5; 3],
+        };
+        let (middle, reach) = placed_box(&unit, &Affine3::from_translation(at)).unwrap();
+        sight.takes_in(middle, reach)
+    }
+
+    /// What each of `light`'s shadow maps takes in.
+    fn sights_of(light: &Light) -> Vec<MapSight> {
+        let maps = light.shadow_views();
+        maps.map(|onto_map| MapSight::of_light(light, &onto_map))
+            .collect()
+    }
+
+    #[test]
+    fn a_lights_shadow_maps_take_in_what_reaches_into_them() {
+        // A spot light 10 over the ground, shining straight down, 0.5 radians either way and 12
+        // far: its one map sees 0.52 radians either way, 5.7 from under it on the ground.
+        let spot = Light {
+            shadows: true,
+            ..Light::spot([0.0, 10.0, 0.0], [0.0, -1.0, 0.0], 0.5, Color::WHITE, 12.0)
+        };
+        let maps = sights_of(&spot);
+        assert_eq!(maps.len(), 1);
+        let map = &maps[0];
+        assert!(takes_in(map, [0.0, 0.0, 0.0]));
+        assert!(takes_in(map, [5.0, 0.0, 0.0]));
+        assert!(takes_in(map, [6.0, 0.0, 0.0]), "astride its edge");
+        assert!(!takes_in(map, [7.0, 0.0, 0.0]), "past its edge");
+        assert!(!takes_in(map, [0.0, 0.0, -7.0]));
+        // Nearer the light, it sees less far across.
+        assert!(takes_in(map, [2.0, 6.0, 0.0]));
+        assert!(!takes_in(map, [4.0, 6.0, 0.0]));
+        // Nothing behind the light, and nothing past its range, straight down.
+        assert!(!takes_in(map, [0.0, 11.0, 0.0]), "behind the light");
+        assert!(takes_in(map, [0.0, -2.0, 0.0]), "astride its range");
+        assert!(!takes_in(map, [0.0, -3.0, 0.0]), "past its range");
+        // In a corner of what the map sees, nearer along the way it looks than the range but
+        // farther from the light: it could shade only what the light doesn't reach.
+        assert!(!takes_in(map, [6.0, -1.0, 6.0]), "past its range, aside");
+        assert!(takes_in(map, [4.0, 2.0, 4.0]));
+
+        // A point light's six maps look along +x, -x, +y, -y, +z and -z.
+        let point = Light {
+            shadows: true,
+            ..Light::point([0.0, 2.0, 0.0], Color::WHITE, 8.0)
+        };
+        let maps = sights_of(&point);
+        let taken =
+            |at: [f32; 3]| -> Vec<bool> { maps.iter().map(|map| takes_in(map, at)).collect() };
+        assert_eq!(
+            taken([4.0, 2.0, 0.0]),
+            [true, false, false, false, false, false]
+        );
+        assert_eq!(
+            taken([0.0, -2.0, 0.0]),
+            [false, false, false, true, false, false]
+        );
+        assert_eq!(
+            taken([0.0, 2.0, -4.0]),
+            [false, false, false, false, false, true]
+        );
+        // Between two of the ways, it's in both their maps; round the light, in all of them.
+        assert_eq!(
+            taken([3.0, 2.0, 3.0]),
+            [true, false, false, false, true, false]
+        );
+        assert_eq!(taken([0.0, 2.0, 0.0]), [true; 6]);
+        // Astride its range, and past it.
+        assert_eq!(
+            taken([8.0, 2.0, 0.0]),
+            [true, false, false, false, false, false]
+        );
+        assert_eq!(taken([9.0, 2.0, 0.0]), [false; 6]);
+
+        // A wide spot light takes six maps as a point light does, and each sees as much.
+        let wide = Light {
+            cone: Some(1.2),
+            ..point
+        };
+        let maps = sights_of(&wide);
+        assert_eq!(maps.len(), 6);
+        assert!(takes_in(&maps[0], [4.0, 2.0, 0.0]) && !takes_in(&maps[1], [4.0, 2.0, 0.0]));
+    }
+
+    #[test]
+    fn a_suns_shadow_map_takes_in_its_box_and_what_is_up_the_sunlight() {
+        let target = [30.5, 2.0, -17.25];
+        let view = sunlit(target, SunShadows::new(10.0));
+        let sun = normalize3(view.lighting.direction).unwrap();
+        let across = normalize3(cross3(sun, [0.0, 1.0, 0.0])).unwrap();
+        let map = MapSight::of_sun(&view.sun_map().unwrap().onto_map);
+        let at =
+            |along: f32, aside: f32| add3(target, add3(scale3(sun, along), scale3(across, aside)));
+        assert!(takes_in(&map, target));
+        // The map reaches 10 each way and a little more, and a box a unit across under 1.
+        assert!(takes_in(&map, at(0.0, 9.0)));
+        assert!(takes_in(&map, at(0.0, -10.5)), "astride its edge");
+        assert!(!takes_in(&map, at(0.0, 12.0)), "past its edge");
+        assert!(!takes_in(&map, at(0.0, -12.0)));
+        // Down the sunlight, past the box, nothing shades what's in it.
+        assert!(takes_in(&map, at(9.0, 0.0)));
+        assert!(takes_in(&map, at(10.5, 0.0)), "astride its far side");
+        assert!(!takes_in(&map, at(12.0, 0.0)), "past its far side");
+        // Up the sunlight, however far, it still does, unless it's off to one side.
+        assert!(takes_in(&map, at(-12.0, 0.0)));
+        assert!(takes_in(&map, at(-500.0, 9.0)));
+        assert!(!takes_in(&map, at(-500.0, 12.0)));
+    }
+
+    /// Rows of blocks on a floor, posts among them, and slabs over and behind the camera, out
+    /// of sight, under a low sun whose shadows reach a little way and three lamps apart that
+    /// cast them: leaving out of each shadow map what's wholly outside what it takes in leaves
+    /// the same frame as drawing everything into every map, and draws far fewer meshes into
+    /// them.
+    #[test]
+    fn leaving_meshes_out_of_shadow_maps_shows_the_same() {
+        use crate::{graphics::MeshData, headless::Headless};
+        let mut headless = Headless::new().expect("a GPU adapter is available");
+        let ctx = headless.context();
+        let floor = ctx.create_mesh(&MeshData::plane([80.0, 80.0])).unwrap();
+        let block = ctx.create_mesh(&MeshData::cuboid([1.0, 2.0, 1.0])).unwrap();
+        let post = ctx.create_mesh(&MeshData::cuboid([0.3, 5.0, 0.3])).unwrap();
+        let slab = ctx.create_mesh(&MeshData::cuboid([3.0, 0.2, 3.0])).unwrap();
+        // Looking down at the world's origin, which the sun's shadows reach 12 from.
+        let camera = Camera3d::perspective([0.0, 14.0, 22.0], [0.0; 3], 0.8);
+        let view = View3d {
+            lighting: Lighting {
+                direction: [0.0, -1.0, -2.0],
+                shadows: Some(SunShadows::new(12.0)),
+                ..Lighting::default()
+            },
+            ..View3d::new(camera, Rect::new(0.0, 0.0, 160.0, 96.0))
+        };
+        // A point light, a narrow spot light and a wide one: six maps, one and six.
+        let lamp = |light: Light| Light {
+            shadows: true,
+            ..light
+        };
+        let lamps = [
+            lamp(Light::point(
+                [-10.0, 4.0, -5.0],
+                Color::rgb8(0xff, 0xc0, 0x80),
+                9.0,
+            )),
+            lamp(Light::spot(
+                [8.0, 8.0, 0.0],
+                [0.0, -1.0, 0.0],
+                0.5,
+                Color::rgb8(0x80, 0xc0, 0xff),
+                12.0,
+            )),
+            lamp(Light::spot(
+                [0.0, 5.0, 10.0],
+                [0.0, -1.0, -0.3],
+                1.2,
+                Color::rgb8(0xc0, 0xff, 0xc0),
+                8.0,
+            )),
+        ];
+        let maps: usize = 1 + lamps.iter().map(Light::shadow_maps).sum::<usize>();
+        assert_eq!(maps, 14);
+        // The floor, 64 blocks, a post by every fourth, and 11 slabs.
+        const MESHES: u32 = 1 + 64 + 16 + 11;
+        let mut render = |maps_leave_out: bool, casts: bool| {
+            headless.context().renderer.begin_frame();
+            let frame = headless
+                .render(160, 96, |canvas| {
+                    canvas.maps_leave_out = maps_leave_out;
+                    let mut world = canvas.begin_3d(view);
+                    for lamp in lamps {
+                        world.add_light(lamp);
+                    }
+                    world.set_casts_shadow(casts);
+                    world.draw_mesh(&floor, Affine3::IDENTITY, None, Color::WHITE);
+                    // From one near the middle, which the sun's map takes in, on in an order
+                    // that leaves some out between those taken in: a draw call a map takes in
+                    // part of copies those before the first left out together, then the rest.
+                    for step in 0..64 {
+                        let i = (step * 27 + 36) % 64;
+                        let at = [(i % 8) as f32 * 5.0 - 17.5, (i / 8) as f32 * 5.0 - 17.5];
+                        let placed = Affine3::from_translation([at[0], 1.0, at[1]]);
+                        world.draw_mesh(&block, placed, None, Color::WHITE);
+                        // Among the blocks' draws, so neither's come one after another.
+                        if i % 4 == 0 {
+                            let placed = Affine3::from_translation([at[0] + 2.5, 2.5, at[1] + 2.5]);
+                            world.draw_mesh(&post, placed, None, Color::WHITE);
+                        }
+                    }
+                    // The sun throws the middle slabs' shadows forward into sight, and the
+                    // rest are beside what its map takes in: from the middle one outward, so
+                    // those it takes in come first.
+                    for i in 0..11 {
+                        let side = if i % 2 == 0 { 1.0 } else { -1.0 };
+                        let across = ((i + 1) / 2) as f32 * 6.0 * side;
+                        let placed = Affine3::from_translation([across, 8.0, 26.0]);
+                        world.draw_mesh(&slab, placed, None, Color::WHITE);
+                    }
+                    assert!(canvas.segments[0].shadow_draws.len() >= 11 || !casts);
+                })
+                .unwrap();
+            (frame, headless.context().renderer.shadow_meshes())
+        };
+        let (everything, all) = render(false, true);
+        assert_eq!(all, maps as u32 * MESHES, "every mesh into every map");
+        let (frame, drawn) = render(true, true);
+        assert!(
+            frame.compare(&everything, 0).differs_by_at_most(0),
+            "leaving meshes out of shadow maps changed the frame"
+        );
+        // Between them, the maps draw a fraction of that.
+        assert!(drawn > 0 && drawn * 4 < all, "{drawn} of {all}");
+        let (unshaded, none) = render(true, false);
+        assert_eq!(none, 0);
+        let shaded = frame.compare(&unshaded, 0);
+        assert!(
+            !shaded.differs_by_at_most(200),
+            "nothing casts a shadow: {shaded:?}"
         );
     }
 

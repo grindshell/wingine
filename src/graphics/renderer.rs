@@ -16,11 +16,13 @@ use super::{
     canvas::{Batch, Canvas, Vertex},
     mesh::GpuVertex,
     mesh_buffers::MeshBuffers,
-    view3d::{Instance, MeshDraw, MeshOrder, Segment3d, lights_of, shadows_of},
+    view3d::{
+        Instance, MapSight, MeshDraw, MeshOrder, Segment3d, lights_of, placed_box, shadows_of,
+    },
 };
 #[cfg(feature = "models")]
 use super::{WeakTexture, model_file::TextureKey};
-use crate::math::{Rect, normalize3, scale3};
+use crate::math::{Affine3, Rect, normalize3, scale3};
 
 /// Initial GPU buffer room, in quads. Buffers grow as needed.
 const INITIAL_QUADS: u32 = 1024;
@@ -256,6 +258,24 @@ struct MeshRenderer {
     view_shadows: Vec<Range<u32>>,
     /// Each view's sun's shadow map among them, if its sun casts shadows.
     view_suns: Vec<Option<u32>>,
+    /// What each shadow map drawn this frame takes in, in the order of `shadow_views`.
+    map_sights: Vec<MapSight>,
+    /// Each of those maps' draw calls, the maps' in turn: of its view's meshes in sight that cast
+    /// shadows and reach into what it takes in, and then of those out of sight.
+    map_runs: Vec<MeshRun>,
+    /// Each map's draw calls in `map_runs`: of meshes in sight, of the canvas's `mesh_draws`,
+    /// then of those out of sight, of its `shadow_draws`.
+    map_view_runs: Vec<[Range<usize>; 2]>,
+    /// The instances of the draw calls a map takes in only some meshes of, those it does, which
+    /// come after every other in the instance buffer.
+    map_instances: Vec<Instance>,
+    /// A view's meshes that cast shadows, as what its maps draw is worked out.
+    casters: Casters,
+    /// Whether a light reaches each of those meshes' boxes, as its maps are worked out.
+    near: Vec<bool>,
+    /// How many meshes shadow maps have drawn since [`Renderer::begin_frame`], each once for
+    /// each map that drew it.
+    shadow_meshes: u32,
     /// The shadow maps every view's lights draw into in turn, and then reads.
     shadow_maps: ShadowMaps,
     /// The shadow map every view's sun draws into in turn, and then reads. Until a sun casts
@@ -345,6 +365,131 @@ struct MeshRun {
     /// One of them, in the canvas's `mesh_draws`, or its `shadow_draws`, whose mesh, texture and
     /// way round they share.
     draw: u32,
+}
+
+/// A box round a mesh in the world, by its middle and how far it reaches from there along each
+/// axis, as [`placed_box`] gives, or `None` for one that isn't numbers.
+type Placed = Option<([f32; 3], [f32; 3])>;
+
+/// A view's draw calls of meshes that cast shadows, and the box round each of their meshes in
+/// the world, worked out once for all the view's shadow maps. Kept from frame to frame for what
+/// it allocates.
+#[derive(Default)]
+struct Casters {
+    calls: Vec<CasterCall>,
+    /// The boxes of the calls whose mesh has one, each call's one after another.
+    boxes: Vec<Placed>,
+}
+
+/// A draw call of meshes that cast shadows.
+struct CasterCall {
+    /// Where its instances are in the instance buffer.
+    instances: Range<u32>,
+    /// One of them, in the canvas's `mesh_draws` or `shadow_draws`.
+    draw: u32,
+    /// Where its meshes' boxes begin in [`Casters::boxes`], or `None` for a mesh with no box,
+    /// which every map draws.
+    boxes: Option<u32>,
+}
+
+impl Casters {
+    fn clear(&mut self) {
+        self.calls.clear();
+        self.boxes.clear();
+    }
+
+    /// Adds those of `runs` that cast shadows, each the draws' at its `draw` in `draws`, whose
+    /// instances are in `instances`, which begin `offset` into the instance buffer.
+    fn add(&mut self, runs: &[MeshRun], draws: &[MeshDraw], instances: &[Instance], offset: u32) {
+        for run in runs {
+            let draw = &draws[run.draw as usize];
+            let Some(mesh) = draw.mesh.as_ref().filter(|_| draw.casts_shadow) else {
+                continue;
+            };
+            // A mesh written since it was made was measured as it was drawn, by its view's sight.
+            let boxes = mesh.bounds().map(|bounds| {
+                let first = self.boxes.len() as u32;
+                let Range { start, end } = run.instances.clone();
+                let these = &instances[(start - offset) as usize..(end - offset) as usize];
+                self.boxes.extend(these.iter().map(|instance| {
+                    let [x_axis, y_axis, z_axis, translation] = instance.model;
+                    let transform = Affine3 {
+                        x_axis,
+                        y_axis,
+                        z_axis,
+                        translation,
+                    };
+                    placed_box(&bounds, &transform)
+                }));
+                first
+            });
+            self.calls.push(CasterCall {
+                instances: run.instances.clone(),
+                draw: run.draw,
+                boxes,
+            });
+        }
+    }
+}
+
+/// Works out the draw calls of `calls` into the shadow map that takes in `sight`, onto `runs`,
+/// and returns how many meshes they draw. A call whose meshes the map all takes in draws from
+/// where its instances are, and one it takes in none of isn't drawn. For one it takes in some
+/// of, those are copied onto `chosen`, which begins `after` into the instance buffer, from
+/// `instances`, which begin `offset` into it, and drawn from there. `near` says of each of
+/// `boxes` whether the map's light reaches it, which is worked out once for all the light's
+/// maps; a sun's map has none.
+fn map_calls(
+    sight: &MapSight,
+    calls: &[CasterCall],
+    (boxes, near): (&[Placed], Option<&[bool]>),
+    (instances, offset): (&[Instance], u32),
+    (chosen, after): (&mut Vec<Instance>, u32),
+    runs: &mut Vec<MeshRun>,
+) -> u32 {
+    let mut meshes = 0;
+    for call in calls {
+        let Range { start, end } = call.instances.clone();
+        let whole = |runs: &mut Vec<MeshRun>| {
+            runs.push(MeshRun {
+                instances: start..end,
+                draw: call.draw,
+            });
+            end - start
+        };
+        let Some(first_box) = call.boxes else {
+            meshes += whole(runs);
+            continue;
+        };
+        let these = first_box as usize..(first_box + end - start) as usize;
+        let near = near.map(|near| &near[these.clone()]);
+        let boxes = &boxes[these];
+        // A box that isn't numbers is taken in, as nothing can be said of it.
+        let takes_in = |i: usize| {
+            near.is_none_or(|near| near[i])
+                && boxes[i].is_none_or(|(middle, reach)| sight.sees(middle, reach))
+        };
+        // Until one is left out, nothing is copied.
+        let Some(first_out) = (0..boxes.len()).position(|i| !takes_in(i)) else {
+            meshes += whole(runs);
+            continue;
+        };
+        let instances = &instances[(start - offset) as usize..(end - offset) as usize];
+        let first_chosen = chosen.len();
+        chosen.extend_from_slice(&instances[..first_out]);
+        let rest = (first_out + 1..boxes.len()).filter(|&i| takes_in(i));
+        chosen.extend(rest.map(|i| instances[i]));
+        let count = (chosen.len() - first_chosen) as u32;
+        if count > 0 {
+            let first = after + first_chosen as u32;
+            runs.push(MeshRun {
+                instances: first..first + count,
+                draw: call.draw,
+            });
+            meshes += count;
+        }
+    }
+    meshes
 }
 
 struct DepthTexture {
@@ -499,6 +644,19 @@ impl Renderer {
     /// What meshes keep their corners and triangles in.
     pub fn mesh_buffers(&self) -> &MeshBuffers {
         &self.meshes.buffers
+    }
+
+    /// Begins counting what a frame's rendering draws: [`shadow_meshes`](Self::shadow_meshes)
+    /// counts from here, whichever canvases are rendered.
+    pub fn begin_frame(&mut self) {
+        self.meshes.shadow_meshes = 0;
+    }
+
+    /// How many meshes the canvases rendered since [`begin_frame`](Self::begin_frame) drew into
+    /// shadow maps, each once for each map that drew it: those that cast shadows, less those
+    /// wholly outside what a map takes in.
+    pub fn shadow_meshes(&self) -> u32 {
+        self.meshes.shadow_meshes
     }
 
     /// Uploads tightly packed RGBA8 pixels (sRGB) as a texture.
@@ -1120,6 +1278,13 @@ impl MeshRenderer {
             shadow_views: Vec::new(),
             view_shadows: Vec::new(),
             view_suns: Vec::new(),
+            map_sights: Vec::new(),
+            map_runs: Vec::new(),
+            map_view_runs: Vec::new(),
+            map_instances: Vec::new(),
+            casters: Casters::default(),
+            near: Vec::new(),
+            shadow_meshes: 0,
             shadow_maps,
             sun_map,
             sun_map_made: false,
@@ -1144,6 +1309,7 @@ impl MeshRenderer {
         self.shadow_views.clear();
         self.view_shadows.clear();
         self.view_suns.clear();
+        self.map_sights.clear();
         for (index, (segment, viewport)) in canvas.segments.iter().zip(viewports).enumerate() {
             let first_map = (self.shadow_views.len() / shadow_stride) as u32;
             let Some(viewport) = viewport else {
@@ -1167,6 +1333,24 @@ impl MeshRenderer {
             }
             self.view_shadows.push(first_map..first_map + maps);
             self.view_suns.push(sun.then_some(first_map + maps));
+            // What each of those maps takes in, which the meshes outside are left out of.
+            let first_sight = self.map_sights.len();
+            self.map_sights
+                .resize(first_sight + maps as usize, MapSight::EVERYTHING);
+            for &(place, first) in self.shadowed.iter() {
+                let light = &lights[self.lights[place as usize] as usize];
+                for map in (first as usize..).take(light.shadow_maps()) {
+                    self.map_sights[first_sight + map] =
+                        MapSight::of_light(light, &uniform.shadow_maps[map]);
+                }
+            }
+            if sun {
+                self.map_sights.push(MapSight::of_sun(&uniform.sun_map));
+            }
+        }
+        #[cfg(test)]
+        if !canvas.maps_leave_out {
+            self.map_sights.fill(MapSight::EVERYTHING);
         }
         // The maps are made when a light first has shadows, and the sun's when a sun first
         // does, so a game without any doesn't hold them.
@@ -1276,18 +1460,71 @@ impl MeshRenderer {
             self.view_shadow_runs
                 .push(first_run..self.shadow_runs.len());
         }
+        // What each shadow map draws: of its view's meshes that cast shadows, those whose boxes
+        // reach into what the map takes in, the boxes worked out once for all the view's maps.
+        // Most draw calls a map takes in whole or not at all, and those draw from where their
+        // instances are already.
+        self.map_runs.clear();
+        self.map_view_runs.clear();
+        self.map_instances.clear();
+        let after_shadows = after + self.shadow_instances.len() as u32;
+        for index in 0..canvas.segments.len() {
+            let lights = self.view_shadows[index].clone();
+            let maps = lights.start..lights.end + u32::from(self.view_suns[index].is_some());
+            if maps.is_empty() {
+                continue;
+            }
+            self.casters.clear();
+            let in_sight = &self.runs[self.view_runs[index].clone()];
+            self.casters.add(in_sight, &canvas.mesh_draws, instances, 0);
+            let seen = self.casters.calls.len();
+            let out_of_sight = &self.shadow_runs[self.view_shadow_runs[index].clone()];
+            let unseen = (&self.shadow_instances[..], after);
+            self.casters
+                .add(out_of_sight, &canvas.shadow_draws, unseen.0, unseen.1);
+            let (seen, unseen_calls) = self.casters.calls.split_at(seen);
+            let boxes = &self.casters.boxes;
+            // The light whose range `near` says each box is within. A light's maps come one
+            // after another, so it's worked out once for each light, not for each map.
+            let mut reached = None;
+            for map in maps {
+                let sight = &self.map_sights[map as usize];
+                if sight.light().is_some() && reached != sight.light() {
+                    let reaches = |placed: &Placed| {
+                        placed.is_none_or(|(middle, reach)| sight.reaches(middle, reach))
+                    };
+                    self.near.clear();
+                    self.near.extend(boxes.iter().map(reaches));
+                    reached = sight.light();
+                }
+                let boxes = (&boxes[..], sight.light().map(|_| &self.near[..]));
+                let (runs, chosen) = (&mut self.map_runs, &mut self.map_instances);
+                let first = runs.len();
+                let into = (&mut *chosen, after_shadows);
+                self.shadow_meshes += map_calls(sight, seen, boxes, (instances, 0), into, runs);
+                let middle = runs.len();
+                let into = (&mut *chosen, after_shadows);
+                self.shadow_meshes += map_calls(sight, unseen_calls, boxes, unseen, into, runs);
+                self.map_view_runs.push([first..middle, middle..runs.len()]);
+            }
+        }
+        debug_assert_eq!(self.map_view_runs.len(), self.map_sights.len());
         let instances: &[u8] = bytemuck::cast_slice(instances);
         let shadow_instances: &[u8] = bytemuck::cast_slice(&self.shadow_instances);
+        let map_instances: &[u8] = bytemuck::cast_slice(&self.map_instances);
         ensure_capacity(
             device,
             &mut self.instance_buffer,
             "mesh instances",
-            instances.len() + shadow_instances.len(),
+            instances.len() + shadow_instances.len() + map_instances.len(),
         );
         queue.write_buffer(&self.instance_buffer, 0, instances);
-        if !shadow_instances.is_empty() {
-            let offset = instances.len() as u64;
-            queue.write_buffer(&self.instance_buffer, offset, shadow_instances);
+        let mut offset = instances.len() as u64;
+        for more in [shadow_instances, map_instances] {
+            if !more.is_empty() {
+                queue.write_buffer(&self.instance_buffer, offset, more);
+            }
+            offset += more.len() as u64;
         }
         // Meshes written since a frame last drew them get their vertices, each once.
         let drawn = self
@@ -1377,8 +1614,9 @@ impl MeshRenderer {
 
     /// Draws the shadow maps of the `index`th of `canvas`'s 3D views, as uploaded: for each, in
     /// a pass of its own, the view's meshes that cast shadows, those out of its sight too, as its
-    /// light sees them, and as its sun does, if its sun casts shadows. The maps are the same ones
-    /// for every view, so a view's are drawn just before it is.
+    /// light sees them, and as its sun does, if its sun casts shadows, but for those wholly
+    /// outside what the map takes in ([`MapSight`]). The maps are the same ones for every view,
+    /// so a view's are drawn just before it is.
     fn draw_shadows(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -1387,8 +1625,6 @@ impl MeshRenderer {
         white: &Texture,
     ) {
         let maps = self.view_shadows[index].clone();
-        let drawn = self.view_runs[index].clone();
-        let out_of_sight = self.view_shadow_runs[index].clone();
         let layers = self.shadow_maps.layers.iter();
         let lights = maps.zip(layers).map(|(map, layer)| (map, layer, false));
         let sun = self.view_suns[index].map(|map| (map, &self.sun_map, true));
@@ -1434,9 +1670,10 @@ impl MeshRenderer {
                 }
                 true
             };
-            let runs = &self.runs[drawn.clone()];
+            let [in_sight, out_of_sight] = self.map_view_runs[map as usize].clone();
+            let runs = &self.map_runs[in_sight];
             self.draw_runs(&mut pass, runs, &canvas.mesh_draws, &mut arena, &mut bind);
-            let runs = &self.shadow_runs[out_of_sight.clone()];
+            let runs = &self.map_runs[out_of_sight];
             self.draw_runs(&mut pass, runs, &canvas.shadow_draws, &mut arena, &mut bind);
         }
     }

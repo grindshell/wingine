@@ -151,8 +151,8 @@
 //!   color made a number once can fade a little each frame.
 //! - `graphics.frame_stats()` returns how long the frame before took, and how much it drew, as a
 //!   table: `frame`, `update`, `draw` and `render` are seconds, and `quads`, `triangles`,
-//!   `draw_calls`, `out_of_sight`, `lights`, `lights_left_out`, `shadow_maps` and
-//!   `shadows_left_out` counts.
+//!   `draw_calls`, `out_of_sight`, `lights`, `lights_left_out`, `shadow_maps`, `shadow_meshes`
+//!   and `shadows_left_out` counts.
 //!   Before the first frame has finished, all are 0. See `FrameStats` for what each measures.
 //!   `libraries` is what each native library cost the frame, by its table's name: its `update`
 //!   and its `draw`, each a table of `hooks`, the seconds its hooks took, `calls`, how many calls

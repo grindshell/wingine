@@ -65,6 +65,10 @@ pub struct Canvas {
     /// hold what's left out to what shows.
     #[cfg(test)]
     pub(crate) leaves_out: bool,
+    /// Whether its views' shadow maps leave out the meshes wholly outside what they take in,
+    /// which tests turn off to hold what's left out to what shows.
+    #[cfg(test)]
+    pub(crate) maps_leave_out: bool,
 }
 
 impl Canvas {
@@ -86,6 +90,8 @@ impl Canvas {
             frame_stats: FrameStats::default(),
             #[cfg(test)]
             leaves_out: true,
+            #[cfg(test)]
+            maps_leave_out: true,
         }
     }
 

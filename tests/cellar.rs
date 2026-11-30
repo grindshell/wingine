@@ -251,6 +251,18 @@ fn standing_on_every_candle_lights_them_all() {
     let hud = 1 + glyphs("Candles lit: 5/5");
     let quads = simulation.context().frame_stats().quads;
     assert_eq!(quads, hud + glyphs("Every candle is lit!"));
+
+    // Each shadow map draws only what its flame could shade. The cellar is 45 meshes and 5
+    // models, so every one drawn into every map would be 1,200 and more.
+    simulation.set_render_every_frame(true);
+    simulation.run_frames(1);
+    let stats = simulation.context().frame_stats();
+    assert_eq!(stats.shadow_maps, 24);
+    assert!(
+        stats.shadow_meshes > 24 && stats.shadow_meshes < 600,
+        "{} meshes drawn into shadow maps",
+        stats.shadow_meshes
+    );
 }
 
 #[test]

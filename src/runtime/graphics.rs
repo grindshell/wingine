@@ -477,6 +477,7 @@ pub(super) fn module(
             table.set("lights", stats.lights)?;
             table.set("lights_left_out", stats.lights_left_out)?;
             table.set("shadow_maps", stats.shadow_maps)?;
+            table.set("shadow_meshes", stats.shadow_meshes)?;
             table.set("shadows_left_out", stats.shadows_left_out)?;
             // What each native library cost the frame, which the libraries' own timing knows.
             let libraries = lua.create_table()?;

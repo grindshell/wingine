@@ -320,10 +320,11 @@ fn summary(stats: &[FrameStats]) -> String {
             percentile(&ms, 1.0),
         );
     }
-    let counts: [(&str, Stat<u32>); 3] = [
+    let counts: [(&str, Stat<u32>); 4] = [
         ("quads", |stats| stats.quads),
         ("draw calls", |stats| stats.draw_calls),
         ("out of sight", |stats| stats.out_of_sight),
+        ("meshes in shadow maps", |stats| stats.shadow_meshes),
     ];
     for (name, count) in counts {
         let total: u64 = stats.iter().map(|stats| u64::from(count(stats))).sum();

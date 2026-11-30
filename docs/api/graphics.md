@@ -451,6 +451,7 @@ seconds, measured on the CPU:
 | `lights` | How many [lights at places](#lights) lit the frame's 3D views. |
 | `lights_left_out` | How many lights reached what a 3D view saw but didn't light it, there being more than the 32 that light a view at once. |
 | `shadow_maps` | How many [shadow maps](#shadows) those lights took, and one for each 3D view whose [sun cast shadows](#the-suns-shadows). Each draws its view's meshes that cast shadows again, from a light or along the sun's, in draw calls `draw_calls` doesn't count. |
+| `shadow_meshes` | How many meshes and parts of models were drawn into those shadow maps, each counted once for each map that drew it: a map [leaves out](#shadows) what's wholly outside what it takes in. 0 for a frame that wasn't rendered. |
 | `shadows_left_out` | How many lights with `shadows` lit a 3D view without them, there being more than the 24 shadow maps a view has. |
 | `libraries` | What each [native library](../native-libraries.md) cost the frame, by the name of its table: its share of `update` and `draw`. |
 
@@ -1330,6 +1331,14 @@ are none left for lights the view without shadows: the engine logs a warning the
 [`graphics.frame_stats`](#graphicsframe_stats) counts such lights as `shadows_left_out`, and the
 maps taken as `shadow_maps`.
 
+A shadow map draws only the meshes, and the parts of models, that could shade something from its
+light: those whose box, placed as it's drawn, reaches into what the map sees, no farther from
+the light than its `range`. So a lamp's shadows cost what stands round the lamp, not the whole
+view: four lamps in four rooms each draw their own room, not the house. Nothing that shows
+changes, since what's left out would have shaded only what the light doesn't reach. A light's
+`bounds` don't come into it: a mesh outside them, between them and the light, still shades what's
+inside. `frame_stats` counts the meshes drawn into the maps as `shadow_meshes`.
+
 #### The sun's shadows
 
 With `shadows` in its lighting, a view's sun casts shadows too: out of doors, the ones a world
@@ -1374,7 +1383,9 @@ at everything within `reach` of the camera's `target`. So:
 A sun that gives no light, a black `color`, casts no shadows, and neither do shadows with a
 `darkness` of 0. A view whose sun casts shadows draws its meshes that cast them once more, along
 the sunlight, which [`graphics.frame_stats`](#graphicsframe_stats) counts as one of its
-`shadow_maps`. The map is beside the 24 that lights share, and takes none of them.
+`shadow_maps`. The map is beside the 24 that lights share, and takes none of them. Like a light's,
+it leaves out what couldn't shade anything in it: the meshes wholly beside the box the shadows
+fall in, or down the sunlight past it.
 
 #### Fog
 

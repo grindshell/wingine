@@ -569,6 +569,7 @@ impl<G: Game> Simulation<G> {
         );
         if self.render_every_frame {
             stats.render = self.headless.render_frame(self.output);
+            stats.shadow_meshes = self.headless.ctx.renderer.shadow_meshes();
         }
         stats.frame = start.elapsed().as_secs_f32();
         self.headless.ctx.frame_stats = stats;
