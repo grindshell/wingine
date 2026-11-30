@@ -561,8 +561,9 @@ impl Ways {
             parents[a.max(b) as usize] = a.min(b);
         };
         for point in 0..count {
-            for join in self.starts[point] as usize..self.starts[point + 1] as usize {
-                merge(&mut parents, point as u32, self.joined[join]);
+            let joins = self.starts[point] as usize..self.starts[point + 1] as usize;
+            for &joined in &self.joined[joins] {
+                merge(&mut parents, point as u32, joined);
             }
             if self.twins[point] != NONE {
                 merge(&mut parents, point as u32, self.twins[point]);
