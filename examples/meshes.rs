@@ -23,6 +23,12 @@
 //! or a leg, shows paler than its material's color, and is named by the node that places it in
 //! the file, where that node is in the world (`ModelPart::node`, `Model::node`).
 //!
+//! Two scarecrows stand in the grass, a skinned model bent by a pose (`Canvas3d::draw_model_posed`):
+//! each sways by the file's clip from a time of its own (`Pose::sample`), and droops as the wind
+//! drops, the pose mixed toward another clip's (`Pose::mix`). One wears a hat, a model of its own
+//! made on the same bones and drawn by the wearer's pose, and each holds a tin, a cube placed
+//! where the pose has its hand (`Pose::node`).
+//!
 //! Left and Right (or A and D) turn the camera round faster either way. Run with
 //! `cargo run --example meshes`.
 
@@ -32,7 +38,7 @@ use wingine::{
     Context, FrameStats, Game, WindowConfig,
     graphics::{
         Blend, Camera3d, Canvas, Canvas3d, Color, Font, Mesh, MeshData, MeshVertex, Model,
-        ModelPart, Ray, Resolution, Sprite, SpriteSheet, View3d,
+        ModelClip, ModelPart, Pose, Ray, Resolution, Sprite, SpriteSheet, View3d,
     },
     input::Key,
     math::{Affine3, Rect},
@@ -48,6 +54,23 @@ const TILESET: &str = concat!(
 );
 const TABLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/models/table.glb");
 const BARREL: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/models/barrel.glb");
+const SCARECROW: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/models/scarecrow.glb");
+const HAT: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/examples/models/scarecrow_hat.glb"
+);
+/// Where the scarecrows stand, how far each is turned, and how far into its sway each begins,
+/// in seconds. The first wears the hat.
+const SCARECROWS: [([f32; 3], f32, f32); 2] =
+    [([-0.4, 0.0, 2.7], 0.3, 0.0), ([3.0, 0.0, -3.2], -0.7, 0.9)];
+/// How long the wind blows, then how long it's still, in seconds, and how long the scarecrows
+/// take to droop as it drops, and to rise as it picks up.
+const GUST: f32 = 6.0;
+const LULL: f32 = 3.0;
+const SETTLE: f32 = 0.6;
+/// How far along a scarecrow's forearm, from its elbow, the tin it holds is, and how large.
+const TIN_ALONG: f32 = 0.44;
+const TIN_SIZE: f32 = 0.14;
 /// Where the table stands, and how far it's turned.
 const TABLE_PLACE: ([f32; 3], f32) = ([2.0, 0.0, -1.6], -0.4);
 /// Where the barrels stand, and how far each is turned.
@@ -88,6 +111,14 @@ struct Meshes {
     puddle: Mesh,
     table: Model,
     barrel: Model,
+    /// A skinned model, and a hat made on its bones.
+    scarecrow: Model,
+    hat: Model,
+    /// The scarecrow's clips: swaying in the wind, and drooping without it.
+    sway: ModelClip,
+    droop: ModelClip,
+    /// How each scarecrow stands now, set every update.
+    poses: [Pose; 2],
     /// The models' triangles, as their files place them, which the cursor is tried against.
     table_triangles: Vec<[[f32; 3]; 3]>,
     barrel_triangles: Vec<[[f32; 3]; 3]>,
@@ -115,7 +146,16 @@ impl Meshes {
         let sheet = SpriteSheet::new(ctx.load_texture(TILESET)?, 16, 16);
         let ([width, height], pixels) = banner();
         let banner = ctx.create_texture(width, height, &pixels)?.sprite();
+        // A file with a skin has a skeleton, which poses are made of, and its animations.
+        let scarecrow = ctx.load_model(SCARECROW)?;
+        let skeleton = scarecrow.skeleton().expect("the scarecrow has a skin");
+        let clip = |name: &str| scarecrow.clip(name).expect("the scarecrow's clips").clone();
         Ok(Self {
+            sway: clip("Sway"),
+            droop: clip("Droop"),
+            poses: [skeleton.rest(), skeleton.rest()],
+            hat: ctx.load_model(HAT)?,
+            scarecrow,
             field: ctx.create_mesh(&field())?,
             cube: ctx.create_mesh(&MeshData::cube(1.0))?,
             post: ctx.create_mesh(&MeshData::cuboid(POST_SIZE))?,
@@ -175,6 +215,18 @@ impl Meshes {
             view.draw_model(&self.barrel, placed(barrel), Color::WHITE);
         }
 
+        // The scarecrows, each bent by its pose: copies of each part, whatever their poses, are
+        // one draw call. The hat is another file's model, drawn by its wearer's pose.
+        let tin = Color::rgb8(0x9a, 0xa4, 0xb0);
+        for (index, (pose, (position, turn, _))) in self.poses.iter().zip(SCARECROWS).enumerate() {
+            let place = placed((position, turn));
+            view.draw_model_posed(&self.scarecrow, pose, place, Color::WHITE);
+            if index == 0 {
+                view.draw_model_posed(&self.hat, pose, place, Color::WHITE);
+            }
+            view.draw_mesh(&self.cube, place * tin_place(pose), None, tin);
+        }
+
         let ball = Affine3::from_translation(self.ball_position());
         view.draw_mesh(&self.ball, ball, None, Color::rgb8(0xe0, 0x50, 0x40));
 
@@ -228,6 +280,23 @@ impl Meshes {
         let height = 4.0 * phase * (1.0 - phase) * BOUNCE_HEIGHT;
         [1.5, BALL_RADIUS + height, 1.0]
     }
+}
+
+/// How far the scarecrows droop `time` seconds in, from 0, swaying in the wind, to 1, drooping
+/// without it: the wind blows for a while, drops, and picks up again.
+fn droop_at(time: f32) -> f32 {
+    let into = time % (GUST + LULL) - GUST;
+    let until = LULL - into;
+    (into.min(until) / SETTLE).clamp(0.0, 1.0)
+}
+
+/// Where the tin a scarecrow holds is in its model, in `pose`: along its right forearm, which
+/// a bone's `y` runs along, as Blender exports bones.
+fn tin_place(pose: &Pose) -> Affine3 {
+    let hand = pose
+        .node("forearm.R")
+        .expect("the scarecrow has a right forearm");
+    hand * Affine3::from_translation([0.0, TIN_ALONG, 0.0]) * Affine3::from_scale([TIN_SIZE; 3])
 }
 
 /// A model's place in the world: standing at a position, turned about its upright.
@@ -383,6 +452,17 @@ impl Game for Meshes {
         self.time += dt;
         ctx.write_mesh(&self.flag, &flag(self.time).vertices)
             .expect("the flag has as many corners however it flies");
+        // Each scarecrow where its sway has it now, and as far toward its droop as the wind has
+        // dropped: a pose is set from a clip at a time, and mixed with another.
+        let drooping = droop_at(self.time);
+        for (pose, (.., begins)) in self.poses.iter_mut().zip(SCARECROWS) {
+            pose.sample(&self.sway, (self.time + begins) % self.sway.duration());
+            if drooping > 0.0 {
+                let mut drooped = pose.clone();
+                drooped.sample(&self.droop, 0.0);
+                pose.mix(&drooped, drooping);
+            }
+        }
         self.cursor = ctx.input().mouse_position();
         self.under = self.cursor.and_then(|cursor| self.model_at(cursor));
         self.stats = ctx.frame_stats();
@@ -469,13 +549,104 @@ mod tests {
             + MeshData::sphere(BALL_RADIUS, 16, 8).triangle_count()
             + MeshData::plane(PUDDLE_SIZE).triangle_count()
             + game.table.triangle_count() as usize
-            + BARRELS.len() * game.barrel.triangle_count() as usize;
+            + BARRELS.len() * game.barrel.triangle_count() as usize
+            + SCARECROWS.len() * game.scarecrow.triangle_count() as usize
+            + game.hat.triangle_count() as usize
+            + SCARECROWS.len() * MeshData::cube(1.0).triangle_count();
         assert_eq!(stats.triangles as usize, triangles);
-        // The field, then the field again showing grass, the three crates, one mesh, together,
-        // the post, the flag, the table's top, then its four legs together, the two barrels
-        // together, the ball, and the puddle, blended, after them all, then the HUD: its
-        // shade, then its text.
-        assert_eq!(stats.draw_calls, 1 + 1 + 1 + 1 + 1 + 2 + 1 + 1 + 1 + 2);
+        // The field, then the field again showing grass, the three crates, one mesh, together
+        // with the scarecrows' tins, which are that mesh too, the post, the flag, the table's
+        // top, then its four legs together, the two barrels together, the scarecrows, each of
+        // their four parts together though each is in a pose of its own, the hat, the ball, and
+        // the puddle, blended, after them all, then the HUD: its shade, then its text.
+        assert_eq!(
+            stats.draw_calls,
+            1 + 1 + 1 + 1 + 1 + 2 + 1 + 4 + 1 + 1 + 1 + 2
+        );
+    }
+
+    /// Where `point` of a scarecrow's model shows on a screenshot, the scarecrow standing at
+    /// `place` of `SCARECROWS`.
+    fn shown(game: &Meshes, place: usize, point: [f32; 3]) -> [u32; 2] {
+        let (position, turn, _) = SCARECROWS[place];
+        let world = placed((position, turn)).apply(point);
+        let [x, y] = game.camera().project(world, canvas_size()).unwrap();
+        // The window is three times the canvas.
+        [(x * 3.0) as u32, (y * 3.0) as u32]
+    }
+
+    #[test]
+    fn the_scarecrows_sway_each_from_a_time_of_its_own_and_droop_when_the_wind_drops() {
+        let mut simulation = simulation();
+        simulation.run_for(1.0);
+        let game = simulation.game();
+        assert_eq!(droop_at(game.time), 0.0);
+        assert_ne!(game.poses[0], game.poses[1], "each in a pose of its own");
+        let mut swaying = game.poses[0].clone();
+        swaying.sample(&game.sway, game.time % game.sway.duration());
+        assert_eq!(game.poses[0], swaying, "as its clip has it now");
+        let hand = |pose: &Pose| pose.node("forearm.L").unwrap().apply([0.0, 0.3, 0.0]);
+        let blown = hand(&game.poses[0])[1];
+
+        // The wind drops: both go to the one pose, their arms hanging.
+        simulation.run_for(GUST + SETTLE);
+        let game = simulation.game();
+        assert_eq!(droop_at(game.time), 1.0);
+        let mut drooped = game.poses[0].clone();
+        drooped.sample(&game.droop, 0.0);
+        for pose in &game.poses {
+            let apart = sub(hand(pose), hand(&drooped)).map(f32::abs);
+            assert!(apart.iter().all(|&away| away < 1e-4), "{apart:?}");
+        }
+        assert!(hand(&drooped)[1] < blown - 0.1, "its hand hangs lower");
+        // On the way, it's between the two.
+        assert!((droop_at(GUST + SETTLE / 2.0) - 0.5).abs() < 1e-5);
+        assert!((droop_at(GUST + LULL - SETTLE / 4.0) - 0.25).abs() < 1e-5);
+        assert_eq!(
+            droop_at(GUST + LULL + 1.0),
+            0.0,
+            "and the wind picks up again"
+        );
+    }
+
+    fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+        [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+    }
+
+    #[test]
+    fn a_scarecrows_hat_and_tin_go_where_its_pose_puts_its_head_and_hand() {
+        let mut simulation = simulation();
+        // Stopped where the first scarecrow is seen from the front, a little into its sway.
+        simulation.game_mut().angle = 0.2;
+        simulation.run_frames(30);
+        let frame = simulation.screenshot().unwrap();
+        let game = simulation.game();
+        let pose = &game.poses[0];
+        let rest = pose.skeleton().rest();
+        // Where a joint puts a point of the model: by where the joint is, and where it was as
+        // the model was made, which is what binds a mesh Blender skinned.
+        let posed = |pose: &Pose, joint: &str, point: [f32; 3]| {
+            let bound = rest.node(joint).unwrap().inverse().unwrap();
+            (pose.node(joint).unwrap() * bound).apply(point)
+        };
+        let felt = |[r, g, b, _]: [u8; 4]| b >= g && b + 8 >= r;
+        // The hat's crown, as modelled, is over the head: it shows where the head is now.
+        let crown = [0.0, 1.7, 0.0];
+        let [x, y] = shown(game, 0, posed(pose, "head", crown));
+        assert!(felt(frame.pixel(x, y)), "{:?}", frame.pixel(x, y));
+        // The other scarecrow wears none: its sack shows there, warmer than felt.
+        let [x, y] = shown(game, 1, posed(&game.poses[1], "head", [0.0, 1.5, 0.0]));
+        assert!(!felt(frame.pixel(x, y)), "{:?}", frame.pixel(x, y));
+        // Its tin is at the end of its right forearm, a bluish grey no other part of it is.
+        let tin = tin_place(pose).translation;
+        let [x, y] = shown(game, 0, tin);
+        let [r, g, b, _] = frame.pixel(x, y);
+        assert!(b > r && b > g, "{:?}", [r, g, b]);
+        let hand = posed(pose, "forearm.R", [-0.78, 1.26, 0.0]);
+        assert!(
+            sub(tin, hand).iter().all(|away| away.abs() < 0.4),
+            "by its hand"
+        );
     }
 
     #[test]

@@ -1,11 +1,18 @@
-use std::{fmt, path::PathBuf, sync::Arc};
+use std::{cell::RefCell, fmt, path::PathBuf, sync::Arc};
 
-use super::{Color, Mesh, Sprite};
+use super::{
+    Color, Mesh, Sprite,
+    pose::{Binding, JointRows, ModelClip, Pose, Skeleton},
+};
 use crate::math::{Affine3, Bounds3};
 
 /// Meshes placed together, each showing a sprite or none, as a model file holds them: loaded with
 /// [`Context::load_model`](crate::Context::load_model), or made of meshes with [`Model::new`], and
 /// drawn with [`Canvas3d::draw_model`](super::Canvas3d::draw_model).
+///
+/// One loaded from a file with a skin or an animation has the file's
+/// [skeleton](Model::skeleton) and [clips](Model::clips), and is drawn bent by a [`Pose`] with
+/// [`Canvas3d::draw_model_posed`](super::Canvas3d::draw_model_posed).
 ///
 /// Cloning is cheap; clones share the same meshes and textures.
 #[derive(Clone)]
@@ -21,6 +28,10 @@ struct ModelInner {
     bounds: Option<Bounds3>,
     triangles: u32,
     files: Vec<PathBuf>,
+    /// The nodes of the file it was read from, if the file has a skin or an animation.
+    skeleton: Option<Skeleton>,
+    /// The file's animations, in its order.
+    clips: Vec<ModelClip>,
 }
 
 /// A mesh of a [`Model`]: where it is in the model, the sprite it shows, if any, whether both its
@@ -51,6 +62,11 @@ pub struct ModelPart {
     /// [`Canvas3d::draw_part`](super::Canvas3d::draw_part) in whatever color it's handed. White
     /// for a material with none, which shows the mesh's own colors.
     pub color: Color,
+    /// How a [`Pose`] moves it, as [`Canvas3d::draw_part_posed`](super::Canvas3d::draw_part_posed)
+    /// draws it: a skinned mesh by its joints, and another whole, by the node that places it.
+    /// `None`, as for every part of a model whose file has no skeleton, stays where `transform`
+    /// puts it whatever the pose.
+    pub binding: Option<Binding>,
 }
 
 impl ModelPart {
@@ -69,23 +85,66 @@ impl ModelPart {
             node: None,
             material: None,
             color: Color::WHITE,
+            binding: None,
         }
     }
+
+    /// Adds to `boxes` the boxes round it in the model as `pose` has it, before the model is
+    /// placed where it's drawn: for a skinned mesh, one round what each joint moves of it, a
+    /// limb at a time, and for any other, the one round it where the pose puts it. For picking
+    /// what's under the cursor of a posed model, whose own box
+    /// ([`Model::bounds`]) is where it stood at rest: place the boxes as the model is drawn
+    /// and try each with [`Ray::hit_box`](super::Ray::hit_box). A skinned mesh's corners are
+    /// each within the boxes of the joints they follow, so the mesh is within them all.
+    pub fn posed_boxes(&self, pose: &Pose, boxes: &mut Vec<Bounds3>) {
+        let placed = |node| pose.placed(node);
+        let binding = self.binding.as_ref();
+        if let Some(at) = binding.and_then(|binding| binding.node_placed(pose, placed)) {
+            boxes.extend(self.mesh.bounds().map(|bounds| bounds.transformed(&at)));
+        } else if let Some(binding) = binding.filter(|binding| self.follows(binding)) {
+            JOINTS.with_borrow_mut(|joints| {
+                joints.clear();
+                binding.push_joints(pose, placed, joints);
+                binding.push_boxes(joints, boxes);
+            });
+        } else {
+            let bounds = self.mesh.bounds();
+            boxes.extend(bounds.map(|bounds| bounds.transformed(&self.transform)));
+        }
+    }
+
+    /// Whether its mesh can be drawn bent by the joints of `binding`, a skinned mesh's: it's
+    /// skinned, and follows no joint the skin lacks. Not so for a part a game made of one
+    /// part's binding and another's mesh.
+    pub(crate) fn follows(&self, binding: &Binding) -> bool {
+        let needed = self.mesh.joints_needed() as usize;
+        binding
+            .skin()
+            .is_some_and(|(_, joints)| needed > 0 && needed <= joints)
+    }
+}
+
+thread_local! {
+    /// Room to work a part's joints out in, for its boxes.
+    static JOINTS: RefCell<Vec<JointRows>> = const { RefCell::new(Vec::new()) };
 }
 
 impl Model {
     /// A model of `parts`, drawn in order. It has no [nodes](Model::node) but those a model
     /// file names.
     pub fn new(parts: Vec<ModelPart>) -> Self {
-        Self::read_from(parts, Vec::new(), Vec::new())
+        Self::read_from(parts, Vec::new(), Vec::new(), None, Vec::new())
     }
 
     /// A model of `parts`, read from a model file with the named `nodes` its scene reaches, in
-    /// that order, and the `files` beside it.
+    /// that order, the `files` beside it, and its `skeleton` and `clips`, if it has a skin or
+    /// an animation.
     pub(crate) fn read_from(
         parts: Vec<ModelPart>,
         nodes: Vec<(Arc<str>, Affine3)>,
         files: Vec<PathBuf>,
+        skeleton: Option<Skeleton>,
+        clips: Vec<ModelClip>,
     ) -> Self {
         let bounds = parts
             .iter()
@@ -99,8 +158,58 @@ impl Model {
                 bounds,
                 triangles,
                 files,
+                skeleton,
+                clips,
             }),
         }
+    }
+
+    /// The nodes of the file it was read from, each in its parent, if the file has a skin or
+    /// an animation: what a [`Pose`] it's drawn by is a pose of. [`Skeleton::rest`] makes one.
+    /// `None` for a file with neither, and for a model made with [`Model::new`].
+    pub fn skeleton(&self) -> Option<&Skeleton> {
+        self.inner.skeleton.as_ref()
+    }
+
+    /// Its file's animations, in the file's order.
+    pub fn clips(&self) -> &[ModelClip] {
+        &self.inner.clips
+    }
+
+    /// Its file's animation named `name`, the first of the name, if it has one.
+    pub fn clip(&self, name: &str) -> Option<&ModelClip> {
+        self.inner.clips.iter().find(|clip| clip.name() == name)
+    }
+
+    /// The names of the nodes its skinned parts' joints are, each once, in the order its parts
+    /// come to them. A pose of another model's skeleton moves the joints that skeleton has
+    /// nodes named as, and leaves the rest where this model's file has them: so a game that
+    /// draws it on another's pose, a garment on its wearer, checks the wearer's
+    /// [skeleton](Model::skeleton) [has](Skeleton::find) them all.
+    pub fn joints(&self) -> Vec<&str> {
+        let mut names = Vec::new();
+        let bindings = self
+            .inner
+            .parts
+            .iter()
+            .filter_map(|part| part.binding.as_ref());
+        for name in bindings.flat_map(Binding::joint_names) {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        names
+    }
+
+    /// The box its parts take up in `pose`, placed in it: where it's drawn by
+    /// [`Canvas3d::draw_model_posed`](super::Canvas3d::draw_model_posed), before it's placed.
+    /// `None` if its parts have no vertices.
+    pub fn posed_bounds(&self, pose: &Pose) -> Option<Bounds3> {
+        let mut boxes = Vec::new();
+        for part in &self.inner.parts {
+            part.posed_boxes(pose, &mut boxes);
+        }
+        boxes.into_iter().reduce(Bounds3::union)
     }
 
     /// Where the model file's node named `name` is in the model, with every node above it

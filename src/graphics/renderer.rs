@@ -14,21 +14,24 @@ use super::{
     Blend, Color, Light, Mesh, MeshData, Projection, SunShadows, Texture,
     camera3d::{self, Basis, Mat4},
     canvas::{Batch, Canvas, Vertex},
-    mesh::GpuVertex,
-    mesh_buffers::MeshBuffers,
+    mesh::{GpuVertex, SkinVertex},
+    mesh_buffers::{ArenaBuffers, MeshBuffers},
+    pose::JointRows,
     view3d::{
         Instance, MapSight, MeshDraw, MeshOrder, Segment3d, lights_of, placed_box, shadows_of,
     },
 };
 #[cfg(feature = "models")]
 use super::{WeakTexture, model_file::TextureKey};
-use crate::math::{Affine3, Rect, normalize3, scale3};
+use crate::math::{Rect, normalize3, scale3};
 
 /// Initial GPU buffer room, in quads. Buffers grow as needed.
 const INITIAL_QUADS: u32 = 1024;
 /// Initial GPU buffer room, in meshes drawn and in 3D views. Buffers grow as needed.
 const INITIAL_MESHES: u64 = 64;
 const INITIAL_VIEWS: u64 = 4;
+/// Initial GPU buffer room, in joints of meshes drawn bent by a pose. It grows as needed.
+const INITIAL_JOINTS: u64 = 256;
 /// How many textures of model files are kept track of at least before those no model holds are
 /// let go of.
 #[cfg(feature = "models")]
@@ -193,14 +196,42 @@ pub(crate) struct Renderer {
     viewports: Vec<Option<Viewport>>,
 }
 
-/// What draws the meshes of 3D views.
-struct MeshRenderer {
+/// The pipelines that draw a view's meshes and its shadow maps: meshes as they are, or skinned
+/// ones bent by a pose.
+struct MeshPipelines {
     /// For meshes showing only the side their triangles face, then for double-sided ones, each
     /// as they are, then mirrored, whose triangles wind the other way.
-    pipelines: [[wgpu::RenderPipeline; 2]; 2],
+    opaque: [[wgpu::RenderPipeline; 2]; 2],
     /// For blended draws, as they are and then mirrored, in each of [`Blend::ALL`]: showing
     /// both sides, tested against the view's depth and not writing it.
     blended: [[wgpu::RenderPipeline; 4]; 2],
+    /// Draws meshes into a shadow map: every side of them, and no colors.
+    shadow: wgpu::RenderPipeline,
+    /// The same into a sun's shadow map, where what's nearer the sun than the map begins is
+    /// drawn where it begins.
+    sun: wgpu::RenderPipeline,
+}
+
+/// What draws skinned meshes bent by a pose, made when a frame first draws one, so a game
+/// that draws none holds none of it, and needs nothing of its GPU for it.
+struct Posed {
+    pipelines: MeshPipelines,
+    layout: wgpu::BindGroupLayout,
+    /// The frame's joints, the canvas's `joints`, three rows each.
+    buffer: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+}
+
+/// What draws the meshes of 3D views.
+struct MeshRenderer {
+    /// For meshes as they are.
+    plain: MeshPipelines,
+    /// For skinned meshes bent by a pose, once one has been drawn.
+    posed: Option<Posed>,
+    /// What those are made of.
+    shaders: [wgpu::ShaderModule; 2],
+    texture_layout: wgpu::BindGroupLayout,
+    target_format: wgpu::TextureFormat,
     /// For a view's sky: one triangle over the view, at the far end of its depth, where nothing
     /// is nearer, writing no depth.
     sky: wgpu::RenderPipeline,
@@ -215,8 +246,8 @@ struct MeshRenderer {
     depth_textures: Vec<DepthTexture>,
     /// What every mesh's corners and triangles are in.
     buffers: MeshBuffers,
-    /// Each of their arenas' vertex and index buffers, as a frame draws them.
-    arenas: Vec<[wgpu::Buffer; 2]>,
+    /// Each of their arenas' buffers, as a frame draws them.
+    arenas: Vec<ArenaBuffers>,
     /// The quad billboards are drawn as.
     billboard: Mesh,
     /// Each view's [`ViewUniform`], as they're uploaded.
@@ -241,11 +272,6 @@ struct MeshRenderer {
     lights: Vec<u32>,
     /// Which of those have shadows, and the first shadow map of each.
     shadowed: Vec<(u32, u32)>,
-    /// Draws meshes into a shadow map: every side of them, and no colors.
-    shadow_pipeline: wgpu::RenderPipeline,
-    /// The same into a sun's shadow map, where what's nearer the sun than the map begins is
-    /// drawn where it begins.
-    sun_pipeline: wgpu::RenderPipeline,
     shadow_layout: wgpu::BindGroupLayout,
     /// What maps the world onto each shadow map drawn this frame, the views' in turn, a view's
     /// lights' and then its sun's, `shadow_stride` bytes apart.
@@ -406,23 +432,26 @@ impl Casters {
             let Some(mesh) = draw.mesh.as_ref().filter(|_| draw.casts_shadow) else {
                 continue;
             };
-            // A mesh written since it was made was measured as it was drawn, by its view's sight.
-            let boxes = mesh.bounds().map(|bounds| {
-                let first = self.boxes.len() as u32;
-                let Range { start, end } = run.instances.clone();
-                let these = &instances[(start - offset) as usize..(end - offset) as usize];
+            let Range { start, end } = run.instances.clone();
+            let these = &instances[(start - offset) as usize..(end - offset) as usize];
+            let first = self.boxes.len() as u32;
+            let boxes = if draw.posed {
+                // Bent by a pose, each is in the box its instance holds, not its mesh's. One
+                // with no box is taken in, as one whose box isn't numbers.
                 self.boxes.extend(these.iter().map(|instance| {
-                    let [x_axis, y_axis, z_axis, translation] = instance.model;
-                    let transform = Affine3 {
-                        x_axis,
-                        y_axis,
-                        z_axis,
-                        translation,
-                    };
-                    placed_box(&bounds, &transform)
+                    let bounds = instance.posed_bounds()?;
+                    placed_box(&bounds, &instance.transform())
                 }));
-                first
-            });
+                Some(first)
+            } else {
+                // A mesh written since it was made was measured as it was drawn, by its
+                // view's sight.
+                mesh.bounds().map(|bounds| {
+                    let placed = |instance: &Instance| placed_box(&bounds, &instance.transform());
+                    self.boxes.extend(these.iter().map(placed));
+                    first
+                })
+            };
             self.calls.push(CasterCall {
                 instances: run.instances.clone(),
                 draw: run.draw,
@@ -1000,116 +1029,7 @@ impl MeshRenderer {
                 },
             ],
         });
-        // A mesh's texture, then the texture its emission is multiplied by.
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("mesh"),
-            bind_group_layouts: &[
-                Some(&views_layout),
-                Some(texture_layout),
-                Some(texture_layout),
-            ],
-            immediate_size: 0,
-        });
-        let vertex_attributes = wgpu::vertex_attr_array![
-            0 => Float32x3,
-            1 => Float32x3,
-            2 => Float32x2,
-            3 => Unorm8x4,
-        ];
-        let instance_attributes = wgpu::vertex_attr_array![
-            4 => Float32x3,
-            5 => Float32x3,
-            6 => Float32x3,
-            7 => Float32x3,
-            8 => Float32x3,
-            9 => Float32x3,
-            10 => Float32x3,
-            11 => Float32x4,
-            12 => Unorm8x4,
-            13 => Unorm8x4,
-            14 => Unorm8x4,
-        ];
-        let buffers = [
-            Some(wgpu::VertexBufferLayout {
-                array_stride: size_of::<GpuVertex>() as u64,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &vertex_attributes,
-            }),
-            Some(wgpu::VertexBufferLayout {
-                array_stride: size_of::<Instance>() as u64,
-                step_mode: wgpu::VertexStepMode::Instance,
-                attributes: &instance_attributes,
-            }),
-        ];
-        // Opaque meshes write the depth they're at; blended ones are only hidden by it, so what's
-        // behind a blended one still shows through it, and blend premultiplied colors from
-        // `fs_blended`.
-        let pipeline = |front_face, cull_mode, blend: Option<Blend>| {
-            // What a blended pixel fades to in fog: see `fades_to` in `mesh.wgsl`.
-            let fades_to = match blend {
-                Some(Blend::Add | Blend::Screen) => 1.0,
-                Some(Blend::Multiply) => 2.0,
-                _ => 0.0,
-            };
-            let constants = [("fades_to", fades_to)];
-            let fragment_options = wgpu::PipelineCompilationOptions {
-                constants: if blend.is_some() { &constants } else { &[] },
-                ..Default::default()
-            };
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(if blend.is_some() {
-                    "blended mesh"
-                } else {
-                    "mesh"
-                }),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_main"),
-                    compilation_options: Default::default(),
-                    buffers: &buffers,
-                },
-                primitive: wgpu::PrimitiveState {
-                    front_face,
-                    cull_mode,
-                    ..Default::default()
-                },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: DEPTH_FORMAT,
-                    depth_write_enabled: Some(blend.is_none()),
-                    depth_compare: Some(wgpu::CompareFunction::Less),
-                    stencil: wgpu::StencilState::default(),
-                    bias: wgpu::DepthBiasState::default(),
-                }),
-                multisample: wgpu::MultisampleState::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some(if blend.is_some() {
-                        "fs_blended"
-                    } else {
-                        "fs_main"
-                    }),
-                    compilation_options: fragment_options,
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: target_format,
-                        blend: blend.map(Blend::state),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-        // Mirrored meshes' triangles face the other way round their corners, which also tells
-        // the shader which side of a double-sided mesh shows.
-        let pipelines = [Some(wgpu::Face::Back), None].map(|cull_mode| {
-            [wgpu::FrontFace::Ccw, wgpu::FrontFace::Cw]
-                .map(|front| pipeline(front, cull_mode, None))
-        });
-        // A blended mesh shows both its sides, and which is its front still tells the shader
-        // which way it faces the light, so a mirrored one winds the other way here too.
-        let blended = [wgpu::FrontFace::Ccw, wgpu::FrontFace::Cw]
-            .map(|front| Blend::ALL.map(|blend| pipeline(front, None, Some(blend))));
+
         // The sky is drawn after the view's opaque meshes, where the depth is still as cleared,
         // the far end, which its triangle is at: so only pixels nothing hides work it out. It
         // reads only the view's uniform, so a view with nothing in it needs no texture bound.
@@ -1164,44 +1084,9 @@ impl MeshRenderer {
                 count: None,
             }],
         });
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("shadow map"),
-            bind_group_layouts: &[Some(&shadow_layout), Some(texture_layout)],
-            immediate_size: 0,
-        });
-        // Whichever side of a mesh faces the light shades what's behind it, so nothing is culled.
-        // What keeps a surface from shading itself is in `mesh.wgsl`, where the map is read.
-        let shadow_pipeline = |entry_point| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("shadow map"),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState {
-                    module: &shadow_shader,
-                    entry_point: Some(entry_point),
-                    compilation_options: Default::default(),
-                    buffers: &buffers,
-                },
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: DEPTH_FORMAT,
-                    depth_write_enabled: Some(true),
-                    depth_compare: Some(wgpu::CompareFunction::Less),
-                    stencil: wgpu::StencilState::default(),
-                    bias: wgpu::DepthBiasState::default(),
-                }),
-                multisample: wgpu::MultisampleState::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &shadow_shader,
-                    entry_point: Some("fs_main"),
-                    compilation_options: Default::default(),
-                    targets: &[],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-        let sun_pipeline = shadow_pipeline("vs_sun");
-        let shadow_pipeline = shadow_pipeline("vs_main");
+        let shaders = [shader, shadow_shader];
+        let layouts = [&views_layout, &shadow_layout, texture_layout];
+        let plain = MeshPipelines::new(device, &shaders, layouts, None, target_format);
         let shadow_maps = ShadowMaps::new(device, 1, 1);
         let sun_map = sun_map_texture(device, 1);
         let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -1247,8 +1132,11 @@ impl MeshRenderer {
         let billboard = Mesh::new(&buffers, &MeshData::billboard()).expect("a quad can be drawn");
         debug_assert_eq!(billboard.arena(), 0);
         Self {
-            pipelines,
-            blended,
+            plain,
+            posed: None,
+            shaders,
+            texture_layout: texture_layout.clone(),
+            target_format,
             sky,
             views_layout,
             views_buffer,
@@ -1269,8 +1157,6 @@ impl MeshRenderer {
             view_shadow_runs: Vec::new(),
             lights: Vec::new(),
             shadowed: Vec::new(),
-            shadow_pipeline,
-            sun_pipeline,
             shadow_layout,
             shadow_buffer,
             shadow_bind_group,
@@ -1526,6 +1412,25 @@ impl MeshRenderer {
             }
             offset += more.len() as u64;
         }
+        // The joints of what's drawn bent by a pose, and what draws it, made the first time.
+        if !canvas.joints.is_empty() {
+            let (shaders, format) = (&self.shaders, self.target_format);
+            let layouts = [
+                &self.views_layout,
+                &self.shadow_layout,
+                &self.texture_layout,
+            ];
+            let posed = self
+                .posed
+                .get_or_insert_with(|| Posed::new(device, shaders, layouts, format));
+            let joints: &[u8] = bytemuck::cast_slice(&canvas.joints);
+            let size = posed.buffer.size();
+            ensure_capacity(device, &mut posed.buffer, "joints", joints.len());
+            if posed.buffer.size() != size {
+                posed.bind_group = joints_bind_group(device, &posed.layout, &posed.buffer);
+            }
+            queue.write_buffer(&posed.buffer, 0, joints);
+        }
         // Meshes written since a frame last drew them get their vertices, each once.
         let drawn = self
             .runs
@@ -1567,9 +1472,13 @@ impl MeshRenderer {
             }
             let mesh = draw.mesh.as_ref().unwrap_or(&self.billboard);
             if *bound_arena != Some(mesh.arena()) {
-                let [vertices, indices] = &self.arenas[mesh.arena() as usize];
-                pass.set_vertex_buffer(0, vertices.slice(..));
-                pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+                let arena = &self.arenas[mesh.arena() as usize];
+                pass.set_vertex_buffer(0, arena.vertices.slice(..));
+                pass.set_index_buffer(arena.indices.slice(..), wgpu::IndexFormat::Uint32);
+                // Its corners' joints and weights, which only a mesh bent by a pose reads.
+                if let Some(skin) = &arena.skin {
+                    pass.set_vertex_buffer(2, skin.slice(..));
+                }
                 *bound_arena = Some(mesh.arena());
             }
             for run in these {
@@ -1648,20 +1557,30 @@ impl MeshRenderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(if of_sun {
-                &self.sun_pipeline
-            } else {
-                &self.shadow_pipeline
-            });
             let offset = (u64::from(map) * self.shadow_stride) as u32;
             pass.set_bind_group(0, &self.shadow_bind_group, &[offset]);
             pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
-            let (mut bound, mut arena) = (None, None);
+            let (mut bound, mut arena, mut pipeline) = (None, None, None);
             // Meshes that cast shadows, which a call's draws all do or don't, as they look
             // alike.
             let mut bind = |pass: &mut wgpu::RenderPass, draw: &MeshDraw| {
                 if draw.mesh.is_none() || !draw.casts_shadow {
                     return false;
+                }
+                if pipeline != Some(draw.posed) {
+                    let pipelines = match self.posed.as_ref().filter(|_| draw.posed) {
+                        Some(posed) => {
+                            pass.set_bind_group(2, &posed.bind_group, &[]);
+                            &posed.pipelines
+                        }
+                        None => &self.plain,
+                    };
+                    pass.set_pipeline(if of_sun {
+                        &pipelines.sun
+                    } else {
+                        &pipelines.shadow
+                    });
+                    pipeline = Some(draw.posed);
                 }
                 let texture = draw.texture.as_ref().unwrap_or(white);
                 if bound != Some(texture.id()) {
@@ -1734,16 +1653,23 @@ impl MeshRenderer {
                 draw_sky(pass);
                 (sky, pipeline, bound) = (false, None, None);
             }
-            let wanted = (draw.double_sided, draw.mirrored, draw.blend);
+            let wanted = (draw.double_sided, draw.mirrored, draw.blend, draw.posed);
             if pipeline != Some(wanted) {
+                let pipelines = match self.posed.as_ref().filter(|_| draw.posed) {
+                    Some(posed) => {
+                        pass.set_bind_group(3, &posed.bind_group, &[]);
+                        &posed.pipelines
+                    }
+                    None => &self.plain,
+                };
                 match draw.blend {
                     Some(blend) => {
                         let index = Blend::ALL.iter().position(|&b| b == blend).unwrap_or(0);
-                        pass.set_pipeline(&self.blended[usize::from(draw.mirrored)][index]);
+                        pass.set_pipeline(&pipelines.blended[usize::from(draw.mirrored)][index]);
                     }
                     None => {
                         let [sides, winding] = [draw.double_sided, draw.mirrored].map(usize::from);
-                        pass.set_pipeline(&self.pipelines[sides][winding]);
+                        pass.set_pipeline(&pipelines.opaque[sides][winding]);
                     }
                 }
                 pipeline = Some(wanted);
@@ -1763,6 +1689,263 @@ impl MeshRenderer {
             draw_sky(&mut pass);
         }
     }
+}
+
+impl MeshPipelines {
+    /// The pipelines for meshes as they are, of the mesh shader and the shadow maps' and the
+    /// layouts of a view, a shadow map and a texture; or with `joints`, the layout of a
+    /// frame's joints, those for skinned meshes bent by a pose, which each shader's `vs_posed`
+    /// places.
+    fn new(
+        device: &wgpu::Device,
+        [shader, shadow_shader]: &[wgpu::ShaderModule; 2],
+        [views_layout, shadow_layout, texture_layout]: [&wgpu::BindGroupLayout; 3],
+        joints: Option<&wgpu::BindGroupLayout>,
+        target_format: wgpu::TextureFormat,
+    ) -> Self {
+        use wgpu::VertexFormat::{Float32x3, Float32x4, Uint8x4, Uint32, Unorm8x4};
+        let groups = usize::from(joints.is_some());
+        // A mesh's texture, then the texture its emission is multiplied by, then the joints.
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("mesh"),
+            bind_group_layouts: &[
+                Some(views_layout),
+                Some(texture_layout),
+                Some(texture_layout),
+                joints,
+            ][..3 + groups],
+            immediate_size: 0,
+        });
+        let vertex_attributes = wgpu::vertex_attr_array![
+            0 => Float32x3,
+            1 => Float32x3,
+            2 => Float32x2,
+            3 => Unorm8x4,
+        ];
+        let instance_attributes = wgpu::vertex_attr_array![
+            4 => Float32x3,
+            5 => Float32x3,
+            6 => Float32x3,
+            7 => Float32x3,
+            8 => Float32x3,
+            9 => Float32x3,
+            10 => Float32x3,
+            11 => Float32x4,
+            12 => Unorm8x4,
+            13 => Unorm8x4,
+            14 => Unorm8x4,
+        ];
+        // The instance of a mesh bent by a pose has where its joints begin in place of what
+        // moves its normals ([`Instance::posed`]), and its corners have their joints and
+        // weights beside them: fifteen attributes, of the sixteen a device is sure to take.
+        let attribute = |offset, shader_location, format| wgpu::VertexAttribute {
+            format,
+            offset,
+            shader_location,
+        };
+        let posed_attributes = [
+            attribute(0, 4, Float32x3),
+            attribute(12, 5, Float32x3),
+            attribute(24, 6, Float32x3),
+            attribute(36, 7, Float32x3),
+            attribute(48, 8, Uint32),
+            attribute(84, 11, Float32x4),
+            attribute(100, 12, Unorm8x4),
+            attribute(104, 13, Unorm8x4),
+            attribute(108, 14, Unorm8x4),
+        ];
+        let skin_attributes = [attribute(0, 9, Uint8x4), attribute(4, 10, Unorm8x4)];
+        let vertices = wgpu::VertexBufferLayout {
+            array_stride: size_of::<GpuVertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &vertex_attributes,
+        };
+        let instances = wgpu::VertexBufferLayout {
+            array_stride: size_of::<Instance>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &instance_attributes,
+        };
+        let posed_instances = wgpu::VertexBufferLayout {
+            attributes: &posed_attributes,
+            ..instances.clone()
+        };
+        let skin = wgpu::VertexBufferLayout {
+            array_stride: size_of::<SkinVertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &skin_attributes,
+        };
+        let plain = [Some(vertices.clone()), Some(instances)];
+        let posed = [Some(vertices), Some(posed_instances), Some(skin)];
+        let buffers: &[Option<wgpu::VertexBufferLayout>] =
+            if joints.is_some() { &posed } else { &plain };
+        let [vs, vs_sun] = if joints.is_some() {
+            ["vs_posed", "vs_posed_sun"]
+        } else {
+            ["vs_main", "vs_sun"]
+        };
+        // Opaque meshes write the depth they're at; blended ones are only hidden by it, so what's
+        // behind a blended one still shows through it, and blend premultiplied colors from
+        // `fs_blended`.
+        let pipeline = |front_face, cull_mode, blend: Option<Blend>| {
+            // What a blended pixel fades to in fog: see `fades_to` in `mesh.wgsl`.
+            let fades_to = match blend {
+                Some(Blend::Add | Blend::Screen) => 1.0,
+                Some(Blend::Multiply) => 2.0,
+                _ => 0.0,
+            };
+            let constants = [("fades_to", fades_to)];
+            let fragment_options = wgpu::PipelineCompilationOptions {
+                constants: if blend.is_some() { &constants } else { &[] },
+                ..Default::default()
+            };
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(if blend.is_some() {
+                    "blended mesh"
+                } else {
+                    "mesh"
+                }),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: shader,
+                    entry_point: Some(vs),
+                    compilation_options: Default::default(),
+                    buffers,
+                },
+                primitive: wgpu::PrimitiveState {
+                    front_face,
+                    cull_mode,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(blend.is_none()),
+                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: shader,
+                    entry_point: Some(if blend.is_some() {
+                        "fs_blended"
+                    } else {
+                        "fs_main"
+                    }),
+                    compilation_options: fragment_options,
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: target_format,
+                        blend: blend.map(Blend::state),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        // Mirrored meshes' triangles face the other way round their corners, which also tells
+        // the shader which side of a double-sided mesh shows.
+        let opaque = [Some(wgpu::Face::Back), None].map(|cull_mode| {
+            [wgpu::FrontFace::Ccw, wgpu::FrontFace::Cw]
+                .map(|front| pipeline(front, cull_mode, None))
+        });
+        // A blended mesh shows both its sides, and which is its front still tells the shader
+        // which way it faces the light, so a mirrored one winds the other way here too.
+        let blended = [wgpu::FrontFace::Ccw, wgpu::FrontFace::Cw]
+            .map(|front| Blend::ALL.map(|blend| pipeline(front, None, Some(blend))));
+
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("shadow map"),
+            bind_group_layouts: &[Some(shadow_layout), Some(texture_layout), joints][..2 + groups],
+            immediate_size: 0,
+        });
+        // Whichever side of a mesh faces the light shades what's behind it, so nothing is culled.
+        // What keeps a surface from shading itself is in `mesh.wgsl`, where the map is read.
+        let shadow_pipeline = |entry_point| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("shadow map"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: shadow_shader,
+                    entry_point: Some(entry_point),
+                    compilation_options: Default::default(),
+                    buffers,
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: shadow_shader,
+                    entry_point: Some("fs_main"),
+                    compilation_options: Default::default(),
+                    targets: &[],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        Self {
+            opaque,
+            blended,
+            shadow: shadow_pipeline(vs),
+            sun: shadow_pipeline(vs_sun),
+        }
+    }
+}
+
+impl Posed {
+    /// What draws skinned meshes bent by a pose, of the mesh shader and the shadow maps' and
+    /// the layouts of a view, a shadow map and a texture, onto targets of `target_format`.
+    fn new(
+        device: &wgpu::Device,
+        shaders: &[wgpu::ShaderModule; 2],
+        layouts: [&wgpu::BindGroupLayout; 3],
+        target_format: wgpu::TextureFormat,
+    ) -> Self {
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("joints"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: NonZeroU64::new(size_of::<[f32; 4]>() as u64),
+                },
+                count: None,
+            }],
+        });
+        let pipelines = MeshPipelines::new(device, shaders, layouts, Some(&layout), target_format);
+        let size = size_of::<JointRows>() as u64 * INITIAL_JOINTS;
+        let buffer = create_buffer(device, "joints", wgpu::BufferUsages::STORAGE, size);
+        let bind_group = joints_bind_group(device, &layout, &buffer);
+        Self {
+            pipelines,
+            layout,
+            buffer,
+            bind_group,
+        }
+    }
+}
+
+fn joints_bind_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    buffer: &wgpu::Buffer,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("joints"),
+        layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: buffer.as_entire_binding(),
+        }],
+    })
 }
 
 fn views_bind_group(

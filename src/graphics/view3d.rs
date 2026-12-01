@@ -10,6 +10,7 @@ use super::{
     Align, Blend, Camera3d, Canvas, Color, Font, Mesh, Model, ModelPart, Projection, Ray, Sprite,
     Texture,
     camera3d::{Basis, Mat4},
+    pose::Pose,
 };
 use crate::{
     math::{Affine3, Bounds3, Rect, add3, cross3, dot3, normalize3, scale3, sub3},
@@ -1103,6 +1104,96 @@ impl Canvas3d<'_> {
         self.draw_part_in(part, transform, color, None);
     }
 
+    /// Draws `model` as [`draw_model`](Self::draw_model) does, but bent by `pose`, a pose of
+    /// its [skeleton](Model::skeleton): each skinned part's corners where the joints they
+    /// follow put them, and each other part where the pose puts the node that places it. The
+    /// model is then placed by `transform`. A part with no [binding](ModelPart::binding), as
+    /// every part of a model whose file has no skeleton, is drawn as `draw_model` draws it.
+    ///
+    /// A pose of another model's skeleton draws it too, each of its joints where that
+    /// skeleton's node of its name stands, and those it has no node for as the model's own file
+    /// has them: a garment made on its wearer's skeleton is drawn on the wearer's pose, with
+    /// the transform the wearer is drawn with.
+    ///
+    /// Posed parts are lit, cast shadows and blend as others do, and copies of one part, each
+    /// in a pose of its own, are one draw call. A part out of sight is left out, by the box
+    /// round where its joints put it ([`ModelPart::posed_boxes`]).
+    pub fn draw_model_posed(
+        &mut self,
+        model: &Model,
+        pose: &Pose,
+        transform: Affine3,
+        tint: Color,
+    ) {
+        for part in model.parts() {
+            self.draw_part_posed(part, pose, transform, part.color.times(tint));
+        }
+    }
+
+    /// Draws one part of a model as [`draw_model_posed`](Self::draw_model_posed) draws each
+    /// of them, bent by `pose`, but in `color` where that draws it in its material's, as
+    /// [`draw_part`](Self::draw_part) does of a model drawn as modelled: so a game leaves out
+    /// what a character doesn't wear, and recolors what it does.
+    ///
+    /// Parts drawn one after another by one pose share what the view works out of it, so draw
+    /// each character's parts together.
+    pub fn draw_part_posed(
+        &mut self,
+        part: &ModelPart,
+        pose: &Pose,
+        transform: Affine3,
+        color: Color,
+    ) {
+        let Some(binding) = &part.binding else {
+            return self.draw_part_in(part, transform, color, None);
+        };
+        let canvas = &mut *self.canvas;
+        canvas.posing.set(pose);
+        let placed = canvas.posing.placed();
+        // A mesh with no skin goes whole where the pose puts its node.
+        if let Some(at) = binding.node_placed(pose, |node| placed[node]) {
+            let colors = Colors::of(part, color);
+            let (sprite, sides) = (part.sprite.as_ref(), part.double_sided);
+            return self.draw_sides(&part.mesh, transform * at, sprite, colors, sides, None);
+        }
+        let joints = canvas.posing.joints_of(binding, pose, &mut canvas.joints);
+        let Some((first, count)) = joints.filter(|_| part.follows(binding)) else {
+            return self.draw_part_in(part, transform, color, None);
+        };
+        let bounds = binding.bounds(&canvas.joints[first as usize..][..count]);
+        let segment = canvas.segments.last_mut().expect("begin_3d adds one");
+        if part.mesh.index_count() == 0 {
+            return;
+        }
+        let mut how = How::of(segment);
+        if segment.blend.is_some() {
+            how.blend = segment.blend;
+            how.depth = segment.view.distance(transform.translation);
+            how.casts_shadow = false;
+        }
+        how.in_sight =
+            bounds.is_none_or(|bounds| segment.sight.sees_placed(&bounds, &transform) != Seen::Not);
+        if !how.in_sight && !how.casts_shadow {
+            segment.out_of_sight += 1;
+            return;
+        }
+        how.posed = true;
+        // Its joints and its box ride where another draw's normals' transform does: its
+        // normals are moved by its joints, in the shader.
+        let packed = Instance::posed(first, bounds);
+        let (sprite, sides) = (part.sprite.as_ref(), part.double_sided);
+        let colors = Colors::of(part, color);
+        self.push(
+            Some(&part.mesh),
+            transform,
+            packed,
+            sprite,
+            colors,
+            sides,
+            how,
+        );
+    }
+
     /// Draws `part` of a model placed by `transform`, its mesh's colors multiplied by `color`,
     /// unless it's out of sight and casts no shadow: as `in_sight` says of its whole model, or
     /// by its own box if that's `None`.
@@ -1115,11 +1206,7 @@ impl Canvas3d<'_> {
     ) {
         let placed = transform * part.transform;
         let sprite = part.sprite.as_ref();
-        let colors = Colors {
-            tint: color,
-            emission: part.emission,
-            emission_sprite: part.emission_sprite.as_ref(),
-        };
+        let colors = Colors::of(part, color);
         let sides = part.double_sided;
         self.draw_sides(&part.mesh, placed, sprite, colors, sides, in_sight);
     }
@@ -1477,6 +1564,7 @@ impl Canvas3d<'_> {
                 blend,
                 depth: view.distance(position),
                 in_sight: true,
+                posed: false,
             };
             self.push(mesh, transform, normal, sprite, colors, false, how);
         }
@@ -1554,6 +1642,7 @@ impl Canvas3d<'_> {
             casts_shadow,
             blend: how.blend,
             depth: how.depth,
+            posed: how.posed,
         });
     }
 
@@ -1619,9 +1708,21 @@ struct Colors<'a> {
     emission_sprite: Option<&'a Sprite>,
 }
 
+impl<'a> Colors<'a> {
+    /// Those of `part` drawn in `color`.
+    fn of(part: &'a ModelPart, color: Color) -> Self {
+        Self {
+            tint: color,
+            emission: part.emission,
+            emission_sprite: part.emission_sprite.as_ref(),
+        }
+    }
+}
+
 /// How a mesh drawn shows besides its colors: how much of them it shows whatever lights it,
 /// whether it casts shadows, how it blends, `None` for opaque, how far it is from the camera,
-/// which blended draws are ordered by, and whether any of it may be in sight.
+/// which blended draws are ordered by, whether any of it may be in sight, and whether it's bent
+/// by a pose.
 #[derive(Clone, Copy)]
 struct How {
     glow: Color,
@@ -1629,6 +1730,7 @@ struct How {
     blend: Option<Blend>,
     depth: f32,
     in_sight: bool,
+    posed: bool,
 }
 
 impl How {
@@ -1641,6 +1743,7 @@ impl How {
             blend: None,
             depth: 0.0,
             in_sight: true,
+            posed: false,
         }
     }
 }
@@ -1690,12 +1793,15 @@ pub(crate) struct MeshDraw {
     pub blend: Option<Blend>,
     /// How far it is from the camera, as [`View3d::distance`] says, for a blended draw.
     pub depth: f32,
+    /// Whether it's a skinned mesh bent by a pose, whose instance says where its joints are
+    /// ([`Instance::posed`]).
+    pub posed: bool,
 }
 
 impl MeshDraw {
     /// What it's drawn as: draws of the same kind, the same mesh showing the same textures drawn
-    /// the same way round and blended the same way, are drawn in one draw call, as instances of
-    /// one mesh.
+    /// the same way round and blended the same way, posed or not, are drawn in one draw call, as
+    /// instances of one mesh.
     fn kind(&self) -> DrawKind {
         DrawKind {
             mesh: self.mesh.as_ref().map_or(0, Mesh::id),
@@ -1705,6 +1811,7 @@ impl MeshDraw {
             double_sided: self.double_sided,
             casts_shadow: self.casts_shadow,
             blend: self.blend,
+            posed: self.posed,
         }
     }
 
@@ -1718,7 +1825,7 @@ impl MeshDraw {
 }
 
 /// The kind of a [`MeshDraw`]: its mesh's and textures' IDs, 0 for none, which way round it's
-/// drawn, whether it casts shadows, and how it blends.
+/// drawn, whether it casts shadows, how it blends, and whether a pose bends it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct DrawKind {
     mesh: usize,
@@ -1728,6 +1835,7 @@ struct DrawKind {
     double_sided: bool,
     casts_shadow: bool,
     blend: Option<Blend>,
+    posed: bool,
 }
 
 impl DrawKind {
@@ -1742,6 +1850,7 @@ impl DrawKind {
             double_sided: self.double_sided,
             casts_shadow: self.casts_shadow,
             blend: self.blend,
+            posed: self.posed,
         }
     }
 }
@@ -1759,6 +1868,7 @@ pub(crate) struct DrawLook {
     double_sided: bool,
     casts_shadow: bool,
     blend: Option<Blend>,
+    posed: bool,
 }
 
 /// The order a 3D view's meshes draw in: draws of a kind together, so each kind is one run of
@@ -2036,6 +2146,43 @@ pub(crate) struct Instance {
     pub emission: [u8; 4],
     /// How much of its own colors it shows whatever lights it, sRGB RGB and nothing.
     pub glow: [u8; 4],
+}
+
+impl Instance {
+    /// What the instance of a mesh bent by a pose has in place of `normal`, which its shader
+    /// works out from `model` and its joints: where its joints begin among the frame's, as the
+    /// bits of the first number, which the GPU reads as a whole one; then the corners of
+    /// `bounds`, the box round it as posed, before it's placed, and whether it has one, which
+    /// only [`posed_bounds`](Self::posed_bounds) reads.
+    pub fn posed(joints: u32, bounds: Option<Bounds3>) -> [[f32; 3]; 3] {
+        let (min, max) = bounds.map_or(([0.0; 3], [0.0; 3]), |bounds| (bounds.min, bounds.max));
+        let has = if bounds.is_some() { 1.0 } else { 0.0 };
+        [
+            [f32::from_bits(joints), min[0], min[1]],
+            [min[2], max[0], max[1]],
+            [max[2], has, 0.0],
+        ]
+    }
+
+    /// The box round a mesh bent by a pose, before it's placed, as its instance holds it.
+    pub fn posed_bounds(&self) -> Option<Bounds3> {
+        let [[_, a, b], [c, d, e], [f, has, _]] = self.normal;
+        (has == 1.0).then_some(Bounds3 {
+            min: [a, b, c],
+            max: [d, e, f],
+        })
+    }
+
+    /// The transform that places it.
+    pub fn transform(&self) -> Affine3 {
+        let [x_axis, y_axis, z_axis, translation] = self.model;
+        Affine3 {
+            x_axis,
+            y_axis,
+            z_axis,
+            translation,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2684,6 +2831,7 @@ mod tests {
             casts_shadow: false,
             blend: None,
             depth: 0.0,
+            posed: false,
         };
         let [a, b, c] = [(false, false), (true, false), (false, true)];
         let draws = [a, b, a, a, c, b].map(|(mirrored, sided)| draw(mirrored, sided));
@@ -2725,6 +2873,7 @@ mod tests {
             casts_shadow: false,
             blend: None,
             depth: 0.0,
+            posed: false,
         };
         // Three meshes, the first and the third showing one texture, the second another.
         let draws = [(0, 0), (1, 1), (2, 0), (0, 0), (1, 1)].map(draw);
@@ -2778,6 +2927,7 @@ mod tests {
             casts_shadow: false,
             blend,
             depth,
+            posed: false,
         };
         let normal = Some(Blend::Normal);
         let added = Some(Blend::Add);
@@ -2814,6 +2964,7 @@ mod tests {
             casts_shadow: kind & 4 != 0,
             blend,
             depth,
+            posed: false,
         };
         let mut draws: Vec<MeshDraw> = (0..200).map(|i| draw(i * 5 % 8, None, 0.0)).collect();
         let mut opaque = MeshOrder::default();
@@ -3553,6 +3704,116 @@ mod tests {
             !shaded.differs_by_at_most(200),
             "nothing casts a shadow: {shaded:?}"
         );
+    }
+
+    /// Rows of scarecrows on a floor, each bent by its sway at a time of its own and wearing a
+    /// hat drawn by its pose, and a row high behind the camera, out of sight, under a low sun
+    /// and three lamps that cast shadows: leaving out of the view, and of each shadow map,
+    /// those wholly outside by the boxes round where their joints put them leaves the same
+    /// frame as drawing them all everywhere, and draws fewer.
+    #[test]
+    #[cfg(feature = "models")]
+    fn leaving_posed_meshes_out_of_sight_and_out_of_shadow_maps_shows_the_same() {
+        use crate::{graphics::MeshData, headless::Headless};
+        let mut headless = Headless::new().expect("a GPU adapter is available");
+        let ctx = headless.context();
+        let models = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/models");
+        let scarecrow = ctx.load_model(format!("{models}/scarecrow.glb")).unwrap();
+        let hat = ctx
+            .load_model(format!("{models}/scarecrow_hat.glb"))
+            .unwrap();
+        let floor = ctx.create_mesh(&MeshData::plane([80.0, 80.0])).unwrap();
+        let sway = scarecrow.clip("Sway").unwrap().clone();
+        let skeleton = scarecrow.skeleton().unwrap().clone();
+        let camera = Camera3d::perspective([0.0, 14.0, 22.0], [0.0; 3], 0.8);
+        let view = View3d {
+            lighting: Lighting {
+                direction: [0.0, -1.0, -2.0],
+                shadows: Some(SunShadows::new(12.0)),
+                ..Lighting::default()
+            },
+            ..View3d::new(camera, Rect::new(0.0, 0.0, 160.0, 96.0))
+        };
+        let lamp = |light: Light| Light {
+            shadows: true,
+            ..light
+        };
+        let lamps = [
+            lamp(Light::point(
+                [-10.0, 4.0, -5.0],
+                Color::rgb8(0xff, 0xc0, 0x80),
+                9.0,
+            )),
+            lamp(Light::spot(
+                [8.0, 8.0, 0.0],
+                [0.0, -1.0, 0.0],
+                0.5,
+                Color::rgb8(0x80, 0xc0, 0xff),
+                12.0,
+            )),
+            lamp(Light::spot(
+                [0.0, 5.0, 10.0],
+                [0.0, -1.0, -0.3],
+                1.2,
+                Color::rgb8(0xc0, 0xff, 0xc0),
+                8.0,
+            )),
+        ];
+        // Each scarecrow is four parts, and its hat one.
+        const PARTS: u32 = (64 + 11) * 5;
+        let mut render = |leaves_out: bool| {
+            headless.context().renderer.begin_frame();
+            let mut counts = [0; 3];
+            let frame = headless
+                .render(160, 96, |canvas| {
+                    canvas.leaves_out = leaves_out;
+                    canvas.maps_leave_out = leaves_out;
+                    let mut world = canvas.begin_3d(view);
+                    for lamp in lamps {
+                        world.add_light(lamp);
+                    }
+                    world.draw_mesh(&floor, Affine3::IDENTITY, None, Color::WHITE);
+                    let mut pose = skeleton.rest();
+                    let mut stand = |world: &mut Canvas3d, at: [f32; 3], time: f32| {
+                        pose.sample(&sway, time);
+                        let placed = Affine3::from_translation(at) * Affine3::from_scale([2.5; 3]);
+                        world.draw_model_posed(&scarecrow, &pose, placed, Color::WHITE);
+                        world.draw_model_posed(&hat, &pose, placed, Color::WHITE);
+                    };
+                    // In an order that leaves some out between those taken in, as the blocks
+                    // of the test of meshes are.
+                    for step in 0..64 {
+                        let i = (step * 27 + 36) % 64;
+                        let at = [(i % 8) as f32 * 5.0 - 17.5, (i / 8) as f32 * 5.0 - 17.5];
+                        stand(&mut world, [at[0], 0.0, at[1]], i as f32 * 0.07);
+                    }
+                    // High behind the camera: the sun throws the middle ones' shadows forward
+                    // into sight.
+                    for i in 0..11 {
+                        let side = if i % 2 == 0 { 1.0 } else { -1.0 };
+                        let across = ((i + 1) / 2) as f32 * 6.0 * side;
+                        stand(&mut world, [across, 8.0, 26.0], i as f32 * 0.3);
+                    }
+                    let segment = &canvas.segments[0];
+                    let [seen, unseen] = [&segment.draws, &segment.shadow_draws].map(Range::len);
+                    counts = [seen as u32, unseen as u32, segment.out_of_sight];
+                    assert!(canvas.mesh_draws.iter().skip(1).all(|draw| draw.posed));
+                })
+                .unwrap();
+            (frame, counts, headless.context().renderer.shadow_meshes())
+        };
+        let (everything, [all, none, _], into_maps) = render(false);
+        assert_eq!([all, none], [1 + PARTS, 0], "nothing is left out");
+        assert_eq!(into_maps, 14 * (1 + PARTS), "every part into every map");
+        let (frame, [seen, unseen, left_out], drawn) = render(true);
+        assert!(
+            frame.compare(&everything, 0).differs_by_at_most(0),
+            "leaving posed meshes out changed the frame"
+        );
+        // Those behind the camera are out of sight, and cast shadows all the same.
+        assert_eq!(seen + unseen, 1 + PARTS);
+        assert!(unseen >= 11 * 5 && left_out == 0, "{unseen} unseen");
+        assert!(drawn > 0 && drawn * 3 < into_maps, "{drawn} of {into_maps}");
     }
 
     #[test]

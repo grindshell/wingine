@@ -2184,6 +2184,142 @@ fn models_parts_are_left_out_and_recolored() {
     );
 }
 
+/// Models bent by poses, under a sun that casts shadows: a scarecrow as it was modelled; one
+/// half a second into its sway, in the hat that is a model of its own made on the same bones
+/// and drawn by the wearer's pose; and one in that pose mixed halfway to its droop, hatted
+/// too. Each bent one's hand and hat are where the pose's joints put them, and its shadow
+/// falls where its bent arm shades the ground. A few pixels may differ, as for
+/// `meshes_textured`.
+#[test]
+#[cfg(feature = "models")]
+fn models_posed() {
+    use wingine::graphics::Pose;
+    let models = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/models");
+    let mut headless = headless();
+    let ctx = headless.context();
+    let scarecrow = ctx.load_model(format!("{models}/scarecrow.glb")).unwrap();
+    let hat = ctx
+        .load_model(format!("{models}/scarecrow_hat.glb"))
+        .unwrap();
+    let ground = ctx.create_mesh(&MeshData::plane([9.0, 5.0])).unwrap();
+    let skeleton = scarecrow.skeleton().expect("it has a skin").clone();
+    let [sway, droop] = ["Sway", "Droop"].map(|name| scarecrow.clip(name).unwrap().clone());
+    let rest = skeleton.rest();
+    let mut swaying = skeleton.rest();
+    swaying.sample(&sway, 0.5);
+    let mut drooping = skeleton.rest();
+    drooping.sample(&droop, 0.0);
+    let mut between = swaying.clone();
+    between.mix(&drooping, 0.5);
+
+    let camera = Camera3d::perspective([0.0, 2.4, 6.0], [0.0, 0.9, 0.0], 0.8);
+    // From behind and to the left, so shadows fall toward the camera, clear of what casts them.
+    let sunlit = Lighting {
+        direction: [0.3, -1.0, 0.5],
+        shadows: Some(SunShadows::new(6.0)),
+        ..Lighting::default()
+    };
+    let view = View3d {
+        lighting: sunlit,
+        ..View3d::new(camera, Rect::new(0.0, 0.0, 192.0, 96.0))
+    };
+    let at = |x: f32| Affine3::from_translation([x, 0.0, 0.0]);
+    let [left, middle, right] = [-2.0, 0.0, 2.0];
+    // The scarecrow on the left as modelled, or by `first`; then by `swaying` and by `between`,
+    // each in the hat if `hatted`; all casting shadows if `casts`.
+    let mut render = |lighting: Lighting, first: Option<&Pose>, hatted: bool, casts: bool| {
+        headless
+            .render(192, 96, |canvas| {
+                canvas.clear(Color::rgb8(0x10, 0x10, 0x18));
+                let mut world = canvas.begin_3d(View3d { lighting, ..view });
+                let floor = Color::rgb8(0x38, 0x48, 0x58);
+                world.draw_mesh(&ground, Affine3::IDENTITY, None, floor);
+                world.set_casts_shadow(casts);
+                match first {
+                    Some(pose) => world.draw_model_posed(&scarecrow, pose, at(left), Color::WHITE),
+                    None => world.draw_model(&scarecrow, at(left), Color::WHITE),
+                }
+                for (pose, x) in [(&swaying, middle), (&between, right)] {
+                    world.draw_model_posed(&scarecrow, pose, at(x), Color::WHITE);
+                    if hatted {
+                        world.draw_model_posed(&hat, pose, at(x), Color::WHITE);
+                    }
+                }
+            })
+            .unwrap()
+    };
+    let frame = render(sunlit, None, true, true);
+
+    // In the pose its file has it in at rest, a model shows as it does drawn as modelled.
+    let at_rest = render(sunlit, Some(&rest), true, true);
+    let apart = at_rest.compare(&frame, CHANNEL_TOLERANCE);
+    assert!(apart.differs_by_at_most(16), "at rest: {apart:?}");
+
+    // Where a joint puts a point of the model drawn at `x`: by where the pose has the joint,
+    // and where it was as the model was made, which is what binds a mesh Blender skinned.
+    let posed = |pose: &Pose, joint: &str, point: [f32; 3], x: f32| {
+        let bound = rest.node(joint).unwrap().inverse().unwrap();
+        (at(x) * pose.node(joint).unwrap() * bound).apply(point)
+    };
+    let pixel = |frame: &Image, point: [f32; 3]| {
+        let [x, y] = view.project(point).expect("it's in view");
+        frame.pixel(x as u32, y as u32)
+    };
+    let color_of = |model: &Model, material: &str| {
+        let made_of = |part: &&ModelPart| part.material.as_deref() == Some(material);
+        let color = model
+            .parts()
+            .iter()
+            .find(made_of)
+            .expect("its material")
+            .color;
+        [color.r, color.g, color.b, color.a].map(|channel| (channel * 255.0).round() as u8)
+    };
+    let near = |a: [u8; 4], b: [u8; 4]| (0..3).all(|i| a[i].abs_diff(b[i]) <= 3);
+    // With nothing shaded, each surface shows its material's color alone.
+    let flat = render(Lighting::UNLIT, None, true, false);
+    let bare = render(Lighting::UNLIT, None, false, false);
+    let (straw, felt) = (color_of(&scarecrow, "Straw"), color_of(&hat, "Hat"));
+    // The middle of its left hand, of straw, and of its hat's crown, as modelled.
+    let (hand, crown) = ([0.78, 1.26, 0.0], [0.0, 1.7, 0.0]);
+    assert!(
+        near(pixel(&flat, at(left).apply(hand)), straw),
+        "as modelled"
+    );
+    for (pose, x) in [(&swaying, middle), (&between, right)] {
+        let bent = posed(pose, "forearm.L", hand, x);
+        assert!(near(pixel(&flat, bent), straw), "its hand at {bent:?}");
+        let modelled = pixel(&flat, at(x).apply(hand));
+        assert!(!near(modelled, straw), "its hand has left where it was");
+        let worn = posed(pose, "head", crown, x);
+        assert!(near(pixel(&flat, worn), felt), "its hat at {worn:?}");
+        assert!(!near(pixel(&bare, worn), felt), "it wears none");
+    }
+    // Mixed toward its droop, its hand is elsewhere than swaying alone has it.
+    let [swung, mixed] = [&swaying, &between].map(|pose| posed(pose, "forearm.L", hand, 0.0));
+    let apart = (0..3).map(|i| (mixed[i] - swung[i]).powi(2)).sum::<f32>();
+    assert!(apart.sqrt() > 0.02, "{mixed:?} against {swung:?}");
+
+    // Its bent arm shades the ground where the sun throws the hand's shadow, which is clear
+    // of where the arm's shadow would fall were it drawn as modelled.
+    let unshaded = render(sunlit, None, true, false);
+    let [x, y, z] = posed(&swaying, "forearm.L", hand, middle);
+    let [toward_x, down, toward_z] = sunlit.direction;
+    let shadow = [x - toward_x / down * y, 0.0, z - toward_z / down * y];
+    let brightness = |frame: &Image| {
+        let [r, g, b, _] = pixel(frame, shadow);
+        u32::from(r) + u32::from(g) + u32::from(b)
+    };
+    assert!(
+        brightness(&frame) + 30 < brightness(&unshaded),
+        "{} shaded, {} not",
+        brightness(&frame),
+        brightness(&unshaded)
+    );
+
+    assert_screenshot_allowing(&headless.adapter_name(), "models_posed", frame, 16);
+}
+
 /// Sprites standing upright on the ground of a 3D view seen from above at an angle, each facing
 /// the camera: a hero in front of a crate, a tree behind it and partly hidden, and the hero
 /// mirrored by a negative width. They're lit as the ground is, so the white hero shows as bright

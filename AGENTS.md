@@ -150,7 +150,26 @@ references in their own right.
   (`Color::times`, which leaves white's other as it is, to the bit, so a model of white
   materials or drawn untinted shows as it did when the color was in the vertices), and
   `Canvas3d::draw_part` draws one part in a color it's handed, which is how a Rust game leaves
-  a part out or recolors one. Luau has neither: a script draws a model whole. Picking is by boxes
+  a part out or recolors one. Luau has neither: a script draws a model whole. A file's skins and
+  animations are read too (`pose.rs`): a `Skeleton` is every node its scene reaches, a `Pose`
+  where each is in its parent (`Pose::sample` from a `ModelClip` at a time, `Pose::mix`, its
+  turns by `libm`), and a part's `Binding` how a pose moves it, a skinned mesh by its joints and
+  another whole by its node. `Canvas3d::draw_model_posed` and `draw_part_posed` draw by one,
+  and files meet by their nodes' names (`Skeleton::onto`, kept for each pair): a garment on its
+  wearer's pose, a clip on another file's. A skinned mesh is read where its joints have it at
+  rest (`model_file::rest_move`), which Blender stores apart from them for an armature off the
+  file's origin, so posed at rest and as modelled it's in one place. Its corners' joints and
+  weights, 8 bytes each, are in a third buffer of an arena of skinned meshes alone
+  (`MeshBuffers`), so the vertex stays 36 bytes and unposed draws of it are any mesh's. A posed
+  draw's `Instance` has where its joints begin among the frame's (`Canvas::joints`, a storage
+  buffer of three rows a joint) and the box round it as posed, where another has what moves its
+  normals (`Instance::posed`), which `vs_posed` works out from the model's transform instead:
+  that keeps it to fifteen vertex attributes of the sixteen a device is sure to take, lets
+  copies of a part in poses of their own be one instanced draw, and hands shadow maps each
+  one's box (`Casters`). A view works a pose out once for the parts drawn by it one after
+  another (`Posing`, by the pose's stamp, which every change to it renews). The pipelines for
+  posed meshes, their bind group and the joints' buffer are made when one is first drawn
+  (`Posed`), so a game with none makes none. Luau has no call for any of it. Picking is by boxes
   (`Bounds3`, `Ray::hit_box`), and in Rust by triangles a game holds itself (`Ray::hit_triangle`):
   no mesh keeps its own where games read them, so a model file's are read again, without a GPU
   or its textures (`Model::read_triangles`). A mesh's vertices can be written again
@@ -446,10 +465,12 @@ game's tests check: after editing one, write it again with `SceneFile::write`.
   song's events and its `position()`, the mixer's time rather than the game's. Its song is in the
   canonical layout, which its tests check: after editing it by hand, save it in the editor.
 - `sprites.rs`, `shapes.rs`, `meshes.rs`, `gui.rs`: examples in Rust; `native-particles/` a native
-  library that `tests/native.rs` builds.
+  library that `tests/native.rs` builds. `meshes.rs` is the one with a skinned model, its
+  scarecrows.
 - Assets: art drawn for the examples is under the project's licenses; Kenney's packs are CC0 and
   Hack ships with its license. `models/props.blend` is the source of the Blender props: export
-  again and copy them to `cellar/models` after changing it. Build or save props in a Blender of
+  again and copy them to `cellar/models` after changing it. Its scarecrow's armature is in two
+  collections, its own and its hat's, so each exports with the bones. Build or save props in a Blender of
   their own (`blender --background --factory-startup --python ...`), and never write a `.blend`
   from a session holding someone's unsaved work.
 

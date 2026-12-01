@@ -1858,6 +1858,29 @@ is in the model, whether or not it places a mesh: a marker a modeller left, such
 chimney's smoke rises from. Names are the file's, so they needn't be unique: `Model::node` gives
 the first of a name that the file's scene reaches.
 
+A game in Rust also draws a model as it moves. A file with a skin or an animation gives its
+model a skeleton (`Model::skeleton`): every node the file's scene reaches, each in its parent.
+A `Pose` says where each of those nodes is: `Skeleton::rest` makes one as the file has them,
+`Pose::sample` sets one to a clip of the file's (`Model::clips`, `Model::clip`) at a time, and
+`Pose::mix` moves one toward another, to fade between clips. A pose keeps no time, as an
+[animation](#animation) of sprites keeps none: the game does, wrapping it by the clip's
+`duration` to loop. `Canvas3d::draw_model_posed` draws a model bent by a pose, and
+`Canvas3d::draw_part_posed` one part of it in a color it's handed: a skinned mesh's corners go
+where the joints they're weighted to put them, and any other mesh goes whole with the node that
+places it. Posed parts are lit, cast shadows and blend as others do, and copies of one part, each
+in a pose of its own, are one draw call.
+
+Poses go between files by their nodes' names. A model drawn by a pose of another model's
+skeleton has each of its joints where that skeleton's node of the same name stands, so a garment
+made on its wearer's bones, a file of its own, is drawn by the wearer's pose; a joint the pose
+has no node for stays as its own file has it, and `Model::joints` lists a model's, to check
+first. A clip of another file moves a pose the same way. `Pose::node` says where a named node
+stands in a pose, as `Model::node` does at rest, for what a hand holds; `Pose::local` and
+`Pose::set_local` read and turn one node in its parent, as a head toward what it looks at; and
+`ModelPart::posed_boxes` gives the boxes round what each joint moves of a part, to pick a posed
+model by, since `Model::bounds` is where it stood at rest. A script has none of this: it draws a
+model as its file has it at rest.
+
 ### `graphics.load_model`
 
 ```lua
@@ -1868,7 +1891,7 @@ Loads the model file at `path`, relative to the game's folder: glTF 2.0, as a bi
 `.gltf` with the files it names beside it. Each file is read once; loading it again returns the
 same model. Works while the game loads and in `update`.
 
-The engine draws what a model looks like, not how it moves. It reads the file's default scene: its
+It reads the file's default scene: its
 nodes, each placing a mesh by its transform, and their meshes' triangles, with their normals (flat
 where the file has none), first texture coordinates and first vertex colors. Of each material, it
 reads the base color, which multiplies its parts' vertex colors as a tint does, and its texture,
@@ -1894,8 +1917,15 @@ Blender, that's the Principled BSDF's Emission Color, its texture, and its Stren
 brighter than white, so a strength over 1 makes a dim emission reach white and no further. A
 part of a model that glows, such as a window's pane, is a material of its own.
 
-What it leaves out: skins and morph targets (parts are drawn as modelled), animations, cameras,
-lights and the rest of materials. A file whose meshes are points or lines, one with a JPEG texture,
+A file's skins and animations are read too, for a game in Rust to draw the model posed: each
+skin's joints, 256 at most, the first four joints and weights of each vertex, and each
+animation's tracks of translation, rotation and scale, stepped or linear. A skinned mesh is
+where its joints have it at rest, which is where a script draws it, wherever the file stores it:
+Blender stores one apart from its joints when its armature isn't at the file's origin.
+
+What it leaves out: morph targets, cameras,
+lights and the rest of materials. A file with an animation whose track is a cubic spline is an
+error: export animations sampled, as Blender does by default. A file whose meshes are points or lines, one with a JPEG texture,
 one whose emission texture is on other coordinates than its base color's, and one that needs an
 extension the engine doesn't read, such as Draco or meshopt compression, are errors, saying what
 to export differently. A file with a lamp in it is none: Blender says such a file needs

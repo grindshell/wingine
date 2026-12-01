@@ -7,7 +7,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
-use super::mesh::GpuVertex;
+use super::mesh::{GpuVertex, SkinVertex};
 
 /// How many corners and triangles' indices a new arena has room for at first. It grows as
 /// meshes need, to [`ARENA_BYTES`].
@@ -19,8 +19,10 @@ const ARENA_BYTES: u64 = 64 << 20;
 
 /// The buffers meshes keep their corners and triangles in. Each mesh's are in one arena, a
 /// vertex buffer and an index buffer, at offsets of its own; an arena grows as meshes need
-/// room, copying what it holds, and a mesh dropped gives its room back. Cloning is cheap: the
-/// renderer and every mesh hold the same.
+/// room, copying what it holds, and a mesh dropped gives its room back. Skinned meshes have
+/// arenas of their own, each with a third buffer, of the joints and weights of each corner in
+/// its vertex buffer, so that the rest hold none. Cloning is cheap: the renderer and every mesh
+/// hold the same.
 #[derive(Clone)]
 pub(crate) struct MeshBuffers(Arc<Mutex<Arenas>>);
 
@@ -36,8 +38,18 @@ struct Arenas {
 struct Arena {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
+    /// The joints and weights of each corner in `vertices`, for an arena of skinned meshes.
+    skin: Option<wgpu::Buffer>,
     vertex_room: Room,
     index_room: Room,
+}
+
+/// An arena's buffers, as a frame draws from them.
+pub(crate) struct ArenaBuffers {
+    pub vertices: wgpu::Buffer,
+    pub indices: wgpu::Buffer,
+    /// The joints and weights of each corner in `vertices`, if its meshes are skinned.
+    pub skin: Option<wgpu::Buffer>,
 }
 
 /// Where a mesh's corners and triangles are in the buffers.
@@ -68,11 +80,18 @@ impl MeshBuffers {
     }
 
     /// Finds room for `vertices` and `indices`, and writes them there, growing an arena, or
-    /// making one, if none has room.
-    pub fn place(&self, vertices: &[GpuVertex], indices: &[u32]) -> Place {
+    /// making one, if none has room. With `skin`, each corner's joints and weights, as many as
+    /// `vertices`, it's among the skinned meshes' arenas, and they're written beside them.
+    pub fn place(
+        &self,
+        vertices: &[GpuVertex],
+        indices: &[u32],
+        skin: Option<&[SkinVertex]>,
+    ) -> Place {
+        debug_assert!(skin.is_none_or(|skin| skin.len() == vertices.len()));
         let mut arenas = self.arenas();
         let counts = [vertices.len(), indices.len()].map(|n| n as u32);
-        let place = arenas.room_for(counts);
+        let place = arenas.room_for(counts, skin.is_some());
         let arena = &arenas.arenas[place.arena as usize];
         let at = |first: u32, size: usize| u64::from(first) * size as u64;
         let vertex_at = at(place.first_vertex, size_of::<GpuVertex>());
@@ -83,6 +102,10 @@ impl MeshBuffers {
         }
         if !indices.is_empty() {
             queue.write_buffer(&arena.indices, index_at, bytemuck::cast_slice(indices));
+        }
+        if let (Some(buffer), Some(skin)) = (&arena.skin, skin.filter(|skin| !skin.is_empty())) {
+            let skin_at = at(place.first_vertex, size_of::<SkinVertex>());
+            queue.write_buffer(buffer, skin_at, bytemuck::cast_slice(skin));
         }
         place
     }
@@ -109,12 +132,16 @@ impl MeshBuffers {
             .free(place.first_index..place.first_index + indices);
     }
 
-    /// Each arena's vertex buffer and index buffer, in `into`, which is cleared first.
-    pub fn buffers(&self, into: &mut Vec<[wgpu::Buffer; 2]>) {
+    /// Each arena's buffers, in `into`, which is cleared first.
+    pub fn buffers(&self, into: &mut Vec<ArenaBuffers>) {
         into.clear();
         let arenas = self.arenas();
         let each = arenas.arenas.iter();
-        into.extend(each.map(|arena| [arena.vertices.clone(), arena.indices.clone()]));
+        into.extend(each.map(|arena| ArenaBuffers {
+            vertices: arena.vertices.clone(),
+            indices: arena.indices.clone(),
+            skin: arena.skin.clone(),
+        }));
     }
 
     /// How many arenas there are, and how many corners and indices each has room for in all.
@@ -135,9 +162,13 @@ impl MeshBuffers {
 
 impl Arenas {
     /// Room for `counts` corners and indices: in the first arena with room, or that can grow to
-    /// have it; or in a new one.
-    fn room_for(&mut self, counts: [u32; 2]) -> Place {
+    /// have it; or in a new one. Among the arenas of skinned meshes if `skinned`, and of the
+    /// rest if not.
+    fn room_for(&mut self, counts: [u32; 2], skinned: bool) -> Place {
         for (index, arena) in self.arenas.iter_mut().enumerate() {
+            if arena.skin.is_some() != skinned {
+                continue;
+            }
             if let Some([first_vertex, first_index]) = arena.take(counts) {
                 return Place {
                     arena: index as u32,
@@ -148,6 +179,9 @@ impl Arenas {
         }
         for index in 0..self.arenas.len() {
             let arena = &self.arenas[index];
+            if arena.skin.is_some() != skinned {
+                continue;
+            }
             let rooms = [&arena.vertex_room, &arena.index_room];
             let [vertices, indices] =
                 [0, 1].map(|i| grown_size(rooms[i].size, rooms[i].needs(counts[i]), self.most[i]));
@@ -169,6 +203,7 @@ impl Arenas {
         let arena = Arena {
             vertices: vertex_buffer(&self.device, size[0]),
             indices: index_buffer(&self.device, size[1]),
+            skin: skinned.then(|| skin_buffer(&self.device, size[0])),
             vertex_room: Room::new(size[0]),
             index_room: Room::new(size[1]),
         };
@@ -197,20 +232,21 @@ impl Arenas {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("growing mesh buffers"),
             });
-        let mut grow = |buffer: &mut wgpu::Buffer, room: &mut Room, size, made: wgpu::Buffer| {
-            if size != room.size {
-                encoder.copy_buffer_to_buffer(buffer, 0, &made, 0, buffer.size());
-                *buffer = made;
-                room.grow(size);
-            }
+        let mut grow = |buffer: &mut wgpu::Buffer, made: wgpu::Buffer| {
+            encoder.copy_buffer_to_buffer(buffer, 0, &made, 0, buffer.size());
+            *buffer = made;
         };
         if size[0] != arena.vertex_room.size {
-            let made = vertex_buffer(&self.device, size[0]);
-            grow(&mut arena.vertices, &mut arena.vertex_room, size[0], made);
+            grow(&mut arena.vertices, vertex_buffer(&self.device, size[0]));
+            // Its corners' joints and weights grow with them.
+            if let Some(skin) = &mut arena.skin {
+                grow(skin, skin_buffer(&self.device, size[0]));
+            }
+            arena.vertex_room.grow(size[0]);
         }
         if size[1] != arena.index_room.size {
-            let made = index_buffer(&self.device, size[1]);
-            grow(&mut arena.indices, &mut arena.index_room, size[1], made);
+            grow(&mut arena.indices, index_buffer(&self.device, size[1]));
+            arena.index_room.grow(size[1]);
         }
         self.queue.submit([encoder.finish()]);
     }
@@ -243,6 +279,18 @@ fn vertex_buffer(device: &wgpu::Device, vertices: u32) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("mesh vertices"),
         size: u64::from(vertices) * size_of::<GpuVertex>() as u64,
+        usage: wgpu::BufferUsages::VERTEX
+            | wgpu::BufferUsages::COPY_DST
+            | wgpu::BufferUsages::COPY_SRC,
+        mapped_at_creation: false,
+    })
+}
+
+/// A buffer of the joints and weights of each of `vertices` corners.
+fn skin_buffer(device: &wgpu::Device, vertices: u32) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("mesh joints and weights"),
+        size: u64::from(vertices) * size_of::<SkinVertex>() as u64,
         usage: wgpu::BufferUsages::VERTEX
             | wgpu::BufferUsages::COPY_DST
             | wgpu::BufferUsages::COPY_SRC,
@@ -347,7 +395,7 @@ mod tests {
                 arena,
                 first_vertex,
                 first_index,
-            } = buffers.place(&corners, &indices);
+            } = buffers.place(&corners, &indices, None);
             [arena, first_vertex, first_index]
         };
         assert_eq!(place(10), [0, 0, 0]);
@@ -375,11 +423,30 @@ mod tests {
         let most = [4 * FIRST_VERTICES, 4 * FIRST_INDICES];
         let buffers = MeshBuffers::with_most(&gpu.device, &gpu.queue, most);
         let corners = vec![GpuVertex::zeroed(); FIRST_VERTICES as usize];
-        buffers.place(&corners, &[]);
+        buffers.place(&corners, &[], None);
         assert_eq!(buffers.sizes(), [[FIRST_VERTICES, FIRST_INDICES]]);
-        let place = buffers.place(&corners[..1], &[0, 0, 0]);
+        let place = buffers.place(&corners[..1], &[0, 0, 0], None);
         assert_eq!((place.arena, place.first_vertex), (0, FIRST_VERTICES));
         assert_eq!(buffers.sizes(), [[2 * FIRST_VERTICES, FIRST_INDICES]]);
+
+        // A skinned mesh goes among arenas of its own, which hold its joints and weights too,
+        // and the rest's hold none.
+        let skin = vec![[0u8; 8]; 8];
+        let skinned = buffers.place(&corners[..8], &[0, 1, 2], Some(&skin));
+        assert_eq!((skinned.arena, skinned.first_vertex), (1, 0));
+        let plain = buffers.place(&corners[..8], &[0, 1, 2], None);
+        assert_eq!((plain.arena, plain.first_vertex), (0, FIRST_VERTICES + 1));
+        let again = buffers.place(&corners, &[], Some(&vec![[0u8; 8]; corners.len()]));
+        assert_eq!((again.arena, again.first_vertex), (1, 8), "it grew to fit");
+        let mut arenas = Vec::new();
+        buffers.buffers(&mut arenas);
+        let sizes = |arena: &ArenaBuffers| {
+            let skin = arena.skin.as_ref().map(wgpu::Buffer::size);
+            (arena.vertices.size() / size_of::<GpuVertex>() as u64, skin)
+        };
+        assert_eq!(sizes(&arenas[0]), (u64::from(2 * FIRST_VERTICES), None));
+        let grown = u64::from(2 * FIRST_VERTICES);
+        assert_eq!(sizes(&arenas[1]), (grown, Some(grown * 8)));
     }
 
     #[test]

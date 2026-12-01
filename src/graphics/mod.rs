@@ -14,6 +14,7 @@ mod mesh_buffers;
 mod model;
 #[cfg(feature = "models")]
 pub(crate) mod model_file;
+pub(crate) mod pose;
 pub(crate) mod renderer;
 pub(crate) mod screen;
 mod sprite;
@@ -30,6 +31,7 @@ pub use color::Color;
 pub use font::{Align, Font, FontSettings, TextLayout};
 pub use mesh::{Mesh, MeshData, MeshVertex};
 pub use model::{Model, ModelPart};
+pub use pose::{Binding, ModelClip, NodePose, Pose, Skeleton};
 pub use screen::{Resolution, Scaling};
 pub use sprite::{Sprite, SpriteSheet};
 pub use texture::Texture;

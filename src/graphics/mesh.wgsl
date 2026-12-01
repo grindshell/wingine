@@ -110,6 +110,37 @@ struct InstanceIn {
     @location(14) glow: vec4<f32>,
 }
 
+// The joints of the skinned meshes a frame draws bent by a pose, three rows each: what takes a
+// corner as modelled to where the joint puts it in its model.
+@group(3) @binding(0)
+var<storage, read> joints: array<vec4<f32>>;
+
+// A corner of a skinned mesh: a mesh's, with the four joints of its skin it follows, and how
+// far it follows each, which add up to 1.
+struct PosedVertexIn {
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    // sRGB, from bytes.
+    @location(3) color: vec4<f32>,
+    @location(9) followed: vec4<u32>,
+    @location(10) weights: vec4<f32>,
+}
+
+// How a mesh bent by a pose is placed and colored: as another is, but where that has what moves
+// its normals, it has where its skin's joints begin among `joints`.
+struct PosedInstanceIn {
+    @location(4) model_x: vec3<f32>,
+    @location(5) model_y: vec3<f32>,
+    @location(6) model_z: vec3<f32>,
+    @location(7) model_translation: vec3<f32>,
+    @location(8) first_joint: u32,
+    @location(11) uv_bounds: vec4<f32>,
+    @location(12) tint: vec4<f32>,
+    @location(13) emission: vec4<f32>,
+    @location(14) glow: vec4<f32>,
+}
+
 struct VertexOut {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) uv: vec2<f32>,
@@ -156,6 +187,51 @@ fn vs_main(vertex: VertexIn, instance: InstanceIn) -> VertexOut {
     let billboard = all(instance.normal_x == vec3<f32>(0.0))
         && all(instance.normal_y == vec3<f32>(0.0));
     out.world = vec4<f32>(world, select(0.0, 1.0, billboard));
+    return out;
+}
+
+// A row of what the joints a corner follows make of it together: each one's row, by its weight.
+fn joint_row(first: u32, followed: vec4<u32>, weights: vec4<f32>, row: u32) -> vec4<f32> {
+    let at = (vec4<u32>(first) + followed) * 3u + vec4<u32>(row);
+    return joints[at.x] * weights.x + joints[at.y] * weights.y + joints[at.z] * weights.z
+        + joints[at.w] * weights.w;
+}
+
+// A corner of a skinned mesh bent by a pose: moved by its joints in its model, then placed as
+// any mesh's is. Its normal is turned as its joints turn it, and moved by the model's transform
+// as `Affine3::normal_matrix` would have it: by its axes' cross products, turned round by a
+// transform that mirrors.
+@vertex
+fn vs_posed(vertex: PosedVertexIn, instance: PosedInstanceIn) -> VertexOut {
+    let row_x = joint_row(instance.first_joint, vertex.followed, vertex.weights, 0u);
+    let row_y = joint_row(instance.first_joint, vertex.followed, vertex.weights, 1u);
+    let row_z = joint_row(instance.first_joint, vertex.followed, vertex.weights, 2u);
+    let modelled = vec4<f32>(vertex.position, 1.0);
+    let p = vec3<f32>(dot(row_x, modelled), dot(row_y, modelled), dot(row_z, modelled));
+    let n = vec3<f32>(
+        dot(row_x.xyz, vertex.normal),
+        dot(row_y.xyz, vertex.normal),
+        dot(row_z.xyz, vertex.normal),
+    );
+    let world = instance.model_x * p.x + instance.model_y * p.y + instance.model_z * p.z
+        + instance.model_translation;
+    let normal_x = cross(instance.model_y, instance.model_z);
+    let normal_y = cross(instance.model_z, instance.model_x);
+    let normal_z = cross(instance.model_x, instance.model_y);
+    let mirrored = dot(instance.model_x, normal_x) < 0.0;
+    var out: VertexOut;
+    out.clip_position = view.view_proj * vec4<f32>(world, 1.0);
+    out.uv = mix(instance.uv_bounds.xy, instance.uv_bounds.zw, vertex.uv);
+    out.color = vec4<f32>(
+        srgb_to_linear(vertex.color.rgb) * srgb_to_linear(instance.tint.rgb),
+        vertex.color.a * instance.tint.a,
+    );
+    out.emission = srgb_to_linear(instance.emission.rgb);
+    out.glow = srgb_to_linear(instance.glow.rgb);
+    let normal = (normal_x * n.x + normal_y * n.y + normal_z * n.z) * select(1.0, -1.0, mirrored);
+    let length_squared = dot(normal, normal);
+    out.normal = select(vec3<f32>(0.0), normal * inverseSqrt(length_squared), length_squared > 0.0);
+    out.world = vec4<f32>(world, 0.0);
     return out;
 }
 

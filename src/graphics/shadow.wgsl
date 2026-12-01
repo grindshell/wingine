@@ -1,6 +1,6 @@
 // Draws a 3D view's meshes into a shadow map: how far the nearest of them is from a light, or
 // along the sun's light, along the way the map looks. It takes the vertices and instances
-// `mesh.wgsl` does.
+// `mesh.wgsl` does, and for skinned meshes bent by a pose, the joints it does.
 
 struct Map {
     // Maps the world onto the shadow map, as a camera at the light would see it.
@@ -26,6 +26,29 @@ struct InstanceIn {
     @location(5) model_y: vec3<f32>,
     @location(6) model_z: vec3<f32>,
     @location(7) model_translation: vec3<f32>,
+    @location(11) uv_bounds: vec4<f32>,
+    @location(12) tint: vec4<f32>,
+}
+
+// The joints of the skinned meshes a frame draws bent by a pose, three rows each, as `mesh.wgsl`
+// has them.
+@group(2) @binding(0)
+var<storage, read> joints: array<vec4<f32>>;
+
+struct PosedVertexIn {
+    @location(0) position: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) color: vec4<f32>,
+    @location(9) followed: vec4<u32>,
+    @location(10) weights: vec4<f32>,
+}
+
+struct PosedInstanceIn {
+    @location(4) model_x: vec3<f32>,
+    @location(5) model_y: vec3<f32>,
+    @location(6) model_z: vec3<f32>,
+    @location(7) model_translation: vec3<f32>,
+    @location(8) first_joint: u32,
     @location(11) uv_bounds: vec4<f32>,
     @location(12) tint: vec4<f32>,
 }
@@ -58,6 +81,41 @@ fn vs_main(vertex: VertexIn, instance: InstanceIn) -> VertexOut {
 @vertex
 fn vs_sun(vertex: VertexIn, instance: InstanceIn) -> VertexOut {
     var out = placed(vertex, instance);
+    out.clip_position.z = max(out.clip_position.z, 0.0);
+    return out;
+}
+
+fn joint_row(first: u32, followed: vec4<u32>, weights: vec4<f32>, row: u32) -> vec4<f32> {
+    let at = (vec4<u32>(first) + followed) * 3u + vec4<u32>(row);
+    return joints[at.x] * weights.x + joints[at.y] * weights.y + joints[at.z] * weights.z
+        + joints[at.w] * weights.w;
+}
+
+// A corner of a skinned mesh bent by a pose, where `mesh.wgsl`'s `vs_posed` puts it.
+fn posed(vertex: PosedVertexIn, instance: PosedInstanceIn) -> VertexOut {
+    let modelled = vec4<f32>(vertex.position, 1.0);
+    let p = vec3<f32>(
+        dot(joint_row(instance.first_joint, vertex.followed, vertex.weights, 0u), modelled),
+        dot(joint_row(instance.first_joint, vertex.followed, vertex.weights, 1u), modelled),
+        dot(joint_row(instance.first_joint, vertex.followed, vertex.weights, 2u), modelled),
+    );
+    let world = instance.model_x * p.x + instance.model_y * p.y + instance.model_z * p.z
+        + instance.model_translation;
+    var out: VertexOut;
+    out.clip_position = map.light_proj * vec4<f32>(world, 1.0);
+    out.uv = mix(instance.uv_bounds.xy, instance.uv_bounds.zw, vertex.uv);
+    out.alpha = vertex.color.a * instance.tint.a;
+    return out;
+}
+
+@vertex
+fn vs_posed(vertex: PosedVertexIn, instance: PosedInstanceIn) -> VertexOut {
+    return posed(vertex, instance);
+}
+
+@vertex
+fn vs_posed_sun(vertex: PosedVertexIn, instance: PosedInstanceIn) -> VertexOut {
+    var out = posed(vertex, instance);
     out.clip_position.z = max(out.clip_position.z, 0.0);
     return out;
 }

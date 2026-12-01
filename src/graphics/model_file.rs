@@ -1,13 +1,22 @@
 //! Reading model files, glTF 2.0, into what a [`Model`](super::Model) is made of, without a GPU.
 //!
-//! The engine draws what a model's meshes look like, not how they move: it reads the default
-//! scene's nodes and their meshes' triangles, with their positions, normals, texture coordinates
-//! and vertex colors, and each material's base color, PNG texture (how it wraps, and its
-//! `KHR_texture_transform`), emission (its factor, its PNG texture on the base color's
-//! coordinates, and `KHR_materials_emissive_strength`) and whether it's double-sided. Skins,
-//! morph targets, animations, cameras, lights and the rest of materials are left out, and files
-//! that require an extension the engine doesn't read are refused, but for
+//! It reads the default scene's nodes and their meshes' triangles, with their positions,
+//! normals, texture coordinates and vertex colors, and each material's base color, PNG texture
+//! (how it wraps, and its `KHR_texture_transform`), emission (its factor, its PNG texture on the
+//! base color's coordinates, and `KHR_materials_emissive_strength`) and whether it's
+//! double-sided. Morph targets, cameras, lights and the rest of materials are left out, and
+//! files that require an extension the engine doesn't read are refused, but for
 //! `KHR_lights_punctual`, whose lights are left out whether a file requires them or not.
+//!
+//! How a model moves is read too: every node the scene reaches, in its parent, which a
+//! skeleton is made of; each skin a node gives its mesh, its joints and what binds them; each
+//! vertex's first four joints and weights; and each animation's tracks of translation, rotation
+//! and scale, stepped or linear. A cubic spline is refused, and morph targets' weights are left
+//! out with the targets.
+//!
+//! A skinned mesh is where its joints put it, not where its node does, so it's read where they
+//! have it at rest: a file may store one somewhere else, as Blender does for an armature that
+//! isn't at the file's origin, and bind it from there.
 //!
 //! It keeps the names a file gives its nodes and materials: each part has those of the node that
 //! places it and of its material, and every named node the scene reaches is kept with where it
@@ -24,6 +33,7 @@ use std::{
 use ::gltf::{
     Semantic,
     accessor::{DataType, Dimensions},
+    animation::{Interpolation, Property, util::ReadOutputs},
     buffer, image as gltf_image,
     material::AlphaMode,
     mesh::Mode,
@@ -31,8 +41,15 @@ use ::gltf::{
 };
 use image::RgbaImage;
 
-use super::{Color, MeshData, MeshVertex};
+use super::{
+    Color, MeshData, MeshVertex, NodePose,
+    mesh::{SkinVertex, joints_followed},
+    pose::{Path as TrackPath, Track, normalized},
+};
 use crate::math::{Affine3, cross3, normalize3, sub3};
+
+/// How many joints a skin may have: as many as a vertex's joints, a byte each, can name.
+const MAX_JOINTS: usize = 256;
 
 /// How deeply a file's nodes may nest, so a deep chain of them is an error, not a stack overflow.
 const MAX_DEPTH: u32 = 256;
@@ -58,6 +75,51 @@ pub(crate) struct ModelData {
     pub nodes: Vec<(String, Affine3)>,
     /// The files beside the model file that it read, such as a `.gltf`'s buffers and images.
     pub files: Vec<PathBuf>,
+    /// For each of `meshes`, each of its vertices' joints and weights, if the file gives it any.
+    pub mesh_skins: Vec<Option<Vec<SkinVertex>>>,
+    /// Every node the scene reaches, named or not, parents before their children: what a
+    /// skeleton is made of.
+    pub skeleton: Vec<NodeData>,
+    /// The skins its parts are bound by.
+    pub skins: Vec<SkinData>,
+    /// The file's animations, in its order.
+    pub clips: Vec<ClipData>,
+}
+
+/// A node of a model file, as its scene reaches it.
+#[derive(Debug)]
+pub(crate) struct NodeData {
+    pub name: Option<String>,
+    /// Which of the nodes it's in, one before it.
+    pub parent: Option<u32>,
+    /// Where it is in its parent, as the file has it.
+    pub rest: NodePose,
+}
+
+/// A skin of a model file.
+#[derive(Debug)]
+pub(crate) struct SkinData {
+    /// Its joints, as places among the file's nodes ([`ModelData::skeleton`]).
+    pub joints: Vec<u32>,
+    /// What takes a vertex as modelled into each joint's own space.
+    pub inverse_binds: Vec<Affine3>,
+}
+
+/// An animation of a model file.
+pub(crate) struct ClipData {
+    /// Empty if the file gives it no name.
+    pub name: String,
+    /// What it moves, each a node among the file's ([`ModelData::skeleton`]).
+    pub tracks: Vec<Track>,
+}
+
+impl std::fmt::Debug for ClipData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClipData")
+            .field("name", &self.name)
+            .field("tracks", &self.tracks.len())
+            .finish()
+    }
 }
 
 /// A texture of a model: its image, and how texture coordinates outside it pick its texels.
@@ -132,6 +194,11 @@ pub(crate) struct PartData {
     /// Its material's base color, linear, which its mesh's vertex colors are multiplied by as
     /// it's drawn. Its alpha is 1 for an opaque material, whose alpha is ignored.
     pub color: [f32; 4],
+    /// Which of the nodes places it ([`ModelData::skeleton`]).
+    pub placed_by: u32,
+    /// Which of the model's skins its mesh is bound by, if its node gives it one and its mesh
+    /// has joints. One without is placed whole, by its node.
+    pub skin: Option<usize>,
 }
 
 /// Reads a model file's `bytes`, `.gltf` or `.glb`, finding the files it names in `folder`.
@@ -164,8 +231,8 @@ pub(crate) fn read_triangles(bytes: &[u8], folder: &Path) -> Result<Vec<[[f32; 3
     Ok(triangles)
 }
 
-/// Reads a model file's parts, with their textures if `textured`, decoding those `held` doesn't
-/// say the engine has, or as though it had none.
+/// Reads a model file's parts, with their textures, skins and animations if `textured`, decoding
+/// the textures `held` doesn't say the engine has, or as though it had none.
 fn read_parts(
     bytes: &[u8],
     folder: &Path,
@@ -204,6 +271,33 @@ fn read_parts(
             }
         }
     }
+    // Nor does it check what a skin's joints and an animation's channels name, which reading
+    // them looks up the same way.
+    let [nodes, accessors] = [json.nodes.len(), json.accessors.len()];
+    for (s, skin) in json.skins.iter().enumerate() {
+        let joints = skin.joints.iter().all(|joint| joint.value() < nodes);
+        let binds = skin.inverse_bind_matrices;
+        if !joints || binds.is_some_and(|binds| binds.value() >= accessors) {
+            return Err(format!(
+                "skin {s}: it names a node or an accessor that isn't there"
+            ));
+        }
+    }
+    for (a, animation) in json.animations.iter().enumerate() {
+        let samplers = animation.samplers.len();
+        let channels = animation.channels.iter().all(|channel| {
+            channel.target.node.value() < nodes && channel.sampler.value() < samplers
+        });
+        let sampled = animation
+            .samplers
+            .iter()
+            .all(|sampler| sampler.input.value() < accessors && sampler.output.value() < accessors);
+        if !channels || !sampled {
+            return Err(format!(
+                "animation {a}: it names a node, a sampler or an accessor that isn't there"
+            ));
+        }
+    }
     let document = ::gltf::Document::from_json(json).map_err(|err| err.to_string())?;
     let mut files = Vec::new();
     let buffers = document
@@ -230,7 +324,7 @@ fn read_parts(
         folder,
         textured,
         held,
-        placed: HashSet::new(),
+        placed: HashMap::new(),
         meshes: HashMap::new(),
         textures: HashMap::new(),
         data: ModelData {
@@ -244,7 +338,7 @@ fn read_parts(
     {
         Some(scene) => {
             for node in scene.nodes() {
-                reader.node(&node, Affine3::IDENTITY, 0)?;
+                reader.node(&node, Affine3::IDENTITY, None, 0)?;
             }
         }
         // Without a scene, every node that isn't another's child.
@@ -255,10 +349,14 @@ fn read_parts(
                 .collect();
             for node in document.nodes() {
                 if !children.contains(&node.index()) {
-                    reader.node(&node, Affine3::IDENTITY, 0)?;
+                    reader.node(&node, Affine3::IDENTITY, None, 0)?;
                 }
             }
         }
+    }
+    reader.skins(&document)?;
+    if textured {
+        reader.clips(&document)?;
     }
     Ok(reader.data)
 }
@@ -271,9 +369,10 @@ struct Reader<'a> {
     textured: bool,
     /// Whether the engine has a texture already, which so isn't decoded.
     held: &'a mut dyn FnMut(&TextureKey) -> bool,
-    /// The file's nodes placed so far. Each is in one place: a node under two parents, or in a
-    /// loop, is an error, since nodes under several could be placed exponentially many times.
-    placed: HashSet<usize>,
+    /// The file's nodes placed so far, and which of `data.skeleton` each is. Each is in one
+    /// place: a node under two parents, or in a loop, is an error, since nodes under several
+    /// could be placed exponentially many times.
+    placed: HashMap<usize, u32>,
     /// The meshes read so far, in `data.meshes`, by the file's mesh and the primitive of it.
     meshes: HashMap<(usize, usize), usize>,
     /// The textures made so far, in `data.textures`, by the file's image, whether its alpha is
@@ -283,17 +382,35 @@ struct Reader<'a> {
 }
 
 impl Reader<'_> {
-    /// Adds the parts of `node` and the nodes inside it, placed in `parent`.
-    fn node(&mut self, node: &::gltf::Node, parent: Affine3, depth: u32) -> Result<(), String> {
+    /// Adds the parts of `node` and the nodes inside it, placed in `parent`, which is the node
+    /// `above` of `data.skeleton`, if it's in one.
+    fn node(
+        &mut self,
+        node: &::gltf::Node,
+        parent: Affine3,
+        above: Option<u32>,
+        depth: u32,
+    ) -> Result<(), String> {
         if depth > MAX_DEPTH {
             return Err("its nodes nest too deeply".to_owned());
         }
-        if !self.placed.insert(node.index()) {
+        let placed_by = self.data.skeleton.len() as u32;
+        if self.placed.insert(node.index(), placed_by).is_some() {
             return Err(format!(
                 "{} is in two places, under two parents or in a loop",
                 named("node", node.index(), node.name())
             ));
         }
+        let (translation, rotation, scale) = node.transform().decomposed();
+        self.data.skeleton.push(NodeData {
+            name: node.name().map(str::to_owned),
+            parent: above,
+            rest: NodePose {
+                translation,
+                rotation: normalized(rotation),
+                scale,
+            },
+        });
         let transform = parent * affine(node.transform().matrix());
         if let Some(name) = node.name() {
             self.data.nodes.push((name.to_owned(), transform));
@@ -329,13 +446,225 @@ impl Reader<'_> {
                     node: node.name().map(str::to_owned),
                     material: material.name().map(str::to_owned),
                     color,
+                    placed_by,
+                    // The file's skin, until its skins are read.
+                    skin: node.skin().map(|skin| skin.index()),
                 });
             }
         }
         for child in node.children() {
-            self.node(&child, transform, depth + 1)?;
+            self.node(&child, transform, Some(placed_by), depth + 1)?;
         }
         Ok(())
+    }
+
+    /// Reads the skins the parts' nodes give them, and says which of `data.skins` each part is
+    /// bound by, where each said which of the file's. A mesh its skin's joints all have
+    /// somewhere else at rest than the file stores it is moved there, and its skin bound from
+    /// there, so it's drawn in the same place posed at rest and as modelled.
+    fn skins(&mut self, document: &::gltf::Document) -> Result<(), String> {
+        let mut read: HashMap<usize, usize> = HashMap::new();
+        let placed = rest_placed(&self.data.skeleton);
+        // What each skin's joints make of its meshes at rest, if they all make the same, and
+        // the skin each bound mesh is bound by.
+        let mut moves: Vec<Option<Affine3>> = Vec::new();
+        let mut bound: HashMap<usize, usize> = HashMap::new();
+        for part in 0..self.data.parts.len() {
+            let mesh = self.data.parts[part].mesh;
+            let Some(index) = self.data.parts[part].skin.take() else {
+                continue;
+            };
+            // A mesh with no joints of its own is placed by its node, whatever skin that has.
+            let Some(followed) = self.data.mesh_skins[mesh].as_deref() else {
+                continue;
+            };
+            let at = match read.get(&index) {
+                Some(&at) => at,
+                None => {
+                    let skin = document.skins().nth(index).ok_or("a skin is missing")?;
+                    let mut data = self
+                        .skin(&skin)
+                        .map_err(|err| format!("{}: {err}", named("skin", index, skin.name())))?;
+                    moves.push(rest_move(&mut data, &placed));
+                    self.data.skins.push(data);
+                    read.insert(index, self.data.skins.len() - 1);
+                    self.data.skins.len() - 1
+                }
+            };
+            let (needed, joints) = (joints_followed(followed), self.data.skins[at].joints.len());
+            if needed as usize > joints {
+                return Err(format!(
+                    "a vertex follows joint {} of skin {index}, which has {joints}",
+                    needed - 1
+                ));
+            }
+            let moved = moves[at];
+            match bound.insert(mesh, at) {
+                None => {
+                    if let Some(by) = moved.filter(|by| *by != Affine3::IDENTITY) {
+                        move_mesh(&mut self.data.meshes[mesh], &by);
+                    }
+                }
+                Some(before) if moves[before] == moved => {}
+                Some(_) => {
+                    return Err(format!(
+                        "a mesh is bound by skin {index} and by another that has it somewhere \
+                         else at rest, which the engine doesn't read"
+                    ));
+                }
+            }
+            let part = &mut self.data.parts[part];
+            part.skin = Some(at);
+            // Its joints place it, as glTF has it, and not its node, where they all agree.
+            if moved.is_some() {
+                part.transform = Affine3::IDENTITY;
+            }
+        }
+        // A node with no skin that places a mesh moved for another's keeps it where it was.
+        for part in &mut self.data.parts {
+            let moved = bound.get(&part.mesh).and_then(|&skin| moves[skin]);
+            if let (None, Some(back)) = (part.skin, moved.and_then(|by| by.inverse())) {
+                part.transform = part.transform * back;
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads a skin: its joints, as places among `data.skeleton`, and what binds each.
+    fn skin(&self, skin: &::gltf::Skin) -> Result<SkinData, String> {
+        let joints = skin
+            .joints()
+            .map(|joint| {
+                self.placed.get(&joint.index()).copied().ok_or_else(|| {
+                    format!(
+                        "its joint {} isn't in the scene",
+                        named("node", joint.index(), joint.name())
+                    )
+                })
+            })
+            .collect::<Result<Vec<u32>, String>>()?;
+        if joints.len() > MAX_JOINTS {
+            return Err(format!(
+                "it has {} joints, more than the {MAX_JOINTS} the engine reads",
+                joints.len()
+            ));
+        }
+        let inverse_binds = match skin.inverse_bind_matrices() {
+            None => vec![Affine3::IDENTITY; joints.len()],
+            Some(accessor) => {
+                let kinds = [(DataType::F32, Dimensions::Mat4)];
+                check_accessor(&accessor, "inverse bind matrices", &kinds, &self.buffers)?;
+                if accessor.count() < joints.len() {
+                    return Err(format!(
+                        "it binds {} of its {} joints",
+                        accessor.count(),
+                        joints.len()
+                    ));
+                }
+                let buffers = &self.buffers;
+                let reader = skin.reader(|buffer| buffers.get(buffer.index()).map(Vec::as_slice));
+                let matrices = reader
+                    .read_inverse_bind_matrices()
+                    .ok_or("its inverse bind matrices aren't in its buffers")?;
+                matrices.take(joints.len()).map(affine).collect()
+            }
+        };
+        Ok(SkinData {
+            joints,
+            inverse_binds,
+        })
+    }
+
+    /// Reads the file's animations: their tracks that move a node the scene reaches.
+    fn clips(&mut self, document: &::gltf::Document) -> Result<(), String> {
+        for animation in document.animations() {
+            let tracks = self.tracks(&animation).map_err(|err| {
+                let what = named("animation", animation.index(), animation.name());
+                format!("{what}: {err}")
+            })?;
+            self.data.clips.push(ClipData {
+                name: animation.name().unwrap_or_default().to_owned(),
+                tracks,
+            });
+        }
+        Ok(())
+    }
+
+    fn tracks(&self, animation: &::gltf::Animation) -> Result<Vec<Track>, String> {
+        use DataType::{F32, I8, I16, U8, U16};
+        use Dimensions::{Scalar, Vec3, Vec4};
+        let mut tracks = Vec::new();
+        for channel in animation.channels() {
+            let target = channel.target();
+            let path = match target.property() {
+                Property::Translation => TrackPath::Translation,
+                Property::Rotation => TrackPath::Rotation,
+                Property::Scale => TrackPath::Scale,
+                // Morph targets are left out, and so is what weighs them.
+                Property::MorphTargetWeights => continue,
+            };
+            let Some(&node) = self.placed.get(&target.node().index()) else {
+                continue;
+            };
+            let sampler = channel.sampler();
+            let step = match sampler.interpolation() {
+                Interpolation::Step => true,
+                Interpolation::Linear => false,
+                Interpolation::CubicSpline => {
+                    return Err("it has a cubic spline, which the engine doesn't read: \
+                                export its animations sampled"
+                        .to_owned());
+                }
+            };
+            let (input, output) = (sampler.input(), sampler.output());
+            check_accessor(&input, "times", &[(F32, Scalar)], &self.buffers)?;
+            let kinds: &[_] = match path {
+                TrackPath::Rotation => &[
+                    (F32, Vec4),
+                    (I8, Vec4),
+                    (U8, Vec4),
+                    (I16, Vec4),
+                    (U16, Vec4),
+                ],
+                TrackPath::Translation | TrackPath::Scale => &[(F32, Vec3)],
+            };
+            check_accessor(&output, "values", kinds, &self.buffers)?;
+            if input.count() != output.count() {
+                return Err(format!(
+                    "a track has {} values for its {} times",
+                    output.count(),
+                    input.count()
+                ));
+            }
+            let buffers = &self.buffers;
+            let reader = channel.reader(|buffer| buffers.get(buffer.index()).map(Vec::as_slice));
+            let times: Vec<f32> = reader
+                .read_inputs()
+                .ok_or("a track's times aren't in its buffers")?
+                .collect();
+            let forward = times.windows(2).all(|pair| pair[0] < pair[1]);
+            if !forward || !times.iter().all(|time| time.is_finite()) {
+                return Err("a track's times don't each come after the one before".to_owned());
+            }
+            let outputs = reader
+                .read_outputs()
+                .ok_or("a track's values aren't in its buffers")?;
+            let values: Vec<[f32; 4]> = match outputs {
+                ReadOutputs::Translations(values) | ReadOutputs::Scales(values) => {
+                    values.map(|[x, y, z]| [x, y, z, 0.0]).collect()
+                }
+                ReadOutputs::Rotations(values) => values.into_f32().map(normalized).collect(),
+                ReadOutputs::MorphTargetWeights(_) => continue,
+            };
+            tracks.push(Track {
+                node,
+                path,
+                step,
+                times,
+                values,
+            });
+        }
+        Ok(tracks)
     }
 
     /// The index in `data.meshes` of `primitive` of `mesh`, reading it if it hasn't been.
@@ -348,8 +677,9 @@ impl Reader<'_> {
         if let Some(&index) = self.meshes.get(&key) {
             return Ok(index);
         }
-        let data = mesh_data(primitive, &self.buffers)?;
+        let (data, skin) = mesh_data(primitive, &self.buffers)?;
         self.data.meshes.push(data);
+        self.data.mesh_skins.push(skin);
         let index = self.data.meshes.len() - 1;
         self.meshes.insert(key, index);
         Ok(index)
@@ -452,7 +782,11 @@ fn decode(stored: &[u8]) -> Result<RgbaImage, String> {
 
 /// The triangles of `primitive`, in its vertices' own colors: its material's base color is its
 /// part's, which a draw multiplies them by.
-fn mesh_data(primitive: &::gltf::Primitive, buffers: &[Vec<u8>]) -> Result<MeshData, String> {
+/// The triangles of `primitive`, and each of its vertices' joints and weights, if it has both.
+fn mesh_data(
+    primitive: &::gltf::Primitive,
+    buffers: &[Vec<u8>],
+) -> Result<(MeshData, Option<Vec<SkinVertex>>), String> {
     let material = primitive.material();
     let pbr = material.pbr_metallic_roughness();
     let opaque = material.alpha_mode() == AlphaMode::Opaque;
@@ -525,6 +859,23 @@ fn mesh_data(primitive: &::gltf::Primitive, buffers: &[Vec<u8>]) -> Result<MeshD
         .read_colors(0)
         .map(|colors| colors.into_rgba_f32().collect())
         .unwrap_or_default();
+    let skin = match (reader.read_joints(0), reader.read_weights(0)) {
+        (Some(joints), Some(weights)) => {
+            let skin = joints
+                .into_u16()
+                .zip(weights.into_f32())
+                .map(|(joints, weights)| skin_vertex(joints, weights))
+                .collect::<Result<Vec<SkinVertex>, String>>()?;
+            if skin.len() < count {
+                return Err(format!(
+                    "it has joints for {} of its {count} vertices",
+                    skin.len()
+                ));
+            }
+            Some(skin)
+        }
+        _ => None,
+    };
     let vertex = |i: usize, normal: [f32; 3]| {
         let mut linear = colors.get(i).copied().unwrap_or([1.0; 4]);
         if opaque {
@@ -541,28 +892,124 @@ fn mesh_data(primitive: &::gltf::Primitive, buffers: &[Vec<u8>]) -> Result<MeshD
     Ok(match reader.read_normals() {
         Some(normals) => {
             let normals: Vec<[f32; 3]> = normals.collect();
-            MeshData {
+            let data = MeshData {
                 vertices: (0..count)
                     .map(|i| vertex(i, normals.get(i).copied().unwrap_or([0.0; 3])))
                     .collect(),
                 indices: triangles,
-            }
+            };
+            (data, skin.map(|skin| skin[..count].to_vec()))
         }
         // Flat, as glTF asks of a file without normals: each triangle's corners are copies of
-        // their own, facing as it does.
+        // their own, facing as it does, and following the joints the corner they copy does.
         None => {
             let mut data = MeshData::default();
+            let mut copied = skin.as_ref().map(|_| Vec::new());
             for triangle in triangles.as_chunks::<3>().0 {
                 let [a, b, c] = triangle.map(|index| positions[index as usize]);
                 let normal = normalize3(cross3(sub3(b, a), sub3(c, a))).unwrap_or([0.0; 3]);
                 for &index in triangle {
                     data.indices.push(data.vertices.len() as u32);
                     data.vertices.push(vertex(index as usize, normal));
+                    if let (Some(copied), Some(skin)) = (&mut copied, &skin) {
+                        copied.push(skin[index as usize]);
+                    }
                 }
             }
-            data
+            (data, copied)
         }
     })
+}
+
+/// Where each of `nodes` stands in the model at rest, each after its parent.
+fn rest_placed(nodes: &[NodeData]) -> Vec<Affine3> {
+    let mut placed: Vec<Affine3> = Vec::with_capacity(nodes.len());
+    for node in nodes {
+        let local = node.rest.transform();
+        let parent = node.parent.and_then(|parent| placed.get(parent as usize));
+        placed.push(parent.map_or(local, |parent| *parent * local));
+    }
+    placed
+}
+
+/// What the joints of `skin` make of a mesh at rest, its nodes standing where `placed` says,
+/// if they all make the same of it and it can be undone: the skin is then bound from there, so
+/// its joints at rest leave a mesh moved by it where it is. `None` for a skin whose joints
+/// differ at rest, as one exported in a pose, which is left as the file has it.
+fn rest_move(skin: &mut SkinData, placed: &[Affine3]) -> Option<Affine3> {
+    let numbers = |a: &Affine3| [a.x_axis, a.y_axis, a.z_axis, a.translation].concat();
+    let near = |a: &Affine3, b: &Affine3| {
+        let mut pairs = numbers(a).into_iter().zip(numbers(b));
+        pairs.all(|(a, b)| (a - b).abs() < 1e-4)
+    };
+    let each = skin.joints.iter().zip(&skin.inverse_binds);
+    let mut made = each.map(|(&joint, bind)| placed[joint as usize] * *bind);
+    let first = made.next()?;
+    if !made.all(|other| near(&other, &first)) {
+        return None;
+    }
+    // Stored where its joints have it, as most are: nothing moves, to the bit.
+    if near(&first, &Affine3::IDENTITY) {
+        return Some(Affine3::IDENTITY);
+    }
+    let back = first.inverse()?;
+    for bind in &mut skin.inverse_binds {
+        *bind = *bind * back;
+    }
+    Some(first)
+}
+
+/// Moves `mesh` by `by`: its corners, their normals, and its triangles' winding, if that
+/// mirrors it.
+fn move_mesh(mesh: &mut MeshData, by: &Affine3) {
+    let normals = by.normal_matrix();
+    for vertex in &mut mesh.vertices {
+        vertex.position = by.apply(vertex.position);
+        let [x, y, z] = vertex.normal;
+        let moved = [0, 1, 2].map(|i| normals[0][i] * x + normals[1][i] * y + normals[2][i] * z);
+        vertex.normal = normalize3(moved).unwrap_or([0.0; 3]);
+    }
+    if by.determinant() < 0.0 {
+        for triangle in mesh.indices.as_chunks_mut::<3>().0 {
+            triangle.swap(1, 2);
+        }
+    }
+}
+
+/// The `joints` a vertex follows and how far it follows each, its `weights`, as the GPU stores
+/// them: the weights as parts of 255 that add up to it, so a vertex is moved by all of its
+/// joints together and no more. A joint that weighs nothing is the first, which any skin has.
+fn skin_vertex(joints: [u16; 4], weights: [f32; 4]) -> Result<SkinVertex, String> {
+    let weights = weights.map(|weight| if weight > 0.0 { weight } else { 0.0 });
+    let total: f32 = weights.iter().sum();
+    if !(total > 0.0 && total.is_finite()) {
+        return Err("it has a vertex that follows no joint".to_owned());
+    }
+    let parts = weights.map(|weight| weight / total * 255.0);
+    let mut bytes = parts.map(|part| part as u8);
+    // What rounding down left over goes to those that lost most by it.
+    let mut lost: [f32; 4] = std::array::from_fn(|i| parts[i] - f32::from(bytes[i]));
+    let given: u32 = bytes.iter().map(|&byte| u32::from(byte)).sum();
+    for _ in given..255 {
+        let most = (0..4)
+            .max_by(|&a, &b| lost[a].total_cmp(&lost[b]))
+            .expect("four");
+        bytes[most] = bytes[most].saturating_add(1);
+        lost[most] -= 1.0;
+    }
+    let mut vertex = [0; 8];
+    for i in 0..4 {
+        if bytes[i] > 0 {
+            vertex[i] = u8::try_from(joints[i]).map_err(|_| {
+                format!(
+                    "it has a vertex that follows joint {}, past the {MAX_JOINTS} the engine reads",
+                    joints[i]
+                )
+            })?;
+        }
+        vertex[4 + i] = bytes[i];
+    }
+    Ok(vertex)
 }
 
 /// Checks the accessors of `primitive` that [`mesh_data`] reads, with texture coordinates `set`,
@@ -575,7 +1022,7 @@ fn check_accessors(
 ) -> Result<(), String> {
     use DataType::{F32, U8, U16, U32};
     use Dimensions::{Scalar, Vec2, Vec3, Vec4};
-    let accessors: [(_, _, &[_]); 5] = [
+    let accessors: [(_, _, &[_]); 7] = [
         (
             primitive.get(&Semantic::Positions),
             "positions",
@@ -604,48 +1051,70 @@ fn check_accessors(
             "indices",
             &[(U8, Scalar), (U16, Scalar), (U32, Scalar)],
         ),
+        (
+            primitive.get(&Semantic::Joints(0)),
+            "joints",
+            &[(U8, Vec4), (U16, Vec4)],
+        ),
+        (
+            primitive.get(&Semantic::Weights(0)),
+            "weights",
+            &[(F32, Vec4), (U8, Vec4), (U16, Vec4)],
+        ),
     ];
     for (accessor, what, kinds) in accessors {
-        let Some(accessor) = accessor else {
-            continue;
-        };
-        let kind = (accessor.data_type(), accessor.dimensions());
-        if !kinds.contains(&kind) {
+        if let Some(accessor) = accessor {
+            check_accessor(&accessor, what, kinds, buffers)?;
+        }
+    }
+    Ok(())
+}
+
+/// Checks `accessor`, the `what` of something, is of one of `kinds` and can be read from
+/// `buffers`: the `gltf` crate panics, rather than failing, on one of a type it doesn't expect,
+/// that's empty, or whose items overlap.
+fn check_accessor(
+    accessor: &::gltf::Accessor,
+    what: &str,
+    kinds: &[(DataType, Dimensions)],
+    buffers: &[Vec<u8>],
+) -> Result<(), String> {
+    let kind = (accessor.data_type(), accessor.dimensions());
+    if !kinds.contains(&kind) {
+        return Err(format!(
+            "its {what} are {:?} of {:?}, which they can't be",
+            kind.1, kind.0
+        ));
+    }
+    let count = accessor.count();
+    let size = accessor.size();
+    if count == 0 {
+        return Err(format!("its {what} are empty"));
+    }
+    if let Some(view) = accessor.view() {
+        check_items(&view, accessor.offset(), count, size, buffers)
+            .map_err(|err| format!("its {what}: {err}"))?;
+    }
+    if let Some(sparse) = accessor.sparse() {
+        let changed = sparse.count();
+        if !(1..=count).contains(&changed) {
             return Err(format!(
-                "its {what} are {:?} of {:?}, which they can't be",
-                kind.1, kind.0
+                "its {what} change {changed} of their {count} sparsely"
             ));
         }
-        let count = accessor.count();
-        let size = accessor.size();
-        if count == 0 {
-            return Err(format!("its {what} are empty"));
-        }
-        if let Some(view) = accessor.view() {
-            check_items(&view, accessor.offset(), count, size, buffers)
-                .map_err(|err| format!("its {what}: {err}"))?;
-        }
-        if let Some(sparse) = accessor.sparse() {
-            let changed = sparse.count();
-            if !(1..=count).contains(&changed) {
-                return Err(format!(
-                    "its {what} change {changed} of their {count} sparsely"
-                ));
-            }
-            let indices = sparse.indices();
-            let index_size = indices.index_type().size();
-            check_items(
-                &indices.view(),
-                indices.offset(),
-                changed,
-                index_size,
-                buffers,
-            )
-            .map_err(|err| format!("its {what}' sparse indices: {err}"))?;
-            let values = sparse.values();
-            check_items(&values.view(), values.offset(), changed, size, buffers)
-                .map_err(|err| format!("its {what}' sparse values: {err}"))?;
-        }
+        let indices = sparse.indices();
+        let index_size = indices.index_type().size();
+        check_items(
+            &indices.view(),
+            indices.offset(),
+            changed,
+            index_size,
+            buffers,
+        )
+        .map_err(|err| format!("its {what}' sparse indices: {err}"))?;
+        let values = sparse.values();
+        check_items(&values.view(), values.offset(), changed, size, buffers)
+            .map_err(|err| format!("its {what}' sparse values: {err}"))?;
     }
     Ok(())
 }
@@ -889,6 +1358,20 @@ mod tests {
             )
         }
 
+        /// Adds an accessor of bytes, four to each element, as a vertex's joints are.
+        fn bytes(&mut self, values: &[u8]) -> usize {
+            let offset = self.bytes.len();
+            self.bytes.extend(values);
+            while !self.bytes.len().is_multiple_of(4) {
+                self.bytes.push(0);
+            }
+            let count = values.len() / 4;
+            self.add(
+                offset,
+                format!(r#""componentType":5121,"count":{count},"type":"VEC4""#),
+            )
+        }
+
         fn add(&mut self, offset: usize, accessor: String) -> usize {
             let length = self.bytes.len() - offset;
             self.views.push(format!(
@@ -1110,6 +1593,301 @@ mod tests {
                 ("Post", [0.0, 0.0, 9.0]),
             ]
         );
+    }
+
+    /// A matrix that moves by `by`, as a file stores it: its columns one after another.
+    fn moved(by: [f32; 3]) -> [f32; 16] {
+        let [x, y, z] = by;
+        [
+            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, x, y, z, 1.0,
+        ]
+    }
+
+    /// A sleeve on an arm of two joints, one above the other: a triangle whose corners follow
+    /// the upper joint, the lower, and both, and the file's nodes, with `rest` among its
+    /// top-level fields. The sleeve is placed twice, the second time by a node with no skin.
+    fn sleeve(followed: &[u8], weights: &[f32], rest: &str) -> String {
+        // The lower joint is half a turn round at rest, and bound as though it weren't: its
+        // joints differ at rest, so the sleeve is read as the file has it.
+        let turned = r#","rotation":[0,0,2,0]"#;
+        sleeve_bound(followed, weights, [0.0, 0.0, 0.0], turned, rest)
+    }
+
+    /// The same, its skin binding it from `from` away from where the file stores it, and
+    /// `lower` among the lower joint's fields.
+    fn sleeve_bound(
+        followed: &[u8],
+        weights: &[f32],
+        from: [f32; 3],
+        lower: &str,
+        rest: &str,
+    ) -> String {
+        let mut buffer = Buffer::new();
+        let (positions, indices) = triangle(&mut buffer);
+        let joints = buffer.bytes(followed);
+        let weights = buffer.floats(weights, "VEC4", 4);
+        let [x, y, z] = from;
+        let binds = [moved([x, y - 1.0, z]), moved([x, y - 2.0, z])].concat();
+        let binds = buffer.floats(&binds, "MAT4", 16);
+        buffer.gltf(&format!(
+            r#""meshes":[{{"primitives":[{{"attributes":{{"POSITION":{positions},"JOINTS_0":{joints},"WEIGHTS_0":{weights}}},"indices":{indices}}}]}}],
+            "skins":[{{"joints":[1,2],"inverseBindMatrices":{binds}}}],
+            "nodes":[
+                {{"name":"Rig","children":[1,3]}},
+                {{"name":"upper","translation":[0,1,0],"children":[2]}},
+                {{"name":"lower","translation":[0,1,0]{lower}}},
+                {{"name":"Sleeve","mesh":0,"skin":0}},
+                {{"mesh":0,"translation":[5,0,0]}},
+                {{"name":"Elsewhere"}}
+            ],
+            "scenes":[{{"nodes":[0,4]}}],"scene":0{rest}"#
+        ))
+    }
+
+    const FOLLOWED: [u8; 12] = [0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0];
+    const WEIGHTS: [f32; 12] = [1.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.25, 0.75, 0.0, 0.0];
+
+    #[test]
+    fn skins_are_read_with_the_nodes_they_follow_and_each_vertexs_joints() {
+        let model = read_str(&sleeve(&FOLLOWED, &WEIGHTS, "")).unwrap();
+        // Every node the scene reaches, named or not, parents first.
+        let names: Vec<_> = (model.skeleton.iter())
+            .map(|node| node.name.as_deref())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                Some("Rig"),
+                Some("upper"),
+                Some("lower"),
+                Some("Sleeve"),
+                None
+            ]
+        );
+        let parents: Vec<_> = model.skeleton.iter().map(|node| node.parent).collect();
+        assert_eq!(parents, [None, Some(0), Some(1), Some(0), None]);
+        assert_eq!(model.skeleton[1].rest.translation, [0.0, 1.0, 0.0]);
+        assert_eq!(
+            model.skeleton[1].rest,
+            NodePose {
+                translation: [0.0, 1.0, 0.0],
+                ..NodePose::IDENTITY
+            }
+        );
+        // A turn that isn't of length 1 is made so.
+        assert_eq!(model.skeleton[2].rest.rotation, [0.0, 0.0, 1.0, 0.0]);
+
+        // Its joints are places among those nodes, each with what binds it.
+        assert_eq!(model.skins.len(), 1);
+        assert_eq!(model.skins[0].joints, [1, 2]);
+        let binds = &model.skins[0].inverse_binds;
+        assert_eq!(binds[0].apply([0.0, 1.0, 0.0]), [0.0; 3]);
+        assert_eq!(binds[1].apply([0.0, 2.0, 0.0]), [0.0; 3]);
+
+        // The sleeve its node gives a skin is bound by it; the copy a node with none places
+        // is placed whole, though its mesh has joints.
+        let [sleeve, copy] = &model.parts[..] else {
+            panic!("{} parts", model.parts.len());
+        };
+        assert_eq!((sleeve.skin, sleeve.placed_by), (Some(0), 3));
+        assert_eq!((copy.skin, copy.placed_by), (None, 4));
+        assert_eq!(sleeve.mesh, copy.mesh);
+        // Weights are parts of 255 that add up to it, whatever they added up to, and what
+        // rounding left over goes to the one that lost most.
+        assert_eq!(
+            model.mesh_skins[0].as_deref().unwrap(),
+            [
+                [0, 0, 0, 0, 255, 0, 0, 0],
+                [1, 0, 0, 0, 255, 0, 0, 0],
+                [0, 1, 0, 0, 64, 191, 0, 0],
+            ]
+        );
+        // A mesh with no joints has none, and a file with no skin has no skins.
+        let mut buffer = Buffer::new();
+        let (positions, indices) = triangle(&mut buffer);
+        let plain = read_str(&buffer.gltf(&format!(
+            r#""meshes":[{{"primitives":[{{"attributes":{{"POSITION":{positions}}},"indices":{indices}}}]}}],
+            "nodes":[{{"mesh":0}}]"#
+        )))
+        .unwrap();
+        assert_eq!(plain.mesh_skins, [None]);
+        assert!(plain.skins.is_empty() && plain.clips.is_empty());
+        assert_eq!(plain.parts[0].skin, None);
+        assert_eq!(plain.skeleton.len(), 1, "a file's nodes are kept whatever");
+    }
+
+    #[test]
+    fn a_skinned_mesh_is_read_where_its_joints_have_it_at_rest() {
+        // Bound from three to the left of where the file stores it: at rest, every joint
+        // puts it there.
+        let json = sleeve_bound(&FOLLOWED, &WEIGHTS, [-3.0, 0.0, 0.0], "", "");
+        let model = read_str(&json).unwrap();
+        let corners: Vec<_> = model.meshes[0]
+            .vertices
+            .iter()
+            .map(|v| v.position)
+            .collect();
+        assert_eq!(
+            corners,
+            [[-3.0, 0.0, 0.0], [-2.0, 0.0, 0.0], [-3.0, 1.0, 0.0]]
+        );
+        assert!(
+            model.meshes[0]
+                .vertices
+                .iter()
+                .all(|v| v.normal == [0.0, 0.0, 1.0])
+        );
+        // Its skin is bound from there, so its joints at rest leave it where it is.
+        let skin = &model.skins[0];
+        let placed = rest_placed(&model.skeleton);
+        for (joint, bind) in skin.joints.iter().zip(&skin.inverse_binds) {
+            let at_rest = placed[*joint as usize] * *bind;
+            assert_eq!(at_rest.apply([-3.0, 1.0, 0.0]), [-3.0, 1.0, 0.0]);
+        }
+        // Its joints place it, not its node; and the node with no skin that places the same
+        // mesh shows it where it did.
+        let [bound, copy] = &model.parts[..] else {
+            panic!("{} parts", model.parts.len());
+        };
+        assert_eq!(bound.transform, Affine3::IDENTITY);
+        assert_eq!(copy.transform.apply(corners[1]), [6.0, 0.0, 0.0]);
+        // Its triangles are read in the same places.
+        let triangles = read_triangles(json.as_bytes(), Path::new(".")).unwrap();
+        assert_eq!(triangles[0], [corners[0], corners[1], corners[2]]);
+        assert_eq!(triangles[1][1], [6.0, 0.0, 0.0]);
+
+        // Bound from where the file stores it, it's left there, by its joints all the same.
+        let model = read_str(&sleeve_bound(&FOLLOWED, &WEIGHTS, [0.0; 3], "", "")).unwrap();
+        assert_eq!(model.meshes[0].vertices[1].position, [1.0, 0.0, 0.0]);
+        assert_eq!(model.parts[0].transform, Affine3::IDENTITY);
+        // Joints that differ at rest leave it as the file has it, placed by its node.
+        let model = read_str(&sleeve(&FOLLOWED, &WEIGHTS, "")).unwrap();
+        assert_eq!(model.meshes[0].vertices[1].position, [1.0, 0.0, 0.0]);
+        assert_eq!(
+            model.skins[0].inverse_binds[1].apply([0.0, 2.0, 0.0]),
+            [0.0; 3]
+        );
+    }
+
+    #[test]
+    fn a_skin_that_cant_bend_its_mesh_is_an_error_saying_so() {
+        let error = |followed: &[u8], weights: &[f32], rest: &str| {
+            read_str(&sleeve(followed, weights, rest)).unwrap_err()
+        };
+        // A corner that follows a joint the skin lacks, and one that follows none.
+        let mut followed = FOLLOWED;
+        followed[4] = 2;
+        let err = error(&followed, &WEIGHTS, "");
+        assert!(
+            err.contains("follows joint 2 of skin 0, which has 2"),
+            "{err}"
+        );
+        // One it weighs nothing by may name any joint.
+        followed[5] = 200;
+        followed[4] = 1;
+        assert!(read_str(&sleeve(&followed, &WEIGHTS, "")).is_ok());
+        let mut weights = WEIGHTS;
+        weights[4] = 0.0;
+        let err = error(&FOLLOWED, &weights, "");
+        assert!(err.contains("a vertex that follows no joint"), "{err}");
+        weights[4] = f32::NAN;
+        let err = error(&FOLLOWED, &weights, "");
+        assert!(err.contains("a vertex that follows no joint"), "{err}");
+
+        // A joint the scene doesn't reach, a skin that names a node that isn't there, and
+        // matrices for fewer joints than it has.
+        let json = sleeve(&FOLLOWED, &WEIGHTS, "");
+        let err = read_str(&json.replace(r#""joints":[1,2]"#, r#""joints":[1,5]"#)).unwrap_err();
+        assert!(
+            err.contains("skin 0: its joint node 5, `Elsewhere` isn't in the scene"),
+            "{err}"
+        );
+        let err = read_str(&json.replace(r#""joints":[1,2]"#, r#""joints":[1,9]"#)).unwrap_err();
+        assert!(err.contains("skin 0: it names a node"), "{err}");
+        let err = read_str(&json.replace(r#""joints":[1,2]"#, r#""joints":[1,2,0]"#)).unwrap_err();
+        assert!(err.contains("skin 0: it binds 2 of its 3 joints"), "{err}");
+        // Its triangles are where its skin has them, so they're not read without it either.
+        let broken = json.replace(r#""joints":[1,2]"#, r#""joints":[1,5]"#);
+        assert!(read_triangles(broken.as_bytes(), Path::new(".")).is_err());
+    }
+    #[test]
+    fn animations_are_read_as_tracks_of_the_nodes_they_move() {
+        let mut buffer = Buffer::new();
+        let times = buffer.floats(&[0.0, 0.5, 2.0], "SCALAR", 1);
+        let slides = buffer.floats(&[0.0, 1.0, 0.0, 0.0, 3.0, 0.0, 4.0, 3.0, 0.0], "VEC3", 3);
+        let turns = buffer.floats(
+            &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 3.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+            "VEC4",
+            4,
+        );
+        let file = |interpolation: &str, times: [usize; 2]| {
+            buffer.gltf(&format!(
+                r#""nodes":[{{"name":"Rig","children":[1]}},{{"name":"upper"}},{{"name":"Elsewhere"}}],
+                "scenes":[{{"nodes":[0]}}],"scene":0,
+                "animations":[
+                    {{"name":"Wave","samplers":[
+                        {{"input":{},"output":{slides}}},
+                        {{"input":{},"output":{turns},"interpolation":"{interpolation}"}},
+                        {{"input":{},"output":{slides}}}
+                    ],"channels":[
+                        {{"sampler":0,"target":{{"node":1,"path":"translation"}}}},
+                        {{"sampler":1,"target":{{"node":0,"path":"rotation"}}}},
+                        {{"sampler":2,"target":{{"node":2,"path":"scale"}}}},
+                        {{"sampler":0,"target":{{"node":0,"path":"scale"}}}}
+                    ]}},
+                    {{"samplers":[],"channels":[]}}
+                ]"#,
+                times[0], times[1], times[0],
+            ))
+        };
+        let model = read_str(&file("STEP", [times, times])).unwrap();
+        assert_eq!(model.skeleton.len(), 2);
+        let [wave, unnamed] = &model.clips[..] else {
+            panic!("{} clips", model.clips.len());
+        };
+        assert_eq!((wave.name.as_str(), unnamed.name.as_str()), ("Wave", ""));
+        assert!(unnamed.tracks.is_empty());
+        // The track of a node the scene doesn't reach is left out.
+        let [slide, turn, grow] = &wave.tracks[..] else {
+            panic!("{} tracks", wave.tracks.len());
+        };
+        assert_eq!(
+            (slide.node, slide.path, slide.step),
+            (1, TrackPath::Translation, false)
+        );
+        assert_eq!(slide.times, [0.0, 0.5, 2.0]);
+        assert_eq!(slide.values[2], [4.0, 3.0, 0.0, 0.0]);
+        assert_eq!(
+            (turn.node, turn.path, turn.step),
+            (0, TrackPath::Rotation, true)
+        );
+        assert_eq!(turn.values[1], [0.0, 0.0, 1.0, 0.0], "made of length 1");
+        assert_eq!((grow.node, grow.path), (0, TrackPath::Scale));
+
+        // What the engine doesn't read of an animation is an error saying so.
+        let err = read_str(&file("CUBICSPLINE", [times, times])).unwrap_err();
+        assert!(
+            err.contains("animation 0, `Wave`: it has a cubic spline"),
+            "{err}"
+        );
+        // Times in place of turns: three values for three times, but not four numbers each.
+        let err = read_str(&file("LINEAR", [times, slides])).unwrap_err();
+        assert!(err.contains("its times are Vec3 of F32"), "{err}");
+        let mut backward = Buffer::new();
+        let times = backward.floats(&[0.0, 2.0, 0.5], "SCALAR", 1);
+        let slides = backward.floats(&[0.0; 9], "VEC3", 3);
+        let err = read_str(&backward.gltf(&format!(
+            r#""nodes":[{{}}],"animations":[{{"samplers":[{{"input":{times},"output":{slides}}}],
+            "channels":[{{"sampler":0,"target":{{"node":0,"path":"translation"}}}}]}}]"#
+        )))
+        .unwrap_err();
+        assert!(err.contains("times don't each come after"), "{err}");
+        let err = read_str(&backward.gltf(&format!(
+            r#""nodes":[{{}}],"animations":[{{"samplers":[{{"input":{times},"output":{slides}}}],
+            "channels":[{{"sampler":0,"target":{{"node":7,"path":"translation"}}}}]}}]"#
+        )))
+        .unwrap_err();
+        assert!(err.contains("animation 0: it names a node"), "{err}");
     }
 
     #[test]

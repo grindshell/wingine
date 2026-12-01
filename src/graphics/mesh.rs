@@ -231,6 +231,24 @@ impl GpuVertex {
     }
 }
 
+/// The joints a corner of a skinned mesh follows, four of its skin's, then how far it follows
+/// each, four parts of 255 that add up to it, as the GPU stores them: 8 bytes, beside the
+/// corner's [`GpuVertex`]. A joint it doesn't follow weighs nothing.
+pub(crate) type SkinVertex = [u8; 8];
+
+/// How many joints a skin needs for the corners of `skin` to follow: one more than the last
+/// any of them weighs anything by, or 0 if they follow none.
+pub(crate) fn joints_followed(skin: &[SkinVertex]) -> u32 {
+    let followed = |corner: &SkinVertex| {
+        let last = (0..4)
+            .filter(|&i| corner[4 + i] > 0)
+            .map(|i| corner[i])
+            .max();
+        last.map_or(0, |last| u32::from(last) + 1)
+    };
+    skin.iter().map(followed).max().unwrap_or(0)
+}
+
 /// A mesh uploaded to the GPU, created with [`Context::create_mesh`](crate::Context::create_mesh)
 /// and drawn with [`Canvas3d::draw_mesh`](super::Canvas3d::draw_mesh). Its corners can be moved
 /// with [`Context::write_mesh`](crate::Context::write_mesh).
@@ -248,6 +266,9 @@ struct MeshInner {
     place: Place,
     vertex_count: u32,
     index_count: u32,
+    /// How many joints a skin needs for its corners to follow: one more than the last any of
+    /// them does. 0 for a mesh that isn't skinned, which has no joints beside its corners.
+    joints: u32,
     written: Mutex<Written>,
     /// Whether the GPU has yet to be given the vertices last written. Read for every draw call
     /// of the mesh, so it's beside the lock, not behind it.
@@ -297,17 +318,43 @@ impl Drop for MeshInner {
 impl Mesh {
     /// Makes a mesh of `data`, its corners and triangles in `buffers`.
     pub(crate) fn new(buffers: &MeshBuffers, data: &MeshData) -> Result<Self, String> {
+        Self::made(buffers, data, None)
+    }
+
+    /// Makes a skinned mesh of `data`, with `skin` each of its corners' joints and weights,
+    /// which a posed draw bends it by. Drawn unposed, it's a mesh like any other.
+    #[cfg(feature = "models")]
+    pub(crate) fn skinned(
+        buffers: &MeshBuffers,
+        data: &MeshData,
+        skin: &[SkinVertex],
+    ) -> Result<Self, String> {
+        let (corners, given) = (data.vertices.len(), skin.len());
+        if given != corners {
+            return Err(format!("joints for {given} of its {corners} vertices"));
+        }
+        Self::made(buffers, data, Some(skin))
+    }
+
+    fn made(
+        buffers: &MeshBuffers,
+        data: &MeshData,
+        skin: Option<&[SkinVertex]>,
+    ) -> Result<Self, String> {
         if let Some(problem) = data.problem() {
             return Err(problem);
         }
         let vertices: Vec<GpuVertex> = data.vertices.iter().copied().map(GpuVertex::of).collect();
-        let place = buffers.place(&vertices, &data.indices);
+        let place = buffers.place(&vertices, &data.indices, skin);
+        // A skinned mesh needs a joint at least, so it's told from one that isn't.
+        let joints = skin.map_or(0, |skin| joints_followed(skin).max(1));
         Ok(Self {
             inner: Arc::new(MeshInner {
                 buffers: buffers.clone(),
                 place,
                 vertex_count: data.vertices.len() as u32,
                 index_count: data.indices.len() as u32,
+                joints,
                 written: Mutex::new(Written {
                     vertices: Vec::new(),
                     bounds: data.bounds(),
@@ -334,6 +381,11 @@ impl Mesh {
     /// How many triangles there are.
     pub fn triangle_count(&self) -> u32 {
         self.inner.index_count / 3
+    }
+
+    /// How many joints a skin needs for it to be drawn posed: 0 for a mesh that isn't skinned.
+    pub(crate) fn joints_needed(&self) -> u32 {
+        self.inner.joints
     }
 
     /// The box its vertices take up, as it was made or last written, or `None` if it has none.

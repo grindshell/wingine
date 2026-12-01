@@ -23,7 +23,10 @@ use crate::{
 use std::collections::HashMap;
 
 #[cfg(feature = "models")]
-use crate::graphics::{Color, Model, ModelPart, Sprite, model_file};
+use crate::graphics::{
+    Binding, Color, Model, ModelClip, ModelPart, Skeleton, Sprite, model_file,
+    pose::{self, SkeletonNode, Skin},
+};
 
 /// Engine services available to a game: input, audio, saves, folders the player picks, the canvas
 /// size, the built-in font, loading textures, fonts and models, and how long frames take.
@@ -445,10 +448,20 @@ impl Context {
     /// texture coordinates leave it if its sampler says so, and moved by its
     /// `KHR_texture_transform`. A material's alpha cuts out what's less than half opaque, as
     /// meshes do, unless it's opaque, when its alpha is ignored, and a double-sided material shows
-    /// from behind too. Skins, morph targets, animations, cameras, lights and the rest of
-    /// materials are left out, and files that need an extension the engine doesn't read are
-    /// refused, but for `KHR_lights_punctual`, which a file with a lamp in it says it needs: its
-    /// lights are left out all the same.
+    /// from behind too. Morph targets, cameras, lights and the rest of materials are left out,
+    /// and files that need an extension the engine doesn't read are refused, but for
+    /// `KHR_lights_punctual`, which a file with a lamp in it says it needs: its lights are left
+    /// out all the same.
+    ///
+    /// A file with a skin or an animation gives the model its
+    /// [skeleton](Model::skeleton), every node its scene reaches, and its
+    /// [clips](Model::clips), each animation's tracks of translation, rotation and scale,
+    /// stepped or linear: a cubic spline is refused. Its skinned meshes follow the first four
+    /// joints each vertex is weighted to, of a skin of 256 joints at most, and every
+    /// [part](Model::parts) says how a pose moves it ([`ModelPart::binding`]), drawn with
+    /// [`Canvas3d::draw_model_posed`](crate::graphics::Canvas3d::draw_model_posed).
+    /// [`Canvas3d::draw_model`](crate::graphics::Canvas3d::draw_model) still draws it as
+    /// modelled.
     ///
     /// The file's names are kept. Each [part](Model::parts) has the name of the node that
     /// places it and of its material, with the material's base color apart from its mesh's
@@ -496,12 +509,26 @@ impl Context {
                 return Err(error(problem));
             }
         }
-        let meshes = data
-            .meshes
-            .iter()
-            .map(|mesh| Mesh::new(self.renderer.mesh_buffers(), mesh))
+        // A mesh a skin binds keeps its vertices' joints, and the box round what each moves.
+        let mut bound = vec![false; data.meshes.len()];
+        for part in data.parts.iter().filter(|part| part.skin.is_some()) {
+            bound[part.mesh] = true;
+        }
+        let skinned = |mesh: usize| data.mesh_skins[mesh].as_deref().filter(|_| bound[mesh]);
+        let buffers = self.renderer.mesh_buffers();
+        let meshes = (data.meshes.iter().enumerate())
+            .map(|(index, mesh)| match skinned(index) {
+                Some(skin) => Mesh::skinned(buffers, mesh, skin),
+                None => Mesh::new(buffers, mesh),
+            })
             .collect::<std::result::Result<Vec<_>, _>>()
             .map_err(error)?;
+        let joint_boxes: Vec<_> = (data.meshes.iter().enumerate())
+            .map(|(index, mesh)| {
+                let positions = mesh.vertices.iter().map(|vertex| vertex.position);
+                skinned(index).map(|skin| pose::joint_boxes(positions, skin))
+            })
+            .collect();
         let sprites: Vec<Sprite> = data
             .textures
             .iter()
@@ -530,6 +557,31 @@ impl Context {
             names.entry(name).or_insert_with(|| name.into()).clone()
         }
         let mut names = HashMap::new();
+        // The file's nodes, for one that moves: with a skin, or an animation.
+        let skeleton = (!data.skins.is_empty() || !data.clips.is_empty()).then(|| {
+            let nodes = data.skeleton.iter().map(|node| SkeletonNode {
+                name: shared(&mut names, node.name.as_deref().unwrap_or_default()),
+                parent: node.parent.unwrap_or(pose::NO_NODE),
+                rest: node.rest,
+            });
+            Skeleton::new(nodes.collect())
+        });
+        let skins: Vec<Arc<Skin>> = (data.skins.iter())
+            .map(|skin| {
+                Arc::new(Skin {
+                    joints: skin.joints.clone(),
+                    inverse_binds: skin.inverse_binds.clone(),
+                })
+            })
+            .collect();
+        let binding = |part: &model_file::PartData| {
+            let skeleton = skeleton.clone()?;
+            let boxes = part.skin.zip(joint_boxes[part.mesh].clone());
+            Some(match boxes {
+                Some((skin, boxes)) => Binding::to_joints(skeleton, skins[skin].clone(), boxes),
+                None => Binding::to_node(skeleton, part.placed_by),
+            })
+        };
         let parts = data
             .parts
             .iter()
@@ -548,12 +600,21 @@ impl Context {
                     node: (part.node.as_deref()).map(|name| shared(&mut names, name)),
                     material: (part.material.as_deref()).map(|name| shared(&mut names, name)),
                     color: Color::from_linear(part.color),
+                    binding: binding(part),
                 }
             })
             .collect();
         let nodes = data.nodes.iter();
-        let nodes = nodes.map(|(name, at)| (shared(&mut names, name), *at));
-        Ok(Model::read_from(parts, nodes.collect(), data.files))
+        let nodes: Vec<_> = nodes
+            .map(|(name, at)| (shared(&mut names, name), *at))
+            .collect();
+        let clips = match &skeleton {
+            Some(skeleton) => (data.clips.into_iter())
+                .map(|clip| ModelClip::new(clip.name.into(), skeleton.clone(), clip.tracks))
+                .collect(),
+            None => Vec::new(),
+        };
+        Ok(Model::read_from(parts, nodes, data.files, skeleton, clips))
     }
 }
 
@@ -608,6 +669,99 @@ mod tests {
         // Linear 0.5 is sRGB 0.735.
         assert_eq!(part.emission.to_rgba8(), [255, 188, 0, 255]);
         assert!(part.emission_sprite.is_none());
+    }
+
+    #[cfg(feature = "models")]
+    #[test]
+    fn models_with_skins_keep_their_skeletons_their_clips_and_how_poses_move_them() {
+        use crate::{
+            Context,
+            graphics::{Model, ModelClip, ModelPart, Pose},
+        };
+        let mut headless = Headless::new().expect("a GPU adapter is available");
+        let ctx = headless.context();
+        let load = |ctx: &mut Context, name: &str| -> Model {
+            let models = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/models");
+            ctx.load_model(format!("{models}/{name}.glb")).unwrap()
+        };
+        let scarecrow = load(ctx, "scarecrow");
+        // Its armature, the armature's seven bones, and the node of its body.
+        let skeleton = scarecrow.skeleton().expect("it has a skin");
+        assert_eq!(skeleton.node_count(), 9);
+        let bones = [
+            "arm.L",
+            "arm.R",
+            "chest",
+            "forearm.L",
+            "forearm.R",
+            "head",
+            "stake",
+        ];
+        assert!(bones.iter().all(|bone| skeleton.find(bone).is_some()));
+        let forearm = skeleton.find("forearm.L").unwrap();
+        let upper = skeleton.parent(forearm).map(|arm| skeleton.name(arm));
+        assert_eq!(upper, Some("arm.L"));
+        let clips: Vec<&str> = scarecrow.clips().iter().map(ModelClip::name).collect();
+        assert_eq!(clips, ["Droop", "Sway"]);
+        let sway = scarecrow.clip("Sway").unwrap();
+        assert!((sway.duration() - 2.0).abs() < 1e-5, "{}", sway.duration());
+        assert!(scarecrow.clip("Dance").is_none());
+
+        // Each of its four parts follows the skin, and between them every bone.
+        assert_eq!(scarecrow.parts().len(), 4);
+        for part in scarecrow.parts() {
+            let binding = part.binding.as_ref().expect("it follows a pose");
+            assert_eq!(binding.skin().map(|(_, joints)| joints), Some(7));
+            assert!(part.mesh.joints_needed() > 0 && part.follows(binding));
+        }
+        let mut joints = scarecrow.joints();
+        joints.sort_unstable();
+        assert_eq!(joints, bones);
+
+        // At rest a pose leaves it where it was modelled; drooping, its arms hang, so it's
+        // narrower, and its hands lower.
+        let near = |a: [f32; 3], b: [f32; 3]| (0..3).all(|i| (a[i] - b[i]).abs() < 1e-4);
+        let rest = skeleton.rest();
+        let (modelled, at_rest) = (scarecrow.bounds().unwrap(), scarecrow.posed_bounds(&rest));
+        let at_rest = at_rest.unwrap();
+        assert!(near(at_rest.min, modelled.min) && near(at_rest.max, modelled.max));
+        let mut drooping = skeleton.rest();
+        drooping.sample(scarecrow.clip("Droop").unwrap(), 0.0);
+        let drooped = scarecrow.posed_bounds(&drooping).unwrap();
+        assert!(drooped.max[0] < modelled.max[0] - 0.1, "{drooped:?}");
+        let hand = |pose: &Pose| pose.node("forearm.L").unwrap().apply([0.0, 0.3, 0.0]);
+        assert!(hand(&drooping)[1] < hand(&rest)[1] - 0.2);
+        // A box for each joint a part's corners follow: the head; the chest and both arms'
+        // two bones; the stake; and both forearms, for the hands.
+        let boxes = |pose: &Pose| {
+            let mut boxes = Vec::new();
+            for part in scarecrow.parts() {
+                part.posed_boxes(pose, &mut boxes);
+            }
+            boxes
+        };
+        assert_eq!(boxes(&rest).len(), 1 + 5 + 1 + 2);
+        assert_ne!(boxes(&rest), boxes(&drooping));
+
+        // The hat is a file of its own with the same bones: every joint of its skin is a node
+        // of the scarecrow's skeleton, whose pose moves it, nodding with the head.
+        let hat = load(ctx, "scarecrow_hat");
+        assert!(hat.clips().is_empty());
+        assert!(!hat.skeleton().unwrap().is(skeleton));
+        let named = hat.joints();
+        assert!(!named.is_empty() && named.iter().all(|joint| skeleton.find(joint).is_some()));
+        let [worn, nodding] = [&rest, &drooping].map(|pose| hat.posed_bounds(pose).unwrap());
+        assert!(near(worn.min, hat.bounds().unwrap().min));
+        assert!((nodding.max[2] - worn.max[2]).abs() > 0.02, "{nodding:?}");
+
+        // A file with neither a skin nor an animation has no skeleton, and a pose moves none
+        // of it.
+        let table = load(ctx, "table");
+        assert!(table.skeleton().is_none() && table.clips().is_empty());
+        assert!(table.joints().is_empty());
+        let unbound = |part: &ModelPart| part.binding.is_none() && part.mesh.joints_needed() == 0;
+        assert!(table.parts().iter().all(unbound));
+        assert_eq!(table.posed_bounds(&drooping), table.bounds());
     }
 
     #[cfg(feature = "models")]

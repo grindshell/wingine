@@ -6,6 +6,7 @@ use super::{
     Blend, Camera, Canvas3d, Color, Font, Light, Mesh, Sprite, TextLayout, Texture, View3d,
     camera::Transform,
     font::PlacedGlyph,
+    pose::{JointRows, Posing},
     view3d::{Instance, MeshDraw, MeshOrder, Segment3d, Sight, lights_of, shadows_of},
 };
 use crate::{
@@ -52,6 +53,11 @@ pub struct Canvas {
     /// which draw only into their views' shadow maps.
     pub(crate) shadow_draws: Vec<MeshDraw>,
     pub(crate) shadow_instances: Vec<Instance>,
+    /// The joints of the skinned meshes drawn in them bent by a pose, each such draw's from
+    /// where its instance says ([`Instance::posed`]), and the pose they were last worked out
+    /// for.
+    pub(crate) joints: Vec<JointRows>,
+    pub(crate) posing: Posing,
     /// The lights added to them, in order.
     pub(crate) lights: Vec<Light>,
     width: f32,
@@ -82,6 +88,8 @@ impl Canvas {
             instances: Vec::new(),
             shadow_draws: Vec::new(),
             shadow_instances: Vec::new(),
+            joints: Vec::new(),
+            posing: Posing::default(),
             lights: Vec::new(),
             width: 0.0,
             height: 0.0,
@@ -218,6 +226,8 @@ impl Canvas {
         self.instances.clear();
         self.shadow_draws.clear();
         self.shadow_instances.clear();
+        self.joints.clear();
+        self.posing.clear();
         self.lights.clear();
     }
 
