@@ -646,6 +646,13 @@ pub(crate) struct SimulatedInput {
 }
 
 impl SimulatedInput {
+    pub fn set_focused(&mut self, focused: bool) {
+        if !focused {
+            self.modifiers = egui::Modifiers::default();
+        }
+        self.events.push(egui::Event::WindowFocused(focused));
+    }
+
     /// Presses or releases `key`, or with `repeat`, repeats it.
     pub fn key(&mut self, key: Key, pressed: bool, repeat: bool) {
         let modifiers = &mut self.modifiers;

@@ -516,6 +516,16 @@ Returns whether `button` was released for this update.
 When the window loses focus, every key and button that was held counts as released, since the
 window no longer hears about them.
 
+### `input.focus_lost`
+
+```lua
+wg.input.focus_lost(): boolean
+```
+
+Returns true for the first game update after the window loses focus, even if the player has
+already returned. Check this before completing a drag on `mouse_released` to cancel the drag
+when the player switches windows. An ordinary button release leaves this false.
+
 ### `input.wheel`
 
 ```lua

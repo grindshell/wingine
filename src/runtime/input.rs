@@ -10,6 +10,10 @@ use crate::{
 
 pub(super) fn module(lua: &Lua, lent: &Lent) -> mlua::Result<Table> {
     let input = lua.create_table()?;
+    input.set("focus_lost", {
+        let lent = lent.clone();
+        lua.create_function(move |_, ()| lent.context(|ctx| ctx.input().focus_lost()))?
+    })?;
     input.set("bind", {
         let lent = lent.clone();
         lua.create_function(

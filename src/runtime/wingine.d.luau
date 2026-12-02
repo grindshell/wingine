@@ -1854,6 +1854,8 @@ export type InputApi = {
     mouse_pressed: (button: MouseButton) -> boolean,
     --- Returns whether `button` was released for this update.
     mouse_released: (button: MouseButton) -> boolean,
+    --- Whether the window lost focus since the last update, even if focus has already returned.
+    focus_lost: () -> boolean,
     --- Returns how far the mouse wheel turned for this update, in notches: `y` positive turned
     --- away from the player, as to scroll up, and `x` positive tilted right. A touchpad scrolls by
     --- fractions of a notch.
@@ -2176,6 +2178,8 @@ declare sim: {
     gui_rect: (label: string) -> Rect?,
     --- Resizes the window, in pixels.
     resize: (width: number, height: number) -> (),
+    --- Gives the simulated window focus or takes it away. It starts focused.
+    set_focused: (focused: boolean) -> (),
     --- Presses the window's close button, and returns whether the window would close.
     request_close: () -> boolean,
     --- Returns whether the game called `window.quit`.

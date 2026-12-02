@@ -249,11 +249,15 @@ the canvas to where the canvas is, and [`sim.click`](#the-mouse) there.
 
 ```lua
 sim.resize(width: number, height: number)
+sim.set_focused(focused: boolean)
 sim.request_close(): boolean
 sim.has_quit(): boolean
 ```
 
 `sim.resize` resizes the window, in pixels; it starts the size `conf.luau` gives it.
+`sim.set_focused(false)` takes focus from the window and releases held controls, as switching
+windows does. It starts focused. `sim.set_focused(true)` returns focus. Like other input,
+these calls take effect in the game on its next update.
 `sim.request_close` presses its close button, calling the game's
 [`close_requested`](globals.md#close_requested), and returns whether the window would close.
 `sim.has_quit` tells whether the game called [`window.quit`](window.md#windowquit).

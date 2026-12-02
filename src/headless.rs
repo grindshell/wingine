@@ -257,6 +257,7 @@ pub struct Simulation<G> {
     timestep: Timestep,
     /// The virtual window's size, in physical pixels.
     output: [u32; 2],
+    focused: bool,
     /// Whether the canvas holds a frame drawn at the current output size.
     drawn: bool,
     render_every_frame: bool,
@@ -346,6 +347,7 @@ impl<G: Game> Simulation<G> {
             game,
             timestep,
             output,
+            focused: true,
             drawn: false,
             render_every_frame: false,
             frames: 0,
@@ -424,6 +426,25 @@ impl<G: Game> Simulation<G> {
         self.headless.ctx.folders.answer(picked.clone());
         self.wake();
         Ok(picked)
+    }
+
+    /// Gives the simulated window focus or takes it away. Losing focus releases held controls,
+    /// stops key repeats and sets [`Input::focus_lost`](crate::input::Input::focus_lost) for the
+    /// next update, even if focus returns before then.
+    pub fn set_focused(&mut self, focused: bool) {
+        if self.focused == focused {
+            return;
+        }
+        self.wake();
+        self.focused = focused;
+        if !focused {
+            self.headless.ctx.input.lose_focus();
+            self.repeating = None;
+            self.keys_held.clear();
+            self.actions_held.clear();
+        }
+        #[cfg(feature = "egui")]
+        self.gui_input.set_focused(focused);
     }
 
     /// Presses the window's close button, as [`Game::close_requested`] hears it, and tells
@@ -1046,6 +1067,7 @@ impl<G: Game> Simulation<G> {
             .limits()
             .max_texture_dimension_2d as usize;
         let mut input = egui::RawInput {
+            focused: self.focused,
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
             max_texture_side: Some(max_texture_side),
             time: Some(time),
@@ -1053,11 +1075,9 @@ impl<G: Game> Simulation<G> {
         };
         // The simulated display has one physical pixel per logical pixel, independently
         // of the game's egui zoom. A real window supplies this in its viewport input.
-        input
-            .viewports
-            .entry(egui::ViewportId::ROOT)
-            .or_default()
-            .native_pixels_per_point = Some(1.0);
+        let viewport = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+        viewport.native_pixels_per_point = Some(1.0);
+        viewport.focused = Some(self.focused);
         if events {
             input.events = self.gui_input.take_events();
         }

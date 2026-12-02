@@ -121,6 +121,48 @@ fn tests_are_found_run_and_reported() {
 }
 
 #[test]
+fn focus_loss_reaches_the_next_game_update_even_after_focus_returns() {
+    let folder = game(
+        "focus_loss",
+        &[
+            ("conf.luau", "return { update_rate = 30 }"),
+            (
+                "main.luau",
+                "local input = require('@wingine').input
+                losses, cancelled, drops = 0, 0, 0
+                function update()
+                    if input.focus_lost() then
+                        losses += 1
+                        if input.mouse_released('left') then cancelled += 1 end
+                    elseif input.mouse_released('left') then
+                        drops += 1
+                    end
+                end",
+            ),
+            (
+                "focus.test.luau",
+                "test('returns before the next update', function()
+                    sim.press_mouse('left')
+                    sim.step(2)
+                    sim.set_focused(false)
+                    sim.set_focused(true)
+                    sim.step(4)
+                    assert_equal(losses, 1)
+                    assert_equal(cancelled, 1)
+                    assert_equal(drops, 0)
+                    sim.press_mouse('left')
+                    sim.release_mouse('left')
+                    sim.step(2)
+                    assert_equal(drops, 1)
+                    assert_equal(losses, 1)
+                end)",
+            ),
+        ],
+    );
+    assert_passed(&run(&folder));
+}
+
+#[test]
 fn each_test_starts_from_a_fresh_game() {
     let folder = game(
         "fresh",

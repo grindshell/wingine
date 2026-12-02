@@ -75,7 +75,8 @@
 //! - The game's interface, with the `egui` feature: `sim.click_gui(label)` clicks the widget
 //!   labelled `label`, laid out in the frame before, and runs the frame that completes the click;
 //!   `sim.gui_rect(label)` returns where it is, a rect in canvas pixels, or `nil`.
-//! - The window: `sim.resize(width, height)` resizes it, `sim.request_close()` presses its close
+//! - The window: `sim.set_focused(focused)` changes its focus, `sim.resize(width, height)`
+//!   resizes it, `sim.request_close()` presses its close
 //!   button, returning whether it would close, and `sim.has_quit()` tells whether the game called
 //!   `window.quit`.
 //! - Screenshots, of the latest frame as the window would show it, at its size:
@@ -162,6 +163,7 @@ const REQUESTS: &[&str] = &[
     "hold_button",
     "move_stick",
     "resize",
+    "set_focused",
     "request_close",
     "has_quit",
     "screenshot",
@@ -1043,6 +1045,10 @@ impl Runner<'_> {
                     return Err(Refusal::Raise(message));
                 }
                 simulation.resize(width, height);
+                nothing
+            }
+            "set_focused" => {
+                simulation.set_focused(args.get(0)?);
                 nothing
             }
             "request_close" => {

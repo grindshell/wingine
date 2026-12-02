@@ -54,6 +54,7 @@ const PIXELS_PER_NOTCH: f64 = 40.0;
 /// how far the mouse moved from [`Input::mouse_motion`].
 #[derive(Debug, Default)]
 pub struct Input {
+    focus_lost: bool,
     keys: Buttons<Key>,
     mouse_buttons: Buttons<MouseButton>,
     mouse_position: Option<[f32; 2]>,
@@ -298,6 +299,12 @@ impl Input {
     /// where the stick is along them.
     pub fn axis(&self, negative: &str, positive: &str) -> f32 {
         self.strength(positive) - self.strength(negative)
+    }
+
+    /// Whether the window lost focus since the previous update, even if it regained focus
+    /// before this one. A game can cancel a drag before handling the buttons released on blur.
+    pub fn focus_lost(&self) -> bool {
+        self.focus_lost
     }
 
     /// The cursor's position in canvas pixels, or `None` while it is outside the window. With a
@@ -554,7 +561,8 @@ impl Input {
 
     /// Releases every held key and button, and the mouse if it's captured, for when the window
     /// loses focus and stops receiving input events.
-    pub(crate) fn release_all(&mut self) {
+    pub(crate) fn lose_focus(&mut self) {
+        self.focus_lost = true;
         self.set_mouse_captured(false);
         self.keys.release_all();
         self.mouse_buttons.release_all();
@@ -566,6 +574,7 @@ impl Input {
     /// Clears this frame's presses, releases, text, turns of the wheel and moves of the mouse.
     /// Call after the game has updated.
     pub(crate) fn end_frame(&mut self) {
+        self.focus_lost = false;
         self.text.clear();
         self.wheel = [0.0, 0.0];
         self.mouse_motion = [0.0, 0.0];
@@ -1293,7 +1302,7 @@ mod tests {
     }
 
     #[test]
-    fn release_all_releases_held_keys_and_buttons() {
+    fn losing_focus_releases_held_keys_and_buttons_for_one_update() {
         let mut input = Input::new();
         input.connect_gamepad(1, "Pad".into());
         input.key_down(Key::LeftAlt);
@@ -1302,7 +1311,9 @@ mod tests {
         input.set_gamepad_button(1, GamepadButton::South, 1.0);
         input.set_gamepad_axis(1, Stick::Left, Axis::X, 1.0);
         input.end_frame();
-        input.release_all();
+        assert!(!input.focus_lost());
+        input.lose_focus();
+        assert!(input.focus_lost());
         assert!(input.key_released(Key::LeftAlt) && input.key_released(Key::Tab));
         assert!(!input.key_held(Key::LeftAlt) && !input.key_held(Key::Tab));
         assert!(input.mouse_released(MouseButton::Left));
@@ -1311,6 +1322,9 @@ mod tests {
         assert!(gamepad.released(GamepadButton::South) && !gamepad.held(GamepadButton::South));
         assert!(gamepad.released(GamepadButton::LeftStickRight));
         assert_eq!(gamepad.strength(GamepadButton::LeftStickRight), 0.0);
+        input.end_frame();
+        assert!(!input.focus_lost());
+        assert!(!input.mouse_released(MouseButton::Left));
     }
 
     #[test]
@@ -1321,6 +1335,7 @@ mod tests {
         input.end_frame();
         input.mouse_up(MouseButton::Right);
         assert!(input.mouse_released(MouseButton::Right));
+        assert!(!input.focus_lost());
         assert!(!input.mouse_held(MouseButton::Right));
     }
 
@@ -1631,7 +1646,7 @@ mod tests {
         let mut input = Input::new();
         input.set_mouse_captured(true);
         input.move_mouse_by([2.0, 0.0]);
-        input.release_all();
+        input.lose_focus();
         assert!(!input.mouse_captured());
         assert_eq!(input.mouse_motion(), [0.0, 0.0]);
         input.move_mouse_by([2.0, 0.0]);

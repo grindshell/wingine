@@ -655,7 +655,7 @@ where
             WindowEvent::Focused(focused) => {
                 state.focused = focused;
                 if !focused {
-                    state.ctx.input.release_all();
+                    state.ctx.input.lose_focus();
                     state.capture_mouse();
                 }
             }
