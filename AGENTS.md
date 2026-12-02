@@ -150,7 +150,8 @@ references in their own right.
   (`Color::times`, which leaves white's other as it is, to the bit, so a model of white
   materials or drawn untinted shows as it did when the color was in the vertices), and
   `Canvas3d::draw_part` draws one part in a color it's handed, which is how a Rust game leaves
-  a part out or recolors one. Luau has neither: a script draws a model whole. A file's skins and
+  a part out or recolors one. Luau draws a part from `model:parts()` with `graphics.draw_model_part`.
+  A file's skins and
   animations are read too (`pose.rs`): a `Skeleton` is every node its scene reaches, a `Pose`
   where each is in its parent (`Pose::sample` from a `ModelClip` at a time, `Pose::mix`, its
   turns by `libm`), and a part's `Binding` how a pose moves it, a skinned mesh by its joints and
@@ -169,7 +170,8 @@ references in their own right.
   one's box (`Casters`). A view works a pose out once for the parts drawn by it one after
   another (`Posing`, by the pose's stamp, which every change to it renews). The pipelines for
   posed meshes, their bind group and the joints' buffer are made when one is first drawn
-  (`Posed`), so a game with none makes none. Luau has no call for any of it. Picking is by boxes
+  (`Posed`), so a game with none makes none. Luau samples and mixes poses from `model:new_pose()`
+  and supplies them to whole-model or part draws. Picking is by boxes
   (`Bounds3`, `Ray::hit_box`), and in Rust by triangles a game holds itself (`Ray::hit_triangle`):
   no mesh keeps its own where games read them, so a model file's are read again, without a GPU
   or its textures (`Model::read_triangles`). A mesh's vertices can be written again

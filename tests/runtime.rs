@@ -5401,6 +5401,8 @@ fn luau_games_load_and_draw_models() {
 
     // A top and four legs, each a box.
     assert_eq!(simulation.eval::<u32>("desk:triangle_count()"), 60);
+    assert!(simulation.eval::<bool>("desk:new_pose() == nil and #desk:clips() == 0"));
+    assert!(simulation.eval::<bool>("#desk:joints() == 0 and not desk:parts()[1]:has_binding()"));
     let bounds: [f32; 6] = simulation
         .eval::<(f32, f32, f32, f32, f32, f32)>("low.x, low.y, low.z, high.x, high.y, high.z")
         .into();
@@ -5431,6 +5433,90 @@ fn luau_games_load_and_draw_models() {
     simulation.step();
     assert!(simulation.game().error().is_none());
     assert_eq!(simulation.eval::<u32>("again:triangle_count()"), 12);
+}
+
+/// The reference is the Rust scene in screenshots::models_posed. Luau draws the right figure
+/// part by part, including a hat from another file bound to the body's pose.
+#[test]
+#[cfg(feature = "models")]
+fn luau_games_pose_and_dress_models() {
+    let folder = game(
+        "posed_models",
+        &[
+            (
+                "conf.luau",
+                "return { width = 192, height = 96, resolution = { width = 192, height = 96 } }",
+            ),
+            (
+                "main.luau",
+                "local g = require('@wingine').graphics
+            local v = vector.create
+            local body = g.load_model('scarecrow.glb')
+            local hat = g.load_model('scarecrow_hat.glb')
+            local parts, brim = body:parts(), hat:parts()[1]
+            assert(brim:node() == 'Scarecrow hat' and brim:material() == 'Hat')
+            assert(brim:has_binding() and #hat:joints() > 0 and not body:has_node('absent'))
+            for _, joint in hat:joints() do assert(body:has_node(joint)) end
+            assert(type(brim:color()) == 'number')
+            local sway, droop = body:clip('Sway'), body:clip('Droop')
+            assert(#body:clips() == 2 and body:clip('absent') == nil)
+            assert(sway:name() == 'Sway' and sway:duration() >= 0.5)
+            local moving, mixed, lowered = body:new_pose(), body:new_pose(), body:new_pose()
+            assert(not pcall(function() moving:sample(sway, 0/0) end))
+            assert(not pcall(function() mixed:mix(lowered, 2) end))
+            moving:sample(sway, 0.5)
+            moving:mix(moving, 0.25)
+            mixed:sample(sway, 0.5)
+            lowered:sample(droop, 0)
+            mixed:mix(lowered, 0.5)
+            local low, high = body:bounds(mixed)
+            assert(low.x < high.x and low.y < high.y)
+            local floor = g.new_plane(9, 5)
+            function draw()
+                g.clear('#101018')
+                g.begin_3d({
+                    camera = { position = v(0, 2.4, 6), target = v(0, 0.9, 0), fov = 0.8 },
+                    lighting = { direction = v(0.3, -1, 0.5), shadows = { reach = 6 } },
+                })
+                g.draw_mesh(floor, vector.zero, { tint = '#384858' })
+                g.draw_model(body, v(-2, 0, 0))
+                g.draw_model(body, vector.zero, { pose = moving })
+                g.draw_model(hat, vector.zero, { pose = moving })
+                for _, part in parts do
+                    g.draw_model_part(part, v(2, 0, 0), { pose = mixed })
+                end
+                g.draw_model_part(brim, v(2, 0, 0), { pose = mixed, color = hat_color })
+            end
+            function reset_pose() moving:reset() end",
+            ),
+        ],
+    );
+    let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/models");
+    for name in ["scarecrow.glb", "scarecrow_hat.glb"] {
+        fs::copy(models.join(name), folder.join(name)).unwrap();
+    }
+    let mut simulation = simulation(&folder);
+    simulation.step();
+    let frame = simulation.screenshot().unwrap();
+    assert_eq!(simulation.game().error().map(ToString::to_string), None);
+    let reference = wingine::headless::Image::load_png(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/screenshots/models_posed.png"),
+    )
+    .unwrap();
+    let diff = frame.compare(&reference, 2);
+    if !diff.differs_by_at_most(16) {
+        frame.save_png(folder.join("actual.png")).unwrap();
+        panic!("Luau posed models differ from the Rust reference: {diff:?}");
+    }
+    simulation.exec("hat_color = '#ff00ff'");
+    simulation.step();
+    let dyed = simulation.screenshot().unwrap();
+    assert!(!dyed.compare(&frame, 2).differs_by_at_most(16));
+    simulation.exec("reset_pose()");
+    simulation.step();
+    let reset = simulation.screenshot().unwrap();
+    assert!(!reset.compare(&dyed, 2).differs_by_at_most(16));
+    assert_eq!(simulation.game().error().map(ToString::to_string), None);
 }
 
 #[test]

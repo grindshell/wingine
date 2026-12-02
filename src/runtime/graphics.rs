@@ -8,8 +8,9 @@ use super::{Lent, Textures, native::Timing};
 use crate::{
     Context,
     graphics::{
-        Align, Animation, Blend, Camera, Camera3d, Canvas, Color, Font, FontSettings, Light,
-        Lighting, Mesh, MeshData, MeshVertex, Model, Ray, Sprite, SpriteSheet, TextLayout, View3d,
+        Align, Animation, Blend, Camera, Camera3d, Canvas, Canvas3d, Color, Font, FontSettings,
+        Light, Lighting, Mesh, MeshData, MeshVertex, Model, ModelPart, Pose, Ray, Sprite,
+        SpriteSheet, TextLayout, View3d,
     },
     lua::{SceneNode, check_layer, packed_color, vector3},
     math::{Affine3, Bounds3, Rect},
@@ -574,18 +575,10 @@ fn add_3d(lua: &Lua, graphics: &Table, lent: &Lent) -> mlua::Result<()> {
         let lent = lent.clone();
         lua.create_function(
             move |_, (mesh, position, options): (UserDataRef<Mesh>, Vector, Option<Table>)| {
-                let options = MeshOptions::read(options)?;
-                let transform = options.transform(vector3(position));
-                let sprite = options.sprite.as_deref();
-                lent.canvas(|canvas| {
-                    let mut view = canvas.open_view()?;
-                    view.set_casts_shadow(options.casts_shadow);
-                    view.set_glow(options.glow);
-                    view.set_blend(options.blend);
-                    view.draw_mesh(&mesh, transform, sprite, options.tint);
-                    Some(())
-                })?
-                .ok_or_else(|| no_view("draw_mesh"))
+                let options = MeshOptions::read(options.as_ref())?;
+                options.draw(&lent, "draw_mesh", position, |view, transform| {
+                    view.draw_mesh(&mesh, transform, options.sprite.as_deref(), options.tint);
+                })
             },
         )?
     })?;
@@ -593,21 +586,35 @@ fn add_3d(lua: &Lua, graphics: &Table, lent: &Lent) -> mlua::Result<()> {
         let lent = lent.clone();
         lua.create_function(
             move |_, (model, position, options): (UserDataRef<Model>, Vector, Option<Table>)| {
-                let options = MeshOptions::read(options)?;
-                if options.sprite.is_some() {
-                    let message = "draw_model takes no sprite: a model's parts show their own";
-                    return Err(mlua::Error::runtime(message));
-                }
-                let transform = options.transform(vector3(position));
-                lent.canvas(|canvas| {
-                    let mut view = canvas.open_view()?;
-                    view.set_casts_shadow(options.casts_shadow);
-                    view.set_glow(options.glow);
-                    view.set_blend(options.blend);
-                    view.draw_model(&model, transform, options.tint);
-                    Some(())
-                })?
-                .ok_or_else(|| no_view("draw_model"))
+                let (options, pose) = MeshOptions::model(options.as_ref())?;
+                options.draw(
+                    &lent,
+                    "draw_model",
+                    position,
+                    |view, transform| match pose.as_deref() {
+                        Some(pose) => view.draw_model_posed(&model, pose, transform, options.tint),
+                        None => view.draw_model(&model, transform, options.tint),
+                    },
+                )
+            },
+        )?
+    })?;
+    graphics.set("draw_model_part", {
+        let lent = lent.clone();
+        lua.create_function(
+            move |_, (part, position, settings): (UserDataRef<ModelPart>, Vector, Option<Table>)| {
+                let settings = settings.as_ref();
+                let (options, pose) = MeshOptions::model(settings)?;
+                let color = match settings {
+                    Some(table) => table.get::<Option<Color>>("color")?.unwrap_or(part.color),
+                    None => part.color,
+                }.times(options.tint);
+                options.draw(&lent, "draw_model_part", position, |view, transform| {
+                    match pose.as_deref() {
+                        Some(pose) => view.draw_part_posed(&part, pose, transform, color),
+                        None => view.draw_part(&part, transform, color),
+                    }
+                })
             },
         )?
     })?;
@@ -842,7 +849,7 @@ struct MeshOptions {
 }
 
 impl MeshOptions {
-    fn read(options: Option<Table>) -> mlua::Result<Self> {
+    fn read(options: Option<&Table>) -> mlua::Result<Self> {
         let Some(options) = options else {
             return Ok(Self {
                 yaw: 0.0,
@@ -884,6 +891,39 @@ impl MeshOptions {
                 .unwrap_or(Color::BLACK),
             blend: options.get("blend")?,
         })
+    }
+
+    fn model(table: Option<&Table>) -> mlua::Result<(Self, Option<UserDataRef<Pose>>)> {
+        let options = Self::read(table)?;
+        if options.sprite.is_some() {
+            return Err(mlua::Error::runtime(
+                "model drawing takes no sprite: a model's parts show their own",
+            ));
+        }
+        let pose = match table {
+            Some(table) => table.get("pose")?,
+            None => None,
+        };
+        Ok((options, pose))
+    }
+
+    fn draw(
+        &self,
+        lent: &Lent,
+        name: &str,
+        position: Vector,
+        draw: impl FnOnce(&mut Canvas3d<'_>, Affine3),
+    ) -> mlua::Result<()> {
+        let transform = self.transform(vector3(position));
+        lent.canvas(|canvas| {
+            let mut view = canvas.open_view()?;
+            view.set_casts_shadow(self.casts_shadow);
+            view.set_glow(self.glow);
+            view.set_blend(self.blend);
+            draw(&mut view, transform);
+            Some(())
+        })?
+        .ok_or_else(|| no_view(name))
     }
 
     /// Scales, rolls about `z`, pitches about `x` and turns about `y`, then moves to `position`.

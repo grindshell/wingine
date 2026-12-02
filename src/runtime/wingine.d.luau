@@ -474,6 +474,17 @@ export type MeshOptions = {
     blend: Blend?,
 }
 
+--- Placement and lighting as for a mesh. Model parts always use their own sprites.
+export type ModelOptions = MeshOptions & {
+    --- Bends the model by this pose. By default it is drawn as modelled.
+    pose: Pose?,
+}
+
+export type ModelPartOptions = ModelOptions & {
+    --- Replaces the material's base color before multiplying by tint and vertex colors.
+    color: Color?,
+}
+
 --- A corner of a mesh's triangles, for `graphics.new_mesh`.
 export type MeshVertex = {
     position: vector,
@@ -918,9 +929,46 @@ end
 declare extern type Model with
     --- Returns how many triangles its parts have together.
     function triangle_count(self): number
-    --- Returns the least and greatest corners of the box its parts take up, placed in it, or
-    --- nothing if they have no vertices.
-    function bounds(self): (vector?, vector?)
+    --- Returns the least and greatest corners enclosing its parts, as modelled or in this pose.
+    function bounds(self, pose: Pose?): (vector?, vector?)
+    --- Returns the drawable primitives in file order. Cache this list for repeated draws.
+    function parts(self): { ModelPart }
+    --- Returns the named skin joints used by the model's parts.
+    function joints(self): { string }
+    --- Whether the scene contains a node with this name, including nodes without meshes.
+    function has_node(self, name: string): boolean
+    --- Returns the animations in file order.
+    function clips(self): { ModelClip }
+    --- Returns the first clip with this name, or nil if there is none.
+    function clip(self, name: string): ModelClip?
+    --- Creates an independent rest pose, or nil for a model with no skeleton.
+    function new_pose(self): Pose?
+end
+
+declare extern type ModelPart with
+    --- The file's name for the node placing this part, or nil if unnamed.
+    function node(self): string?
+    --- The file's name for its material, or nil if unnamed.
+    function material(self): string?
+    --- The material's base color as a packed 0xRRGGBBAA number.
+    function color(self): number
+    --- Whether a pose can move this part with its nodes or skin joints.
+    function has_binding(self): boolean
+end
+
+declare extern type ModelClip with
+    function name(self): string
+    --- Seconds to the last key. A game wraps time by this duration to loop.
+    function duration(self): number
+end
+
+declare extern type Pose with
+    --- Returns this pose to rest.
+    function reset(self): ()
+    --- Samples at time in seconds, holding the end keys outside the clip.
+    function sample(self, clip: ModelClip, time: number): ()
+    --- Blends toward another pose by an amount from 0 to 1.
+    function mix(self, other: Pose, amount: number): ()
 end
 
 --- Sprites shown one after another at a steady pace. It doesn't keep time: games keep how long
@@ -1700,7 +1748,9 @@ export type GraphicsApi = {
     draw_mesh: (mesh: Mesh, position: vector, options: MeshOptions?) -> (),
     --- Draws `model`'s parts in the 3D view begun last, its origin at `position`, placed by
     --- `options` as a mesh is. Its parts show their own sprites, so `options.sprite` is an error.
-    draw_model: (model: Model, position: vector, options: MeshOptions?) -> (),
+    draw_model: (model: Model, position: vector, options: ModelOptions?) -> (),
+    --- Draws one part in model coordinates, preserving its textures, sides and emission.
+    draw_model_part: (part: ModelPart, position: vector, options: ModelPartOptions?) -> (),
     --- Draws `sprite` standing upright in the 3D view begun last, facing the camera, with the
     --- middle of its bottom edge at `position`: `height` world units tall (1 by default), and
     --- `width` wide (by default, as its shape makes it). A negative `width` mirrors it. It shows

@@ -133,7 +133,8 @@
 //!   (those given, keeping the rest, `bounds = false` taking its box away). A [`Mesh`]
 //!   is userdata with `mesh:triangle_count()` and `mesh:bounds()`, the least and greatest
 //!   corners of the box its vertices take up, as vectors, or nothing if it has none. A [`Model`]
-//!   is userdata with the same methods, its box holding its parts placed in it.
+//!   also exposes its parts and clips in file order. `model:new_pose()` makes an independent
+//!   rest pose if the file has a skeleton. Sample a clip in seconds and mix poses before drawing.
 //! - A [`Tileset`] is userdata with `tileset:add(tile)`, which adds a kind of tile and returns
 //!   its ID, a number. A [`Tile`] is a table `{ sprite, tint, solid }`, where `tint` defaults to
 //!   white and `solid` to false.
@@ -308,8 +309,8 @@ use crate::{
     audio::{PlaySettings, Sound},
     folders::{Entry, EntryKind, Folder},
     graphics::{
-        Animation, Blend, Camera3d, Color, Fog, Font, Light, Lighting, Mesh, Model, Projection,
-        Scaling, Sky, Sprite, SpriteSheet, SunShadows, TextLayout,
+        Animation, Blend, Camera3d, Color, Fog, Font, Light, Lighting, Mesh, Model, ModelClip,
+        ModelPart, Pose, Projection, Scaling, Sky, Sprite, SpriteSheet, SunShadows, TextLayout,
     },
     grid::{Direction, GridMover},
     input::{Control, GamepadButton, Key, MouseButton},
@@ -1358,7 +1359,88 @@ impl mlua::UserData for Mesh {
 impl mlua::UserData for Model {
     fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
         methods.add_method("triangle_count", |_, model, ()| Ok(model.triangle_count()));
-        methods.add_method("bounds", |_, model, ()| Ok(corners(model.bounds())));
+        methods.add_method(
+            "bounds",
+            |_, model, pose: Option<mlua::UserDataRef<Pose>>| {
+                Ok(corners(match pose {
+                    Some(pose) => model.posed_bounds(&pose),
+                    None => model.bounds(),
+                }))
+            },
+        );
+        methods.add_method("parts", |_, model, ()| Ok(model.parts().to_vec()));
+        methods.add_method("joints", |_, model, ()| {
+            Ok(model
+                .joints()
+                .into_iter()
+                .map(str::to_owned)
+                .collect::<Vec<_>>())
+        });
+        methods.add_method("has_node", |_, model, name: String| {
+            Ok(model.node(&name).is_some())
+        });
+        methods.add_method("clips", |_, model, ()| Ok(model.clips().to_vec()));
+        methods.add_method("clip", |_, model, name: String| {
+            Ok(model.clip(&name).cloned())
+        });
+        methods.add_method("new_pose", |_, model, ()| {
+            Ok(model.skeleton().map(|skeleton| skeleton.rest()))
+        });
+    }
+}
+
+impl mlua::UserData for ModelPart {
+    fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_method("node", |_, part, ()| {
+            Ok(part.node.as_deref().map(str::to_owned))
+        });
+        methods.add_method("material", |_, part, ()| {
+            Ok(part.material.as_deref().map(str::to_owned))
+        });
+        methods.add_method("color", |_, part, ()| Ok(packed_color(part.color)));
+        methods.add_method("has_binding", |_, part, ()| Ok(part.binding.is_some()));
+    }
+}
+
+impl mlua::UserData for ModelClip {
+    fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_method("name", |_, clip, ()| Ok(clip.name().to_owned()));
+        methods.add_method("duration", |_, clip, ()| Ok(clip.duration()));
+    }
+}
+
+impl mlua::UserData for Pose {
+    fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_method_mut("reset", |_, pose, ()| {
+            pose.reset();
+            Ok(())
+        });
+        methods.add_method_mut(
+            "sample",
+            |_, pose, (clip, time): (mlua::UserDataRef<ModelClip>, f32)| {
+                if !time.is_finite() {
+                    return Err(mlua::Error::runtime("a clip's sample time must be finite"));
+                }
+                pose.sample(&clip, time);
+                Ok(())
+            },
+        );
+        methods.add_function(
+            "mix",
+            |_, (this, other, amount): (mlua::AnyUserData, mlua::AnyUserData, f32)| {
+                if !(0.0..=1.0).contains(&amount) {
+                    return Err(mlua::Error::runtime(
+                        "a pose's mix amount must be from 0 to 1",
+                    ));
+                }
+                let mut pose = this.borrow_mut::<Pose>()?;
+                if this != other {
+                    let other = other.borrow::<Pose>()?;
+                    pose.mix(&other, amount);
+                }
+                Ok(())
+            },
+        );
     }
 }
 

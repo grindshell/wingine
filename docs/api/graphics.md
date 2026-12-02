@@ -29,7 +29,7 @@ functions work in `draw` and inside a [`paint:scene` callback](gui.md#paint).
   [font files](#font-files), [`Font`](#font), [`TextLayout`](#textlayout)
 - [3D views](#3d-views): [`begin_3d`](#graphicsbegin_3d) ([lights](#lights),
   [shadows](#shadows), [fog](#fog), [sky](#sky), [glow](#glow)), [`draw_mesh`](#graphicsdraw_mesh),
-  [`draw_model`](#graphicsdraw_model), [`draw_billboard`](#graphicsdraw_billboard),
+  [`draw_model`](#graphicsdraw_model), [`draw_model_part`](#graphicsdraw_model_part), [`draw_billboard`](#graphicsdraw_billboard),
   [`draw_text_3d`](#graphicsdraw_text_3d),
   [`project`](#graphicsproject), [`ray`](#graphicsray), [`hit_box`](#graphicshit_box)
 - [Meshes](#meshes): [`new_cube`](#graphicsnew_cube), [`new_cuboid`](#graphicsnew_cuboid),
@@ -1566,7 +1566,7 @@ would. A mesh out of sight is left out, and takes none: see
 ### `graphics.draw_model`
 
 ```lua
-wg.graphics.draw_model(model: Model, position: vector, options: MeshOptions?)
+wg.graphics.draw_model(model: Model, position: vector, options: ModelOptions?)
 ```
 
 Draws each part of a [model](#models) in the 3D view begun last, as
@@ -1577,7 +1577,8 @@ model placed by `position` and `options` as a mesh is. Its parts show their own 
 own colors all of them show whatever lights them, and `options.blend` how all of them blend, each
 part ordered by where it is. Parts whose file's materials emit give that off besides, whatever
 `options` say. Each part is a draw call of its own, unless it's
-[out of sight](#whats-out-of-sight).
+[out of sight](#whats-out-of-sight). Pass a [pose](#models) as `options.pose` to draw
+the whole model in that pose. Omit it for the model's rest position.
 
 ```lua
 local barrel = wg.graphics.load_model("models/barrel.glb")
@@ -1585,6 +1586,17 @@ local barrel = wg.graphics.load_model("models/barrel.glb")
 -- In draw, in a view: a barrel standing on the tile at column, row, turned a little.
 wg.graphics.draw_model(barrel, vector.create(column + 0.5, 0, row + 0.5), { yaw = 0.3 })
 ```
+
+### `graphics.draw_model_part`
+
+```lua
+wg.graphics.draw_model_part(part: ModelPart, position: vector, options: ModelPartOptions?)
+```
+
+Draws one part from `model:parts()`. It takes the same position and options as
+[`draw_model`](#graphicsdraw_model). Set `options.color` to replace the material's
+base color. The mesh keeps its vertex colors and texture, and `options.tint` multiplies
+the result. To hide a part, leave it out of the draw loop.
 
 ### `graphics.draw_billboard`
 
@@ -1848,38 +1860,42 @@ or nothing if it has none. Add where it's drawn to place the box there, for
 A model is meshes placed together, each showing a sprite or none, loaded from a model file made in
 a 3D modelling program such as Blender. Models are drawn with [`draw_model`](#graphicsdraw_model).
 
-A script draws a model whole. A game in Rust also has its parts one by one (`Model::parts`), each
-with the name its file gives the node that places it and its material (`ModelPart::node`,
-`ModelPart::material`) and its material's base color (`ModelPart::color`), kept apart from its
-mesh's vertex colors. `Canvas3d::draw_part` draws one part in whatever color it's handed, so
-such a game leaves a part out by not drawing it, as a house's roof while the player is under it,
-and recolors one by the color it draws it in. `Model::node` says where a named node of the file
-is in the model, whether or not it places a mesh: a marker a modeller left, such as where a
-chimney's smoke rises from. Names are the file's, so they needn't be unique: `Model::node` gives
-the first of a name that the file's scene reaches.
+`model:parts()` returns the model's drawable parts in file order. Cache that list when
+loading a model. Each part has a node name (`part:node()`), a material name
+(`part:material()`), and a material base color (`part:color()`, packed as `0xRRGGBBAA`).
+Either name can be nil or shared with other parts. `part:has_binding()` tells whether
+a pose can move that part with a node or its skin joints.
 
-A game in Rust also draws a model as it moves. A file with a skin or an animation gives its
-model a skeleton (`Model::skeleton`): every node the file's scene reaches, each in its parent.
-A `Pose` says where each of those nodes is: `Skeleton::rest` makes one as the file has them,
-`Pose::sample` sets one to a clip of the file's (`Model::clips`, `Model::clip`) at a time, and
-`Pose::mix` moves one toward another, to fade between clips. A pose keeps no time, as an
-[animation](#animation) of sprites keeps none: the game does, wrapping it by the clip's
-`duration` to loop. `Canvas3d::draw_model_posed` draws a model bent by a pose, and
-`Canvas3d::draw_part_posed` one part of it in a color it's handed: a skinned mesh's corners go
-where the joints they're weighted to put them, and any other mesh goes whole with the node that
-places it. Posed parts are lit, cast shadows and blend as others do, and copies of one part, each
-in a pose of its own, are one draw call.
+`model:new_pose()` makes a pose at rest for a file with a skin or animation. It returns
+nil for a static model. `model:clips()` lists its animation clips and `model:clip(name)`
+looks one up, returning nil if absent. Each clip has a `name()` and a `duration()` in
+seconds. Sample a clip at a finite time with `pose:sample(clip, seconds)`. Time clamps
+to the clip's ends. To loop, the game wraps its own clock by the clip's duration if
+positive. `pose:reset()` restores the rest pose. `pose:mix(other, amount)` changes
+the receiving pose towards the other, from 0 (unchanged) to 1.
 
-Poses go between files by their nodes' names. A model drawn by a pose of another model's
-skeleton has each of its joints where that skeleton's node of the same name stands, so a garment
-made on its wearer's bones, a file of its own, is drawn by the wearer's pose; a joint the pose
-has no node for stays as its own file has it, and `Model::joints` lists a model's, to check
-first. A clip of another file moves a pose the same way. `Pose::node` says where a named node
-stands in a pose, as `Model::node` does at rest, for what a hand holds; `Pose::local` and
-`Pose::set_local` read and turn one node in its parent, as a head toward what it looks at; and
-`ModelPart::posed_boxes` gives the boxes round what each joint moves of a part, to pick a posed
-model by, since `Model::bounds` is where it stood at rest. A script has none of this: it draws a
-model as its file has it at rest.
+A garment in a separate file can use its wearer's pose. The engine matches joints by
+name and keeps unmatched joints at rest. To check the fit before drawing a garment,
+look up each name from `garment:joints()` with `body:has_node(name)`. A skinned mesh bends with the joints its
+vertices are weighted to. Other meshes move with their placing node.
+
+```lua
+local g = require("@wingine").graphics
+local body = g.load_model("models/scarecrow.glb")
+local hat = g.load_model("models/scarecrow_hat.glb")
+local sway = assert(body:clip("Sway"))
+local pose = assert(body:new_pose())
+local brim = hat:parts()[1]
+
+-- In a 3D view, draw both files at the same position.
+pose:sample(sway, 0.5)
+g.draw_model(body, vector.zero, { pose = pose })
+g.draw_model_part(brim, vector.zero, { pose = pose, color = "#ff00ff" })
+```
+
+Rust also exposes individual nodes at rest and in a pose (`Model::node` and `Pose::node`),
+local node transforms (`Pose::local` and `set_local`),
+and posed part boxes for picking (`ModelPart::posed_boxes`).
 
 ### `graphics.load_model`
 
@@ -1917,10 +1933,10 @@ Blender, that's the Principled BSDF's Emission Color, its texture, and its Stren
 brighter than white, so a strength over 1 makes a dim emission reach white and no further. A
 part of a model that glows, such as a window's pane, is a material of its own.
 
-A file's skins and animations are read too, for a game in Rust to draw the model posed: each
+A file's skins and animations are read too: each
 skin's joints, 256 at most, the first four joints and weights of each vertex, and each
 animation's tracks of translation, rotation and scale, stepped or linear. A skinned mesh is
-where its joints have it at rest, which is where a script draws it, wherever the file stores it:
+where its joints have it at rest when drawn without a pose, wherever the file stores it:
 Blender stores one apart from its joints when its armature isn't at the file's origin.
 
 What it leaves out: morph targets, cameras,
@@ -1951,8 +1967,9 @@ Returns how many triangles its parts have together.
 #### `model:bounds`
 
 ```lua
-model:bounds(): (vector?, vector?)
+model:bounds(pose: Pose?): (vector?, vector?)
 ```
 
 Returns the least and greatest corners of the box its parts take up, placed in the model, or
 nothing if they have no vertices. A model made to stand on its origin has its box's least `y` at 0.
+Pass a pose for a conservative box enclosing its parts in that pose.

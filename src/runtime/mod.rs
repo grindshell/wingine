@@ -207,7 +207,13 @@
 //!   would, placed in the model, and the model placed by `position` and `options` as a mesh is,
 //!   all multiplied by `options.tint`, casting shadows or not by `options.casts_shadow`, and
 //!   blended by `options.blend`, each part ordered by where it is. Its parts show their own
-//!   sprites, so `options.sprite` is an error. A part out of sight is left out.
+//!   sprites, so `options.sprite` is an error. A part out of sight is left out. Set
+//!   `options.pose` to a pose from `model:new_pose()` to draw it animated.
+//! - `graphics.draw_model_part(part, position, options)` draws a single entry of
+//!   `model:parts()` with those same options. `options.color` replaces the material color
+//!   before tinting. A garment drawn with its wearer's pose follows matching node names.
+//!   Check its `model:joints()` against the wearer's `model:has_node(name)` and check
+//!   `part:has_binding()` to see whether a pose can move that part.
 //! - `graphics.draw_billboard(sprite, position, tint, width, height)` draws a sprite standing
 //!   upright in the view begun last, the middle of its bottom edge at `position`, turned to face
 //!   the camera across the ground: `height` tall (1 by default) and `width` wide (by default, as

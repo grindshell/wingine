@@ -78,7 +78,7 @@ time raises an error saying when it works.
   `graphics.outline_circle`, `graphics.draw_sprite`, `graphics.draw_sprite_rotated`,
   `graphics.draw_sprite_sliced`, `graphics.draw_text`, `graphics.draw_text_layout`,
   `graphics.draw_tilemap`, `graphics.draw_scene`, `graphics.set_camera`, `graphics.set_blend`,
-  `graphics.draw_particles`, `graphics.begin_3d`, `graphics.draw_mesh`, `graphics.draw_model`,
+  `graphics.draw_particles`, `graphics.begin_3d`, `graphics.draw_mesh`, `graphics.draw_model`, `graphics.draw_model_part`,
   `graphics.draw_billboard` and `graphics.draw_text_3d`.
 - **The keyboard, mouse, gamepads and sound** work while the game loads (the top level of
   `main.luau` and the modules it requires), in `update` and the tasks it resumes, and in `gui`:
@@ -217,9 +217,15 @@ and [`node:set_light`](scene.md#nodeset_light).
 
 ### `MeshOptions`
 
-How [`graphics.draw_mesh`](graphics.md#graphicsdraw_mesh) places and colors a mesh, and
-[`graphics.draw_model`](graphics.md#graphicsdraw_model) a model: a table with any of `yaw`,
-`pitch`, `roll`, `scale`, `sprite` (for a mesh), `tint`, `casts_shadow`, `glow` and `blend`.
+How [`graphics.draw_mesh`](graphics.md#graphicsdraw_mesh) places and colors a mesh.
+Fields are `yaw`, `pitch`, `roll`, `scale`, `sprite`, `tint`, `casts_shadow`, `glow` and `blend`.
+
+### `ModelOptions` and `ModelPartOptions`
+
+[`graphics.draw_model`](graphics.md#graphicsdraw_model) uses the mesh options except
+`sprite`, and accepts an optional animation `pose`.
+[`graphics.draw_model_part`](graphics.md#graphicsdraw_model_part) also takes
+`color` to replace the part's material base color.
 
 ### `Text3dOptions`
 
