@@ -301,6 +301,46 @@ fn add_methods(methods: &mut Methods<'_, '_>, lent: &Lent, folder: &Path) {
         let size = ui.available_size();
         Ok((size.x, size.y))
     });
+    methods.add("key_name", |_, _, name: String| {
+        Ok(egui::Key::from_name(&name).map(|key| key.name()))
+    });
+    methods.add("key_presses", {
+        let lent = lent.clone();
+        move |lua, ui, ()| {
+            if lent.is_plugin() {
+                return Err(mlua::Error::runtime(
+                    "ui:key_presses is only available to games",
+                ));
+            }
+            let presses = lua.create_table()?;
+            if !ui.ctx().text_edit_focused() {
+                ui.input(|input| -> mlua::Result<()> {
+                    if !input.focused || input.events.contains(&egui::Event::WindowFocused(false)) {
+                        return Ok(());
+                    }
+                    for event in &input.events {
+                        if let egui::Event::Key {
+                            key,
+                            pressed: true,
+                            repeat: false,
+                            modifiers,
+                            ..
+                        } = event
+                        {
+                            let entry = lua.create_table_with_capacity(0, 4)?;
+                            entry.raw_set("key", key.name())?;
+                            entry.raw_set("ctrl", modifiers.ctrl)?;
+                            entry.raw_set("alt", modifiers.alt)?;
+                            entry.raw_set("shift", modifiers.shift)?;
+                            presses.raw_push(entry)?;
+                        }
+                    }
+                    Ok(())
+                })?;
+            }
+            Ok(presses)
+        }
+    });
 }
 
 /// Installs a game's palette for this UI and subsequent panels, windows, and popups.

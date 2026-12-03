@@ -536,6 +536,8 @@
 //!   dragged_y, scrolled_x, scrolled_y, zoom }`). `paint:bounds()` returns where the canvas is
 //!   on the game's canvas, in canvas pixels, so `draw` can draw behind it. For a view with its
 //!   own resolution, `paint:scene(width, height, draw)` paints what `draw` draws with `graphics`.
+//! - `ui:key_presses()` returns a game's logical shortcut keys in event order with their modifiers.
+//!   `ui:key_name(name)` resolves a saved key name to the same spelling.
 //! - `ui:separator()` and `ui:space(amount)`, and `ui:available_size()`, the room left across and
 //!   down, in points.
 //! - `ui:scale(factor)` returns the interface's zoom, having set it to `factor` from the next

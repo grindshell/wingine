@@ -1636,6 +1636,12 @@ declare extern type Ui with
     --- Returns the room left in this `Ui`, across and down, in points: in a row, the rest of the
     --- row.
     function available_size(self): (number, number)
+    --- Returns the preferred logical key name for a saved name or alias, or nil if unknown.
+    function key_name(self, name: string): string?
+    --- Logical keys pressed this GUI pass, in event order, with modifiers as each was pressed.
+    --- Skips repeats, keys typed in a focused text field and passes that lost window focus.
+    --- Only available to games.
+    function key_presses(self): { { key: string, ctrl: boolean, alt: boolean, shift: boolean } }
 end
 
 --- What a `ui:canvas` is painted with, in the function it's passed to, which it works only

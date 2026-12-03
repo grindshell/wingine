@@ -42,8 +42,15 @@ typed into a text field, doesn't reach [`input`](input.md); the rest does, as us
 the interface only while one of its widgets has keyboard focus, moving it to the next, so a game
 can use Tab for itself while its interface shows.
 
-In `gui`, the context works as in `update`: sounds play, scenes load, and so on. Drawing doesn't,
-and key presses have already been seen by `update`, which is where to read them. An error in `gui`
+For a game's keyboard shortcuts, `ui:key_presses()` returns the interface's logical key presses
+in event order. Each has a `key` name (such as `"F1"` or `"A"`) and boolean `ctrl`, `alt` and
+`shift` fields from that event. Holding a key contributes only its first press. The list is empty
+while a text field has focus or when the window loses focus. Editor plugins cannot read this list.
+`ui:key_name(name)` resolves a saved name or alias to the spelling used by `key_presses`.
+For example `Digit1` gives `1`. An unknown name gives nil.
+
+In `gui`, the context works as in `update`: sounds play, scenes load, and so on. Drawing doesn't.
+Read physical gameplay keys in `update` with [`input`](input.md). An error in `gui`
 stops the game, as one in `update` does. Without the engine's `egui` feature, which is on by
 default, `gui` isn't called.
 

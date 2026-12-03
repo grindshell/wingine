@@ -8301,6 +8301,46 @@ mod gui {
     }
 
     #[test]
+    fn shortcut_presses_keep_event_order_and_modifier_snapshots() {
+        let mut sim = interface(
+            "gui_shortcut_keys",
+            "name = ''; total = 0",
+            "assert(ui:key_name('Digit1') == '1' and ui:key_name('unknown key') == nil)
+             keys = ui:key_presses()
+             total += #keys
+             ui:panel('top', function(bar) name = bar:text_input(name, 'Name') end)",
+        );
+        sim.key_down(Key::LeftControl);
+        sim.key_down(Key::K);
+        sim.key_up(Key::K);
+        sim.key_up(Key::LeftControl);
+        sim.key_down(Key::LeftShift);
+        sim.key_down(Key::J);
+        sim.key_up(Key::LeftShift);
+        sim.step();
+        assert!(sim.eval::<bool>("#keys == 2 and keys[1].key == 'K' and keys[1].ctrl and not keys[1].shift and keys[2].key == 'J' and keys[2].shift and not keys[2].ctrl and not keys[2].alt"));
+        sim.run_frames(45);
+        assert_eq!(
+            sim.eval::<usize>("total"),
+            2,
+            "holding J must not repeat a shortcut"
+        );
+        sim.key_up(Key::J);
+        sim.key_down(Key::B);
+        sim.set_focused(false);
+        sim.set_focused(true);
+        sim.step();
+        assert_eq!(sim.eval::<usize>("total"), 2, "a blur cancels queued keys");
+        sim.click_gui("Name");
+        sim.tap(Key::A);
+        assert_eq!(
+            sim.eval::<usize>("total"),
+            2,
+            "typing must not activate a shortcut"
+        );
+    }
+
+    #[test]
     fn a_zoomed_themed_canvas_still_matches_its_widget_and_pointer() {
         let mut sim = interface(
             "gui_theme_scale",
