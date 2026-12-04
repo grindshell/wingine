@@ -9435,6 +9435,29 @@ mod gui {
     }
 
     #[test]
+    fn secondary_button_clicks_keep_release_modifiers_and_primary_activation() {
+        let mut sim = interface(
+            "gui_secondary_button",
+            "primary = 0; secondary = 0; modified = false",
+            "if ui:button('Choose', {hover = 'A choice', on_secondary_click = function(mods)
+                secondary += 1; modified = mods.ctrl and not mods.alt and not mods.shift
+             end}) then primary += 1 end",
+        );
+        let r = sim.gui_rect("Choose").unwrap();
+        sim.move_mouse(r.x + r.w / 2.0, r.y + r.h / 2.0);
+        sim.key_down(Key::LeftControl);
+        sim.mouse_down(MouseButton::Right);
+        sim.step();
+        assert!(sim.eval::<bool>("primary == 0 and secondary == 0"));
+        sim.mouse_up(MouseButton::Right);
+        sim.key_up(Key::LeftControl);
+        sim.step();
+        assert!(sim.eval::<bool>("primary == 0 and secondary == 1 and modified"));
+        sim.click_gui("Choose");
+        assert!(sim.eval::<bool>("primary == 1 and secondary == 1"));
+    }
+
+    #[test]
     fn a_button_refuses_sizes_that_arent_points() {
         for (options, message) in [
             ("{ width = -1 }", "a button's width is a number of points"),

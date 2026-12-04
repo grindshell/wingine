@@ -511,6 +511,8 @@
 //!   `ui:enabled(enabled, fn)`, and `ui:modal(name, fn)`, a box over everything that must be
 //!   answered, which returns whether the player asked to be rid of it.
 //! - Text: `ui:label(text, color)`, `ui:heading(text)`, `ui:monospace(text)` and `ui:small(text)`.
+//! - A button's optional `hover` supplies its tooltip. Its `on_secondary_click` callback
+//!   receives the click's `ctrl`, `alt` and `shift` modifiers.
 //! - Widgets: `ui:button(text, { width, height })`, at least that size with its text wrapped to
 //!   its width, and `ui:sprite_button(sprite, text, selected, tint, width, height)`, a sprite in a
 //!   frame, named `text` and framed as chosen when `selected`, return whether they were clicked; `ui:checkbox(text, checked)`,

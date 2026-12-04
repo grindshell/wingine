@@ -685,6 +685,10 @@ export type PanelOptions = {
 export type ButtonOptions = {
     width: number?,
     height: number?,
+    --- Text shown when the pointer lingers over the button.
+    hover: string?,
+    --- Called on a secondary click, with the modifiers held at release.
+    on_secondary_click: (({ ctrl: boolean, alt: boolean, shift: boolean }) -> ())?,
 }
 
 --- A field of many lines of text, for `ui:text_edit`.

@@ -769,21 +769,61 @@ fn add_text(methods: &mut Methods<'_, '_>) {
 fn add_widgets(methods: &mut Methods<'_, '_>) {
     methods.add(
         "button",
-        |_, ui, (text, options): (String, Option<Table>)| {
+        |lua, ui, (text, options): (String, Option<Table>)| {
             let Some(options) = options else {
                 return Ok(ui.button(text).clicked());
             };
-            check_options(&options, "button", &["width", "height"])?;
+            check_options(
+                &options,
+                "button",
+                &["width", "height", "hover", "on_secondary_click"],
+            )?;
             let width = size_option(&options, "button", "width")?;
             let height = size_option(&options, "button", "height")?;
-            let button = egui::Button::new(text)
-                .min_size(egui::vec2(width.unwrap_or(0.0), height.unwrap_or(0.0)));
-            // In room as wide as it's given, so its text wraps to that rather than widening it.
-            let room = egui::vec2(
-                width.unwrap_or(ui.available_width()),
-                height.unwrap_or(ui.available_height()),
-            );
-            Ok(ui.allocate_ui(room, |ui| ui.add(button)).inner.clicked())
+            let hover: Option<String> = options.get("hover")?;
+            let secondary: Option<Function> = options.get("on_secondary_click")?;
+            let response = if width.is_some() || height.is_some() {
+                let button = egui::Button::new(text)
+                    .min_size(egui::vec2(width.unwrap_or(0.0), height.unwrap_or(0.0)));
+                // Wrap text to the width given instead of widening the button.
+                let room = egui::vec2(
+                    width.unwrap_or(ui.available_width()),
+                    height.unwrap_or(ui.available_height()),
+                );
+                ui.allocate_ui(room, |ui| ui.add(button)).inner
+            } else {
+                ui.button(text)
+            };
+            if let Some(callback) = secondary
+                && response.secondary_clicked()
+            {
+                let held = ui.input(|input| {
+                    input
+                        .events
+                        .iter()
+                        .rev()
+                        .find_map(|event| match event {
+                            egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Secondary,
+                                pressed: false,
+                                modifiers,
+                            } if response.interact_rect.contains(*pos) => Some(*modifiers),
+                            _ => None,
+                        })
+                        .unwrap_or(input.modifiers)
+                });
+                let mods = lua.create_table_with_capacity(0, 3)?;
+                mods.raw_set("ctrl", held.ctrl)?;
+                mods.raw_set("shift", held.shift)?;
+                mods.raw_set("alt", held.alt)?;
+                callback.call::<()>(mods)?;
+            }
+            let clicked = response.clicked();
+            if let Some(hint) = hover {
+                response.on_hover_text(hint);
+            }
+            Ok(clicked)
         },
     );
     methods.add("checkbox", |_, ui, (text, mut checked): (String, bool)| {

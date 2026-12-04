@@ -306,6 +306,10 @@ Returns whether the button was clicked. It's as big as its text, or with `option
 its `width` and `height` in points, either or both, at least that big, its text in its middle and
 wrapped to its width. A label too long for it makes it taller, not wider.
 
+Set `hover` to show a tooltip. Set `on_secondary_click` to a function to handle a right click.
+It receives a table with `ctrl`, `alt` and `shift` as held when the button was released.
+The boolean result still reports primary activation.
+
 With [`ui:available_size`](#uiavailable_size), buttons share a row evenly, as large buttons for
 the player's choices do. Widgets side by side are 8 points apart, so two fill a row each half of
 what's left after that:
