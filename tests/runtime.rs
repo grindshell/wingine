@@ -9435,6 +9435,29 @@ mod gui {
     }
 
     #[test]
+    fn named_bottom_panels_keep_the_outer_controls_in_place() {
+        let mut sim = interface(
+            "gui_stacked_panels",
+            "expanded = false; clicks = 0",
+            "ui:panel({side='bottom', id='controls'}, function(bar)
+                 if bar:button('Choose') then clicks += 1 end
+             end)
+             ui:panel({side='bottom', id='feedback'}, function(bar)
+                 bar:label('Status')
+                 if expanded then for i=1,4 do bar:label('More') end end
+             end)",
+        );
+        let button = sim.gui_rect("Choose").unwrap();
+        sim.exec("expanded = true");
+        sim.step();
+        assert_eq!(sim.gui_rect("Choose").unwrap(), button);
+        sim.click_gui("Choose");
+        assert_eq!(sim.eval::<usize>("clicks"), 1);
+        let status = sim.gui_rect("Status").unwrap();
+        assert!(status.y + status.h <= button.y);
+    }
+
+    #[test]
     fn secondary_button_clicks_keep_release_modifiers_and_primary_activation() {
         let mut sim = interface(
             "gui_secondary_button",

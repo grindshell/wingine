@@ -504,7 +504,7 @@
 //! value take it and return the new one, and containers call a function with the `Ui` inside them:
 //!
 //! - Containers: `ui:window(title or { title, x, y, width, height, resizable, collapsible }, fn)`,
-//!   `ui:panel(side or { side, size, resizable }, fn)`, `ui:horizontal(fn)`, `ui:vertical(fn)`,
+//!   `ui:panel(side or { side, id, size, resizable }, fn)`, `ui:horizontal(fn)`, `ui:vertical(fn)`,
 //!   `ui:group(fn)`, `ui:collapsing(title, fn)`, `ui:scroll(fn)` or
 //!   `ui:scroll({ stick_to_bottom }, fn)`, `ui:grid(name or { name, columns }, fn)` with
 //!   `ui:end_row()`, whose last column has the rest of each row once it knows its `columns`,

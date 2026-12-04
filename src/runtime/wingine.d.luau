@@ -674,6 +674,8 @@ export type PanelSide = "left" | "right" | "top" | "bottom"
 --- A panel of an interface, for `ui:panel`.
 export type PanelOptions = {
     side: PanelSide,
+    --- Distinguishes panels on the same side. Give each a stable name.
+    id: string?,
     --- The width it starts at, or for the top and bottom, its height, in points.
     size: number?,
     --- Whether its inner edge can be dragged to resize it.

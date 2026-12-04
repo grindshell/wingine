@@ -147,7 +147,8 @@ ui:panel(panel: PanelSide | PanelOptions, contents: (Ui) -> ())
 A panel along an edge of the window, `"left"`, `"right"`, `"top"` or `"bottom"`, which `contents`
 fills. `panel` is its side, or a table with its `side` and either of `size`, its width (or height,
 along the top or bottom) in points, and `resizable`, whether its inner edge can be dragged. Panels
-cover the game rather than shrinking the canvas. There can be one on each side.
+cover the game. Give panels on the same side distinct string `id` values. The first panel
+sits at the edge and later panels occupy the space left beside it.
 
 ### `ui:horizontal`, `ui:vertical`
 

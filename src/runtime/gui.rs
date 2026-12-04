@@ -641,7 +641,14 @@ fn add_containers(methods: &mut Methods<'_, '_>) {
     });
     methods.add("panel", |lua, ui, (panel, f): (Value, Function)| {
         let (side, options) = named(panel, "panel", "side")?;
-        let id = format!("{side} panel");
+        let mut id = format!("{side} panel");
+        if let Some(options) = &options {
+            check_options(options, "panel", &["side", "id", "size", "resizable"])?;
+            if let Some(name) = options.get::<Option<String>>("id")? {
+                id.push(':');
+                id.push_str(&name);
+            }
+        }
         let mut panel = match side.as_str() {
             "left" => egui::Panel::left(id),
             "right" => egui::Panel::right(id),
@@ -654,7 +661,6 @@ fn add_containers(methods: &mut Methods<'_, '_>) {
             }
         };
         if let Some(options) = &options {
-            check_options(options, "panel", &["side", "size", "resizable"])?;
             if let Some(size) = options.get::<Option<f32>>("size")? {
                 panel = panel.default_size(size);
             }
