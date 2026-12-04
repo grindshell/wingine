@@ -5471,6 +5471,11 @@ fn luau_games_pose_and_dress_models() {
             mixed:mix(lowered, 0.5)
             local low, high = body:bounds(mixed)
             assert(low.x < high.x and low.y < high.y)
+            local hatLow, hatHigh = hat:bounds(mixed)
+            local center = (hatLow + hatHigh) / 2
+            local above = v(center.x, hatHigh.y + 2, center.z)
+            assert(brim:hit_posed(mixed, above, v(0,-1,0)) ~= nil)
+            assert(brim:hit_posed(mixed, above + v(20,0,0), v(0,-1,0)) == nil)
             local floor = g.new_plane(9, 5)
             function draw()
                 g.clear('#101018')

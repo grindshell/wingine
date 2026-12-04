@@ -1399,6 +1399,24 @@ impl mlua::UserData for ModelPart {
         });
         methods.add_method("color", |_, part, ()| Ok(packed_color(part.color)));
         methods.add_method("has_binding", |_, part, ()| Ok(part.binding.is_some()));
+        type PosedRay = (mlua::UserDataRef<Pose>, mlua::Vector, mlua::Vector);
+        let scratch = RefCell::new(Vec::new());
+        methods.add_method(
+            "hit_posed",
+            move |_, part, (pose, origin, direction): PosedRay| {
+                let ray = crate::graphics::Ray {
+                    origin: vector3(origin),
+                    direction: vector3(direction),
+                };
+                let mut boxes = scratch.borrow_mut();
+                boxes.clear();
+                part.posed_boxes(&pose, &mut boxes);
+                Ok(boxes
+                    .iter()
+                    .filter_map(|bounds| ray.hit_box(bounds))
+                    .min_by(f32::total_cmp))
+            },
+        );
     }
 }
 

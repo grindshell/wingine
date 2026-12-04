@@ -1865,6 +1865,9 @@ loading a model. Each part has a node name (`part:node()`), a material name
 (`part:material()`), and a material base color (`part:color()`, packed as `0xRRGGBBAA`).
 Either name can be nil or shared with other parts. `part:has_binding()` tells whether
 a pose can move that part with a node or its skin joints.
+For picking, `part:hit_posed(pose, origin, direction)` returns the nearest
+intersection with its posed boxes, or nil. Supply the ray in model space.
+Use the wearer's pose for a garment, just as when drawing it.
 
 `model:new_pose()` makes a pose at rest for a file with a skin or animation. It returns
 nil for a static model. `model:clips()` lists its animation clips and `model:clip(name)`

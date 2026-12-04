@@ -962,6 +962,8 @@ declare extern type ModelPart with
     function color(self): number
     --- Whether a pose can move this part with its nodes or skin joints.
     function has_binding(self): boolean
+    --- Nearest hit on this part's posed joint boxes, in model space. A unit direction gives distance.
+    function hit_posed(self, pose: Pose, origin: vector, direction: vector): number?
 end
 
 declare extern type ModelClip with

@@ -214,6 +214,7 @@
 //!   before tinting. A garment drawn with its wearer's pose follows matching node names.
 //!   Check its `model:joints()` against the wearer's `model:has_node(name)` and check
 //!   `part:has_binding()` to see whether a pose can move that part.
+//!   `part:hit_posed(pose, origin, direction)` intersects a model-space ray with its posed boxes.
 //! - `graphics.draw_billboard(sprite, position, tint, width, height)` draws a sprite standing
 //!   upright in the view begun last, the middle of its bottom edge at `position`, turned to face
 //!   the camera across the ground: `height` tall (1 by default) and `width` wide (by default, as
