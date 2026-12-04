@@ -700,14 +700,27 @@ fn add_containers(methods: &mut Methods<'_, '_>) {
             let id = ui.next_auto_id();
             let mut area = egui::ScrollArea::vertical().id_salt(id);
             if let Some(options) = &options {
-                check_options(options, "scroll", &["stick_to_bottom", "height"])?;
-                if let Some(height) = options.get::<Option<f32>>("height")? {
+                check_options(
+                    options,
+                    "scroll",
+                    &["stick_to_bottom", "height", "min_height"],
+                )?;
+                let height = options.get::<Option<f32>>("height")?;
+                if let Some(height) = height {
                     if !height.is_finite() || height <= 0.0 {
                         return Err(mlua::Error::runtime(
                             "scroll height must be finite and positive",
                         ));
                     }
                     area = area.min_scrolled_height(0.0).max_height(height);
+                }
+                if let Some(min) = options.get::<Option<f32>>("min_height")? {
+                    if !min.is_finite() || min < 0.0 || height.is_some_and(|max| min > max) {
+                        return Err(mlua::Error::runtime(
+                            "scroll min_height must be finite, nonnegative, and at most height",
+                        ));
+                    }
+                    area = area.min_scrolled_height(min);
                 }
                 if let Some(stick) = options.get::<Option<bool>>("stick_to_bottom")? {
                     area = area.stick_to_bottom(stick);

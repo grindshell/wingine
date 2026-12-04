@@ -9435,6 +9435,31 @@ mod gui {
     }
 
     #[test]
+    fn a_scroll_area_can_grow_a_compact_panel_and_shrink_with_its_content() {
+        let mut sim = interface(
+            "gui_scroll_panel",
+            "lines = 1",
+            "ui:panel('bottom', function(panel)
+                 panel:scroll({height = 80, min_height = 80}, function(body)
+                     for i = 1, lines do body:label('Line ' .. i) end
+                 end)
+             end)
+             _, free = ui:available_size()",
+        );
+        let compact = sim.eval::<f32>("free");
+        sim.exec("lines = 20");
+        sim.run_frames(3);
+        let expanded = sim.eval::<f32>("free");
+        assert!(
+            (50.0..80.0).contains(&(compact - expanded)),
+            "{compact} to {expanded}"
+        );
+        sim.exec("lines = 1");
+        sim.run_frames(3);
+        assert_eq!(sim.eval::<f32>("free"), compact);
+    }
+
+    #[test]
     fn named_bottom_panels_keep_the_outer_controls_in_place() {
         let mut sim = interface(
             "gui_stacked_panels",

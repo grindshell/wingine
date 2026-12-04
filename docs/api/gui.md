@@ -189,6 +189,7 @@ Scrolls what `contents` adds up and down, when there's more than fits. `options`
 | Option | What it does | Default |
 |---|---|---|
 | `height` | Maximum height in points, leaving room below the scroll area for other controls. | Available height |
+| `min_height` | Height to request for overflowing content when the parent offers less room. Short content still shrinks to fit. Must be between zero and `height` when both are set. | 0 with `height`, otherwise 64 points |
 | `stick_to_bottom` | Whether it keeps to its end as more is added, as a log or a chat does. It does while it's scrolled to its end: scrolled back to read, it stays where it's put. | `false` |
 
 ```lua

@@ -765,6 +765,8 @@ export type ScrollOptions = {
     stick_to_bottom: boolean?,
     --- Maximum height in interface points.
     height: number?,
+    --- Space to request for overflowing content when the parent offers less. Short content still shrinks to fit.
+    min_height: number?,
 }
 
 --- Colors shared by the game's egui widgets, panels and popups.

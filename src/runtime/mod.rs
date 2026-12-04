@@ -506,7 +506,7 @@
 //! - Containers: `ui:window(title or { title, x, y, width, height, resizable, collapsible }, fn)`,
 //!   `ui:panel(side or { side, id, size, resizable }, fn)`, `ui:horizontal(fn)`, `ui:vertical(fn)`,
 //!   `ui:group(fn)`, `ui:collapsing(title, fn)`, `ui:scroll(fn)` or
-//!   `ui:scroll({ stick_to_bottom }, fn)`, `ui:grid(name or { name, columns }, fn)` with
+//!   `ui:scroll({ height, min_height, stick_to_bottom }, fn)`, `ui:grid(name or { name, columns }, fn)` with
 //!   `ui:end_row()`, whose last column has the rest of each row once it knows its `columns`,
 //!   `ui:enabled(enabled, fn)`, and `ui:modal(name, fn)`, a box over everything that must be
 //!   answered, which returns whether the player asked to be rid of it.
