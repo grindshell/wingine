@@ -1877,6 +1877,26 @@ to the clip's ends. To loop, the game wraps its own clock by the clip's duration
 positive. `pose:reset()` restores the rest pose. `pose:mix(other, amount)` changes
 the receiving pose towards the other, from 0 (unchanged) to 1.
 
+A pose can be bent a node at a time after a clip sets it, as to aim a head, twist a waist or
+bend a leg to reach the ground. Nodes go by the file's names, the first of each name, in the
+model's own space (before the draw's position, scale and turns). `pose:placed(name)` returns
+where the node stands in this pose: its origin, then its `x`, `y` and `z` axes, scaled as it
+is, or nothing if the skeleton has no node of that name. `pose:turn(name, axis, angle)` turns
+the node by `angle` radians about the direction `axis`, counter-clockwise seen from where
+`axis` points, about the node's origin, and `pose:shift(name, offset)` moves it by `offset`.
+The nodes inside it move with it. Both fail for a name the skeleton lacks, and for an axis
+with no direction or a value that isn't finite. Sampling, mixing or resetting the pose sets
+those nodes again, so turn and shift after them, each frame.
+
+```lua
+-- The scarecrow above, swaying, with its chest lifted and its left forearm bent up about
+-- its own `x` axis.
+pose:sample(sway, 0.5)
+pose:shift("chest", vector.create(0, 0.1, 0))
+local _, across = pose:placed("forearm.L")
+pose:turn("forearm.L", across, math.pi / 2)
+```
+
 A garment in a separate file can use its wearer's pose. The engine matches joints by
 name and keeps unmatched joints at rest. To check the fit before drawing a garment,
 look up each name from `garment:joints()` with `body:has_node(name)`. A skinned mesh bends with the joints its
@@ -1896,9 +1916,10 @@ g.draw_model(body, vector.zero, { pose = pose })
 g.draw_model_part(brim, vector.zero, { pose = pose, color = "#ff00ff" })
 ```
 
-Rust also exposes individual nodes at rest and in a pose (`Model::node` and `Pose::node`),
-local node transforms (`Pose::local` and `set_local`),
-and posed part boxes for picking (`ModelPart::posed_boxes`).
+Rust also exposes individual nodes at rest (`Model::node`), local node transforms
+(`Pose::local` and `set_local`), and posed part boxes for picking
+(`ModelPart::posed_boxes`). Its `Pose::node`, `turn` and `shift` are what Luau's `placed`,
+`turn` and `shift` call.
 
 ### `graphics.load_model`
 

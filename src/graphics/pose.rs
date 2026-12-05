@@ -24,7 +24,7 @@ use std::{
 };
 
 use super::mesh::SkinVertex;
-use crate::math::{Affine3, Bounds3};
+use crate::math::{Affine3, Bounds3, add3, normalize3};
 
 /// No node: the parent of a node with none, and what a node another skeleton lacks matches.
 pub(crate) const NO_NODE: u32 = u32::MAX;
@@ -112,6 +112,18 @@ fn slerp(a: [f32; 4], mut b: [f32; 4], amount: f32) -> [f32; 4] {
         )
     };
     normalized(std::array::from_fn(|i| a[i] * from + b[i] * to))
+}
+
+/// The turn `b` then `a`, of quaternions `x`, `y`, `z`, `w`.
+fn product(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    let [ax, ay, az, aw] = a;
+    let [bx, by, bz, bw] = b;
+    [
+        aw * bx + ax * bw + ay * bz - az * by,
+        aw * by - ax * bz + ay * bw + az * bx,
+        aw * bz + ax * by - ay * bx + az * bw,
+        aw * bw - ax * bx - ay * by - az * bz,
+    ]
 }
 
 /// A quaternion scaled to a length of 1, or no turn for one with no length to scale.
@@ -274,7 +286,8 @@ fn next_stamp() -> u64 {
 
 /// Where each node of a [`Skeleton`] is in its parent: how a model stands at one moment. Made
 /// at rest by [`Skeleton::rest`], set from a clip at a time by [`Pose::sample`], mixed with
-/// another by [`Pose::mix`], and drawn by
+/// another by [`Pose::mix`], bent a node at a time by [`Pose::turn`] and [`Pose::shift`], and
+/// drawn by
 /// [`Canvas3d::draw_model_posed`](super::Canvas3d::draw_model_posed). A game keeps the time,
 /// and one pose for each thing it draws posed, which it sets again each frame.
 #[derive(Clone, Debug)]
@@ -371,6 +384,62 @@ impl Pose {
     pub fn set_local(&mut self, node: usize, to: NodePose) {
         self.nodes[node] = to;
         self.stamp = next_stamp();
+    }
+
+    /// Turns node `node` of its skeleton by `angle` radians about `axis`, a direction in the
+    /// model, counter-clockwise seen from where `axis` points, about where the node stands: the
+    /// nodes in it turn with it. As a game does that bends a leg to reach the ground, after the
+    /// clip has set the rest. Below a node stretched more one way than another, the turn is
+    /// about `axis` as that node sees it. An axis with no direction turns nothing, nor does a
+    /// node below one scaled to nothing.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the skeleton has no such node.
+    pub fn turn(&mut self, node: usize, axis: [f32; 3], angle: f32) {
+        let parent = self.parent_placed(node);
+        let Some(inverse) = parent.inverse() else {
+            return;
+        };
+        let Some(axis) = normalize3(inverse.apply_vector(axis)) else {
+            return;
+        };
+        // A parent that mirrors turns the other way what it holds.
+        let angle = if parent.determinant() < 0.0 {
+            -angle
+        } else {
+            angle
+        };
+        let (sin, cos) = libm::sincosf(angle / 2.0);
+        let turn = [axis[0] * sin, axis[1] * sin, axis[2] * sin, cos];
+        let mut local = self.nodes[node];
+        local.rotation = normalized(product(turn, local.rotation));
+        self.set_local(node, local);
+    }
+
+    /// Moves node `node` of its skeleton by `offset` in the model, and the nodes in it with it,
+    /// as a game does that lowers the hips for a foot on a step. A node below one scaled to
+    /// nothing doesn't move.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the skeleton has no such node.
+    pub fn shift(&mut self, node: usize, offset: [f32; 3]) {
+        let Some(inverse) = self.parent_placed(node).inverse() else {
+            return;
+        };
+        let mut local = self.nodes[node];
+        local.translation = add3(local.translation, inverse.apply_vector(offset));
+        self.set_local(node, local);
+    }
+
+    /// Where the node that node `node` is in stands in the model, or the model's origin for one
+    /// in no other.
+    fn parent_placed(&self, node: usize) -> Affine3 {
+        match self.skeleton.parent(node) {
+            Some(parent) => self.placed(parent),
+            None => Affine3::IDENTITY,
+        }
     }
 
     /// Where node `node` of its skeleton stands in the model, with every node above it
@@ -794,7 +863,7 @@ impl Posing {
 
 #[cfg(test)]
 mod tests {
-    use std::f32::consts::FRAC_1_SQRT_2;
+    use std::f32::consts::{FRAC_1_SQRT_2, FRAC_PI_2};
 
     use super::*;
 
@@ -885,6 +954,75 @@ mod tests {
         }
         pose.reset();
         assert_eq!(pose, arm.rest());
+    }
+
+    #[test]
+    fn a_node_turns_and_moves_in_the_model_whatever_is_above_it() {
+        let arm = arm();
+        let mut pose = arm.rest();
+        // Turned in the model a quarter about `z`, the elbow raises the hand above it, as it
+        // would turned so in its parent.
+        let stamp = pose.stamp();
+        pose.turn(1, [0.0, 0.0, 2.0], FRAC_PI_2);
+        assert_ne!(pose.stamp(), stamp, "a pose turned says so");
+        assert!(near(pose.placed(2).translation, [1.0, 2.0, 0.0]));
+        assert!(near(pose.placed(2).x_axis, [0.0, 1.0, 0.0]));
+
+        // Below a shoulder turned a quarter about `y` and grown twice as large, the elbow turns
+        // about the model's `z` all the same, and moves as far as it's asked to.
+        let mut pose = arm.rest();
+        pose.set_local(
+            0,
+            NodePose {
+                rotation: [0.0, FRAC_1_SQRT_2, 0.0, FRAC_1_SQRT_2],
+                scale: [2.0; 3],
+                ..pose.local(0)
+            },
+        );
+        let elbow = pose.placed(1).translation;
+        assert!(near(elbow, [0.0, 1.0, -2.0]));
+        assert!(near(pose.placed(2).translation, [0.0, 1.0, -4.0]));
+        pose.turn(1, [0.0, 0.0, 1.0], FRAC_PI_2);
+        assert!(
+            near(pose.placed(1).translation, elbow),
+            "it turns where it stands"
+        );
+        // The forearm pointed along `-z`, about which it turned: it points so still, but what
+        // was up of it now points along `-x`.
+        assert!(near(pose.placed(2).translation, [0.0, 1.0, -4.0]));
+        assert!(near(pose.placed(1).y_axis, [-2.0, 0.0, 0.0]));
+        pose.shift(1, [3.0, 0.0, 0.0]);
+        assert!(near(pose.placed(1).translation, [3.0, 1.0, -2.0]));
+        assert!(near(pose.placed(2).translation, [3.0, 1.0, -4.0]));
+
+        // Below a mirror, it turns as asked in the model.
+        let mut pose = arm.rest();
+        pose.set_local(
+            0,
+            NodePose {
+                scale: [-1.0, 1.0, 1.0],
+                ..pose.local(0)
+            },
+        );
+        assert!(near(pose.placed(2).translation, [-2.0, 1.0, 0.0]));
+        pose.turn(1, [0.0, 0.0, 1.0], FRAC_PI_2);
+        assert!(near(pose.placed(2).translation, [-1.0, 0.0, 0.0]));
+
+        // Nothing turns about no axis, or below a node scaled to nothing.
+        let before = pose.clone();
+        pose.turn(1, [0.0; 3], 1.0);
+        assert_eq!(pose, before);
+        pose.set_local(
+            0,
+            NodePose {
+                scale: [0.0; 3],
+                ..pose.local(0)
+            },
+        );
+        let flat = pose.clone();
+        pose.turn(1, [0.0, 0.0, 1.0], 1.0);
+        pose.shift(1, [1.0, 0.0, 0.0]);
+        assert_eq!(pose, flat);
     }
 
     #[test]

@@ -979,6 +979,16 @@ declare extern type Pose with
     function sample(self, clip: ModelClip, time: number): ()
     --- Blends toward another pose by an amount from 0 to 1.
     function mix(self, other: Pose, amount: number): ()
+    --- Where the node named `name` stands in the model in this pose: its origin, then its `x`,
+    --- `y` and `z` axes, scaled as it is. Nothing if the skeleton has no node of the name.
+    function placed(self, name: string): (vector?, vector?, vector?, vector?)
+    --- Turns the node named `name` by `angle` radians about `axis`, a direction in the model,
+    --- counter-clockwise seen from where `axis` points, about the node's origin. The nodes in
+    --- it turn with it. Errors if the skeleton has no node of the name.
+    function turn(self, name: string, axis: vector, angle: number): ()
+    --- Moves the node named `name` by `offset` in the model, and the nodes in it with it.
+    --- Errors if the skeleton has no node of the name.
+    function shift(self, name: string, offset: vector): ()
 end
 
 --- Sprites shown one after another at a steady pace. It doesn't keep time: games keep how long

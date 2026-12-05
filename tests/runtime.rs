@@ -5524,6 +5524,67 @@ fn luau_games_pose_and_dress_models() {
     assert_eq!(simulation.game().error().map(ToString::to_string), None);
 }
 
+/// A pose's nodes, found by name, placed in the model, turned and moved there, the docs'
+/// example among them.
+#[test]
+#[cfg(feature = "models")]
+fn luau_poses_place_turn_and_shift_nodes() {
+    let folder = game(
+        "bent_poses",
+        &[(
+            "main.luau",
+            "local g = require('@wingine').graphics
+            local v = vector.create
+            local function near(a, b) return vector.magnitude(a - b) < 1e-4 end
+            local body = g.load_model('scarecrow.glb')
+            local sway = assert(body:clip('Sway'))
+            local pose = assert(body:new_pose())
+            assert(pose:placed('absent') == nil)
+            local function fails(f, expected)
+                local ok, err = pcall(f)
+                assert(not ok and string.find(tostring(err), expected, 1, true), tostring(err))
+            end
+            fails(function() pose:turn('absent', v(0, 1, 0), 1) end, 'no node named `absent`')
+            fails(function() pose:shift('absent', v(0, 1, 0)) end, 'no node named `absent`')
+            fails(function() pose:turn('arm.L', vector.zero, 1) end, 'have a direction')
+            fails(function() pose:turn('arm.L', v(0, 1, 0), 0/0) end, 'angle must be finite')
+            fails(function() pose:shift('arm.L', v(1/0, 0, 0)) end, 'offset must be finite')
+
+            -- Half a turn about the upright through the shoulder takes the elbow round it, and
+            -- the forearm's axes with it.
+            local shoulder = pose:placed('arm.L')
+            local elbow, x, y, z = pose:placed('forearm.L')
+            local function round(a) return v(-a.x, a.y, -a.z) end
+            pose:turn('arm.L', v(0, 2, 0), math.pi)
+            local turned, tx, ty, tz = pose:placed('forearm.L')
+            assert(near(pose:placed('arm.L'), shoulder))
+            assert(near(turned, shoulder + round(elbow - shoulder)))
+            assert(near(tx, round(x)) and near(ty, round(y)) and near(tz, round(z)))
+            -- Moving the shoulder moves the elbow as far.
+            pose:shift('arm.L', v(0, 1, 0))
+            assert(near(pose:placed('forearm.L'), turned + v(0, 1, 0)))
+            pose:reset()
+            assert(near(pose:placed('forearm.L'), elbow))
+
+            -- The scarecrow above, swaying, with its chest lifted and its left forearm bent up
+            -- about its own `x` axis.
+            pose:sample(sway, 0.5)
+            local swaying = pose:placed('forearm.L')
+            pose:shift('chest', vector.create(0, 0.1, 0))
+            local _, across = pose:placed('forearm.L')
+            pose:turn('forearm.L', across, math.pi / 2)
+            assert(near(pose:placed('forearm.L'), swaying + v(0, 0.1, 0)))
+            checked = true",
+        )],
+    );
+    let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/models");
+    fs::copy(models.join("scarecrow.glb"), folder.join("scarecrow.glb")).unwrap();
+    let mut simulation = simulation(&folder);
+    simulation.step();
+    assert_eq!(simulation.game().error().map(ToString::to_string), None);
+    assert!(simulation.eval::<bool>("checked"));
+}
+
 #[test]
 fn rays_hit_boxes_from_luau() {
     let folder = game(

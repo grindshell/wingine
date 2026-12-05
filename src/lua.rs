@@ -314,7 +314,7 @@ use crate::{
     },
     grid::{Direction, GridMover},
     input::{Control, GamepadButton, Key, MouseButton},
-    math::{Affine, Affine3, Bounds3, Rect},
+    math::{Affine, Affine3, Bounds3, Rect, normalize3},
     music::{Song, SongSettings},
     particles::{Particles, Particles3d},
     scene::{
@@ -1459,7 +1459,60 @@ impl mlua::UserData for Pose {
                 Ok(())
             },
         );
+        methods.add_method("placed", |_, pose, name: mlua::LuaString| {
+            let Some(placed) = pose.node(&name.to_str()?) else {
+                return Ok((None, None, None, None));
+            };
+            let Affine3 {
+                x_axis,
+                y_axis,
+                z_axis,
+                translation,
+            } = placed;
+            Ok((
+                Some(vector(translation)),
+                Some(vector(x_axis)),
+                Some(vector(y_axis)),
+                Some(vector(z_axis)),
+            ))
+        });
+        methods.add_method_mut(
+            "turn",
+            |_, pose, (name, axis, angle): (mlua::LuaString, mlua::Vector, f32)| {
+                let node = node_named(pose, &name.to_str()?)?;
+                let axis = vector3(axis);
+                if normalize3(axis).is_none() {
+                    return Err(mlua::Error::runtime(
+                        "a turn's axis must be finite and have a direction",
+                    ));
+                }
+                if !angle.is_finite() {
+                    return Err(mlua::Error::runtime("a turn's angle must be finite"));
+                }
+                pose.turn(node, axis, angle);
+                Ok(())
+            },
+        );
+        methods.add_method_mut(
+            "shift",
+            |_, pose, (name, offset): (mlua::LuaString, mlua::Vector)| {
+                let node = node_named(pose, &name.to_str()?)?;
+                let offset = vector3(offset);
+                if !offset.iter().all(|v| v.is_finite()) {
+                    return Err(mlua::Error::runtime("a shift's offset must be finite"));
+                }
+                pose.shift(node, offset);
+                Ok(())
+            },
+        );
     }
+}
+
+/// The node of `pose`'s skeleton named `name`, the first of the name.
+fn node_named(pose: &Pose, name: &str) -> mlua::Result<usize> {
+    pose.skeleton().find(name).ok_or_else(|| {
+        mlua::Error::runtime(format!("the pose's skeleton has no node named `{name}`"))
+    })
 }
 
 /// A box's least and greatest corners, as vectors, or nothing for none.

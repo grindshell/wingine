@@ -27,8 +27,8 @@ and games laid out in [scenes](docs/scenes.md). Scenes and scripts are edited in
   together, which model files storing the same image share, and picked with the mouse, by their
   boxes or, in Rust, their triangles. In Rust, a model's parts and nodes keep their file's names,
   so a part is left out or recolored and a marker found, and a model with a skin is drawn bent by
-  a pose, set from its file's animations at a time and mixed with another, a garment by its
-  wearer's.
+  a pose, set from its file's animations at a time, mixed with another and bent a node at a
+  time, a garment by its wearer's.
 - **Tilemaps** with layers, and a **camera** that follows the player.
 - **Particles**: emitters of sprites or squares that fly, turn, change color and size as they
   age, and leave trails, in scenes or made by scripts, the same to the bit on every platform.

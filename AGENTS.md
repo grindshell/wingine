@@ -170,8 +170,9 @@ references in their own right.
   one's box (`Casters`). A view works a pose out once for the parts drawn by it one after
   another (`Posing`, by the pose's stamp, which every change to it renews). The pipelines for
   posed meshes, their bind group and the joints' buffer are made when one is first drawn
-  (`Posed`), so a game with none makes none. Luau samples and mixes poses from `model:new_pose()`
-  and supplies them to whole-model or part draws. Picking is by boxes
+  (`Posed`), so a game with none makes none. Luau samples and mixes poses from `model:new_pose()`,
+  bends them a node at a time by name, in the model (`placed`, `turn`, `shift`: `Pose::node`,
+  `turn`, `shift`), and supplies them to whole-model or part draws. Picking is by boxes
   (`Bounds3`, `Ray::hit_box`), and in Rust by triangles a game holds itself (`Ray::hit_triangle`):
   no mesh keeps its own where games read them, so a model file's are read again, without a GPU
   or its textures (`Model::read_triangles`). A mesh's vertices can be written again
