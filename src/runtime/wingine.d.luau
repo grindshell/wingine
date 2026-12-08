@@ -1067,6 +1067,9 @@ declare extern type Particles3d with
     --- Turns it, as a node in a view turns, which turns the way its particles fly: along its
     --- `+z`.
     function set_orientation(self, yaw: number, pitch: number?, roll: number?): ()
+    --- Sets the full size of the box new particles start in, centered on the emitter and turned
+    --- with it. The default is a point. Each dimension must be finite and nonnegative.
+    function set_spawn_size(self, size: vector): ()
     --- Returns its settings, every one of them.
     function settings(self): ParticleSettings3d
     --- Changes the settings `settings` has, keeping the rest and its particles.

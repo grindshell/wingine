@@ -107,7 +107,8 @@
 //!   with settings that say how its particles `look` or give `gravity` three numbers
 //!   (`crate::scene::particle_settings_3d`), and a sprite or a mesh. They have a 2D emitter's
 //!   methods but `position()`, a vector, `set_position(vector)`, and
-//!   `set_orientation(yaw, pitch, roll)` in place of `set_rotation`, and `set_mesh(mesh)`.
+//!   `set_orientation(yaw, pitch, roll)` in place of `set_rotation`, `set_spawn_size(size)`
+//!   for the box particles start in, and `set_mesh(mesh)`.
 //!   `graphics.draw_particles` draws one in the view begun last.
 //! - 3D positions and directions are Luau vectors, `vector.create(x, y, z)`. A [`Camera3d`] is a
 //!   table `{ position, target, up, fov, height, near, far }`: `position` and `target` are
@@ -2198,7 +2199,7 @@ impl mlua::UserData for Particles3d {
                 translation: at,
                 ..particles.origin()
             };
-            particles.set_origin(origin, [0.0; 3]);
+            particles.set_origin(origin, particles.spawn_size());
             Ok(())
         });
         // Turned as a node in a view is: rolled, then pitched, then turned about `y`.
@@ -2214,12 +2215,21 @@ impl mlua::UserData for Particles3d {
                     translation: particles.origin().translation,
                     ..turned
                 };
-                particles.set_origin(origin, [0.0; 3]);
+                particles.set_origin(origin, particles.spawn_size());
                 Ok(())
             },
         );
         methods.add_method("settings", |lua, particles, ()| {
             (&particle_settings_3d_value(particles.settings())).into_lua(lua)
+        });
+        methods.add_method_mut("set_spawn_size", |_, particles, size: mlua::Vector| {
+            let size = vector3(size);
+            check_finite(&size, "a spawn size")?;
+            if size.iter().any(|&extent| extent < 0.0) {
+                return Err(mlua::Error::runtime("a spawn size must be nonnegative"));
+            }
+            particles.set_origin(particles.origin(), size);
+            Ok(())
         });
         methods.add_method_mut("set_settings", |_, particles, change: mlua::Table| {
             let change =
@@ -2977,6 +2987,33 @@ mod tests {
     use super::*;
 
     const FRAME: f32 = 1.0 / 60.0;
+
+    #[test]
+    fn a_particle_spawn_box_moves_and_turns_with_its_emitter() {
+        let lua = mlua::Lua::new();
+        let emitter = lua
+            .create_userdata(Particles3d::new(Default::default(), None, 7))
+            .unwrap();
+        lua.globals().set("p", emitter.clone()).unwrap();
+        lua.load(
+            r#"
+            p:set_spawn_size(vector.create(2, 0, 0))
+            p:set_position(vector.create(1, 2, 3))
+            p:set_orientation(math.pi / 2)
+            assert(not pcall(function() p:set_spawn_size(vector.create(-1, 0, 0)) end))
+            assert(not pcall(function() p:set_spawn_size(vector.create(0, math.huge, 0)) end))
+            p:emit(8)
+        "#,
+        )
+        .exec()
+        .unwrap();
+        let emitter = emitter.borrow::<Particles3d>().unwrap();
+        assert_eq!(emitter.count(), 8);
+        assert!(emitter.positions().any(|p| (p[2] - 3.0).abs() > 0.1));
+        for [x, y, z] in emitter.positions() {
+            assert!((x - 1.0).abs() < 1e-5 && y == 2.0 && (2.0..=4.0).contains(&z));
+        }
+    }
 
     fn scripts(source: &str) -> Scripts {
         let scripts = Scripts::new().unwrap();

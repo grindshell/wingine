@@ -943,6 +943,16 @@ Turns it, as a node in a view turns: rolled, then pitched, then turned about `y`
 fly along its `+z`, so a yaw of `atan2(x, z)` and a pitch of `-asin(y)` send them along the way
 `x`, `y`, `z`, of length 1.
 
+#### `particles3d:set_spawn_size`
+
+```lua
+particles3d:set_spawn_size(size: vector)
+```
+
+Sets the full width, height and depth of the box new particles start in. The box is centered on
+the emitter and turns with it. Each dimension must be finite and nonnegative. A zero dimension
+makes the box flat on that axis. By default all three are zero and particles start at a point.
+
 #### `particles3d:set_mesh`
 
 ```lua

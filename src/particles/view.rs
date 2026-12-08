@@ -273,6 +273,11 @@ impl Particles3d {
         self.origin
     }
 
+    /// The full dimensions of the box particles start in, in the emitter's own coordinates.
+    pub fn spawn_size(&self) -> [f32; 3] {
+        self.size
+    }
+
     /// Where it sends particles out from: from random points of a box `size` across, about its
     /// origin, placed by `origin`, which turns and stretches the way they fly too: along its
     /// `+z`. Its particles are in the coordinates `origin` places things in, unless they're
