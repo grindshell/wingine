@@ -575,9 +575,21 @@ fn add_3d(lua: &Lua, graphics: &Table, lent: &Lent) -> mlua::Result<()> {
         let lent = lent.clone();
         lua.create_function(
             move |_, (mesh, position, options): (UserDataRef<Mesh>, Vector, Option<Table>)| {
+                let emission = match options.as_ref() {
+                    Some(table) => table
+                        .get::<Option<Color>>("emission")?
+                        .unwrap_or(Color::BLACK),
+                    None => Color::BLACK,
+                };
                 let options = MeshOptions::read(options.as_ref())?;
                 options.draw(&lent, "draw_mesh", position, |view, transform| {
-                    view.draw_mesh(&mesh, transform, options.sprite.as_deref(), options.tint);
+                    view.draw_mesh_emitting(
+                        &mesh,
+                        transform,
+                        options.sprite.as_deref(),
+                        options.tint,
+                        emission,
+                    );
                 })
             },
         )?

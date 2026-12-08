@@ -4833,12 +4833,22 @@ fn glow_works_from_luau() {
     assert_eq!(cube, [0, 0, 255, 255]);
     assert_eq!(simulation.eval::<u32>("panel:glow()"), 0xffffffff);
 
+    // The blue tint and its glow remain intact when the mesh also gives off green.
+    simulation.exec("options.emission = '#00ff00'");
+    assert_eq!(shown(&mut simulation).1, [0, 255, 255, 255]);
+    simulation.exec("options.emission = nil");
+
     // Glowing grey, a little; not glowing, nothing.
     simulation.exec("panel:set_glow('#808080')");
     simulation.exec("options.glow = nil");
     let (panel, cube) = shown(&mut simulation);
     assert!(panel[0] > 40 && panel[0] < 255, "{panel:?}");
     assert_eq!(cube, BLACK);
+    // Black base color leaves only the green emission. Alpha still blends it over black.
+    simulation
+        .exec("options.emission = '#00ff00'; options.tint = '#00000080'; options.blend = 'normal'");
+    let (_, [r, g, b, _]) = shown(&mut simulation);
+    assert!(r == 0 && b == 0 && g > 80 && g < 250, "green channel {g}");
     simulation.exec("panel:set_glow('#000000')");
     let (panel, _) = shown(&mut simulation);
     assert_eq!(panel, BLACK);

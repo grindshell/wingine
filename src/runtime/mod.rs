@@ -197,12 +197,13 @@
 //! - `graphics.draw_mesh(mesh, position, options)` draws a mesh in the view begun last, its origin
 //!   at `position`, a vector, scaled by `options.scale` (a number, or a vector for each axis),
 //!   turned by `roll` about `z`, `pitch` about `x` and `yaw` about `y`, in that order, showing
-//!   `sprite` multiplied by `tint`. It casts shadows from lights with `shadows` unless
-//!   `options.casts_shadow` is `false`. With `options.blend`, a blend mode's name, it blends
-//!   with what's behind it, as see-through as its colors say: drawn after the view's opaque
-//!   meshes, the farthest of those blended normally first, by where its origin is, showing both
-//!   its sides and casting no shadow. Drawing one with no view open is an error. One wholly out
-//!   of sight is left out, as `Canvas3d` says, which shows the same.
+//!   `sprite` multiplied by `tint`, plus `options.emission`, light of its own whatever its sprite,
+//!   tint and glow, which leaves how see-through it is alone. It casts shadows from lights with
+//!   `shadows` unless `options.casts_shadow` is `false`. With `options.blend`, a blend mode's
+//!   name, it blends with what's behind it, as see-through as its colors say: drawn after the
+//!   view's opaque meshes, the farthest of those blended normally first, by where its origin is,
+//!   showing both its sides and casting no shadow. Drawing one with no view open is an error. One
+//!   wholly out of sight is left out, as `Canvas3d` says, which shows the same.
 //! - `graphics.draw_model(model, position, options)` draws each part of a model as `draw_mesh`
 //!   would, placed in the model, and the model placed by `position` and `options` as a mesh is,
 //!   all multiplied by `options.tint`, casting shadows or not by `options.casts_shadow`, and

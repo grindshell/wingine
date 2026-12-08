@@ -1533,6 +1533,7 @@ colors it:
 | `tint` | A color its colors are multiplied by. By default, white. |
 | `casts_shadow` | Whether it shades what's behind it from [lights with `shadows`](#shadows). By default, `true`. |
 | `glow` | How much of its own colors it shows whatever lights it, a [`Color`](README.md#color): white, as full light would show them, black, as by default, none. See [glow](#glow). |
+| `emission` | RGB light added to the mesh's shaded color independently of its sprite, vertex colors, tint and glow. Defaults to black. Opacity still comes from sprite, vertices and tint. |
 | `blend` | How it blends with what's behind it, a [blend mode](#blend-modes)'s name, such as `"normal"`. By default, none: it's opaque. See below. |
 
 The mesh is scaled, rolled, pitched and turned, in that order, about its origin, then moved to

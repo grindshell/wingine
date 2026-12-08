@@ -468,6 +468,9 @@ export type MeshOptions = {
     --- How much of its own colors it shows whatever lights it, as full light would show them at
     --- white. By default, black: none. A model's parts give off their file's emission besides.
     glow: Color?,
+    --- RGB light added by `draw_mesh` independently of its tint. Defaults to black.
+    --- Model parts use their materials' emission.
+    emission: Color?,
     --- How it blends with what's behind it, as see-through as its colors say: drawn after the
     --- view's opaque meshes, the farthest of those blended `"normal"` first, showing both its
     --- sides and casting no shadow. By default, none: it's opaque.

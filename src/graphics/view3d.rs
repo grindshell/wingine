@@ -1071,9 +1071,22 @@ impl Canvas3d<'_> {
         sprite: Option<&Sprite>,
         tint: Color,
     ) {
+        self.draw_mesh_emitting(mesh, transform, sprite, tint, Color::BLACK);
+    }
+
+    /// Draws a mesh with the same additive emission as a model part. Only the RGB
+    /// channels of `emission` are used. The sprite, vertices and tint determine opacity.
+    pub fn draw_mesh_emitting(
+        &mut self,
+        mesh: &Mesh,
+        transform: Affine3,
+        sprite: Option<&Sprite>,
+        tint: Color,
+        emission: Color,
+    ) {
         let colors = Colors {
             tint,
-            emission: Color::BLACK,
+            emission,
             emission_sprite: None,
         };
         self.draw_sides(mesh, transform, sprite, colors, false, None);
