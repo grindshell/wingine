@@ -516,6 +516,16 @@ Returns whether `button` was released for this update.
 When the window loses focus, every key and button that was held counts as released, since the
 window no longer hears about them.
 
+### `input.gui_covers`
+
+```lua
+wg.input.gui_covers(x: number, y: number): boolean
+```
+
+Returns whether the previous GUI layout covers this point in canvas pixels. The test includes
+panels, windows and menus. During a GUI drag it covers the entire canvas. It returns false
+before the first layout and in builds without GUI support.
+
 ### `input.focus_lost`
 
 ```lua

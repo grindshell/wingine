@@ -89,8 +89,8 @@ references in their own right.
   loading textures, fonts and models, making a texture of pixels a game worked out
   (`create_texture`, the upload `load_texture` and the ABI's `create_sprite` end in),
   `FrameStats`, redraw requests, whether the interface has a point of the canvas (`gui_covers`,
-  what the engine asks of a press) and whether the game has an interface just now
-  (`set_has_gui`). Luau has no call for either. `src/error.rs`: `Error`, whose `Game` holds a
+  what the engine asks of a press, and Luau's `input.gui_covers`) and whether the game has an
+  interface just now (`set_has_gui`, which Luau has no call for). `src/error.rs`: `Error`, whose `Game` holds a
   game's own error as it starts (`Error::game`).
 - `src/graphics/`: `Canvas` records quads, all through one textured shader (fills use a white
   texture), batched by texture and `Blend` into draw calls, a pipeline for each blend mode, all

@@ -14,6 +14,12 @@ pub(super) fn module(lua: &Lua, lent: &Lent) -> mlua::Result<Table> {
         let lent = lent.clone();
         lua.create_function(move |_, ()| lent.context(|ctx| ctx.input().focus_lost()))?
     })?;
+    input.set("gui_covers", {
+        let lent = lent.clone();
+        lua.create_function(move |_, (x, y): (f32, f32)| {
+            lent.context(|ctx| ctx.gui_covers([x, y]))
+        })?
+    })?;
     input.set("bind", {
         let lent = lent.clone();
         lua.create_function(

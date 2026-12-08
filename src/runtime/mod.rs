@@ -368,6 +368,10 @@
 //!   `input.mouse_released(button)` do the same for a mouse button.
 //! - `input.focus_lost()` tells whether the window lost focus since the last update. A game can
 //!   cancel a gesture before handling the releases that losing focus gives its held controls.
+//! - `input.gui_covers(x, y)` tells whether the interface laid out last covers a point of the
+//!   canvas, as its panels, windows and menus do, or every point while it's being dragged in. The
+//!   engine keeps presses there from the game already; a game that marks what's under the cursor
+//!   in its world asks it too, to mark nothing there.
 //! - `input.wheel()` returns how far the mouse wheel turned this frame, in notches, as `x, y`:
 //!   `y` is positive turned away from the player, as to scroll up, and `x` positive tilted
 //!   right. A touchpad scrolls by fractions of a notch. Turns over the interface are its own.

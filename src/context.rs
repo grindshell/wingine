@@ -262,6 +262,12 @@ impl Context {
             .wants_pointer_at(egui::pos2(x as f32, y as f32) / pixels_per_point)
     }
 
+    /// A build without the interface leaves every canvas point to the game.
+    #[cfg(not(feature = "egui"))]
+    pub fn gui_covers(&self, _point: [f32; 2]) -> bool {
+        false
+    }
+
     /// Says whether the game has an interface to lay out, for a game that has one only
     /// sometimes, as while a menu is open: without, frames skip egui altogether, and
     /// [`Game::gui`](crate::Game::gui) isn't called, until the game says it has one again, from

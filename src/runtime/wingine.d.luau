@@ -1888,6 +1888,8 @@ export type InputApi = {
     mouse_released: (button: MouseButton) -> boolean,
     --- Whether the window lost focus since the last update, even if focus has already returned.
     focus_lost: () -> boolean,
+    --- Whether the last GUI layout covers a canvas point, including an active GUI drag.
+    gui_covers: (x: number, y: number) -> boolean,
     --- Returns how far the mouse wheel turned for this update, in notches: `y` positive turned
     --- away from the player, as to scroll up, and `x` positive tilted right. A touchpad scrolls by
     --- fractions of a notch.

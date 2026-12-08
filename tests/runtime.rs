@@ -8436,6 +8436,11 @@ mod gui {
         let rect = sim.gui_rect("Meter").unwrap();
         assert_eq!((rect.w, rect.h), (150.0, 60.0));
         assert_eq!(sim.eval::<f32>("bounds.width"), rect.w);
+        let covers = |sim: &mut Simulation<LuauGame>, x, y| {
+            sim.eval::<bool>(&format!("require('@wingine').input.gui_covers({x}, {y})"))
+        };
+        assert!(covers(&mut sim, 350.0, 8.0));
+        assert!(!covers(&mut sim, 350.0, 280.0));
         let pixel = sim.screenshot().unwrap().pixel(350, 8);
         assert_eq!(pixel, [0x19, 0x26, 0x25, 255]);
         sim.click_gui("Meter");
