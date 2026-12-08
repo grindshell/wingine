@@ -710,6 +710,9 @@ export type ButtonOptions = {
     hover: string?,
     --- Called on a secondary click, with the modifiers held at release.
     on_secondary_click: (({ ctrl: boolean, alt: boolean, shift: boolean }) -> ())?,
+    --- Whether it's shown as chosen, as one of a set of toggles is: the page or tool in use. Left
+    --- out, it's a plain button.
+    selected: boolean?,
 }
 
 --- A field of many lines of text, for `ui:text_edit`.

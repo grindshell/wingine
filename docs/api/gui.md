@@ -339,6 +339,16 @@ Set `hover` to show a tooltip. Set `on_secondary_click` to a function to handle 
 It receives a table with `ctrl`, `alt` and `shift` as held when the button was released.
 The boolean result still reports primary activation.
 
+Set `selected` to show whether the button is chosen, as one of a row of toggles is: true fills
+it with the selection's color, and screen readers hear it as a toggle that's on. A button that
+leaves it out is a plain one. Clicking it still only returns true; the game says what's chosen.
+
+```lua
+for _, tab in tabs do
+    if ui:button(tab.name, { selected = tab == open }) then open = tab end
+end
+```
+
 With [`ui:available_size`](#uiavailable_size), buttons share a row evenly, as large buttons for
 the player's choices do. Widgets side by side are 8 points apart, so two fill a row each half of
 what's left after that:

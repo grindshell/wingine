@@ -855,15 +855,22 @@ fn add_widgets(methods: &mut Methods<'_, '_>) {
             check_options(
                 &options,
                 "button",
-                &["width", "height", "hover", "on_secondary_click"],
+                &["width", "height", "hover", "on_secondary_click", "selected"],
             )?;
             let width = size_option(&options, "button", "width")?;
             let height = size_option(&options, "button", "height")?;
             let hover: Option<String> = options.get("hover")?;
             let secondary: Option<Function> = options.get("on_secondary_click")?;
+            let selected: Option<bool> = options.get("selected")?;
+            let mut button = egui::Button::new(text);
+            // Shown as chosen, and told to screen readers as a toggle, only when the game says
+            // whether it is: a button that never says stays a plain one.
+            if let Some(selected) = selected {
+                button = button.selected(selected);
+            }
             let response = if width.is_some() || height.is_some() {
-                let button = egui::Button::new(text)
-                    .min_size(egui::vec2(width.unwrap_or(0.0), height.unwrap_or(0.0)));
+                let button =
+                    button.min_size(egui::vec2(width.unwrap_or(0.0), height.unwrap_or(0.0)));
                 // Wrap text to the width given instead of widening the button.
                 let room = egui::vec2(
                     width.unwrap_or(ui.available_width()),
@@ -871,7 +878,7 @@ fn add_widgets(methods: &mut Methods<'_, '_>) {
                 );
                 ui.allocate_ui(room, |ui| ui.add(button)).inner
             } else {
-                ui.button(text)
+                ui.add(button)
             };
             if let Some(callback) = secondary
                 && response.secondary_clicked()

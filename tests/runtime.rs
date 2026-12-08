@@ -9681,6 +9681,41 @@ mod gui {
     }
 
     #[test]
+    fn a_selected_button_shows_as_chosen_until_the_game_says_otherwise() {
+        let mut sim = interface(
+            "gui_selected_button",
+            "open = 'North'; clicks = 0",
+            "for _, name in { 'North', 'South' } do
+                 if ui:button(name, { width = 80, selected = open == name }) then clicks += 1 end
+             end
+             ui:button('Plain', { width = 80 })",
+        );
+        // Beside the text, where only the button's fill is, with the pointer off every button.
+        let fill = |sim: &mut Simulation<LuauGame>, label: &str| {
+            let r = sim.gui_rect(label).unwrap();
+            let frame = sim.screenshot().unwrap();
+            frame.pixel((r.x + 4.0) as u32, (r.y + r.h / 2.0) as u32)
+        };
+        sim.move_mouse(390.0, 290.0);
+        sim.step();
+        let plain = fill(&mut sim, "Plain");
+        assert_ne!(fill(&mut sim, "North"), plain);
+        assert_eq!(fill(&mut sim, "South"), plain);
+
+        // A click is only a click: the button stays as the game says until it says otherwise.
+        sim.click_gui("South");
+        sim.move_mouse(390.0, 290.0);
+        sim.step();
+        assert_eq!(sim.eval::<u32>("clicks"), 1);
+        assert_ne!(fill(&mut sim, "North"), plain);
+        assert_eq!(fill(&mut sim, "South"), plain);
+        sim.exec("open = 'South'");
+        sim.step();
+        assert_eq!(fill(&mut sim, "North"), plain);
+        assert_ne!(fill(&mut sim, "South"), plain);
+    }
+
+    #[test]
     fn a_button_refuses_sizes_that_arent_points() {
         for (options, message) in [
             ("{ width = -1 }", "a button's width is a number of points"),
