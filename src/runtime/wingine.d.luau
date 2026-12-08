@@ -685,6 +685,22 @@ export type PanelOptions = {
     resizable: boolean?,
 }
 
+--- A box of an interface at a place of the game's choosing, for `ui:area`. Its place and size are
+--- in points from the window's top-left corner, and nothing can drag or resize it.
+export type AreaOptions = {
+    --- Tells it apart from other areas. Required.
+    id: string,
+    --- Where its top-left corner is.
+    x: number,
+    y: number,
+    --- Its size, frame and all, whatever it holds.
+    width: number,
+    height: number,
+    --- What it's filled with, by default the panels' color. A game that draws what's under it
+    --- itself gives a clear color, such as `"#00000000"`.
+    fill: Color?,
+}
+
 --- A button's size, for `ui:button`, in points: at least this wide and tall, its text wrapping to
 --- its width. By default, its text's size.
 export type ButtonOptions = {
@@ -1590,6 +1606,9 @@ declare extern type Ui with
     function window(self, window: string | WindowOptions, contents: (Ui) -> ()): ()
     --- A panel along an edge of the window, by its side or with options, which `contents` fills.
     function panel(self, panel: PanelSide | PanelOptions, contents: (Ui) -> ()): ()
+    --- A box over the game, framed as a panel is, at the place and size `area` gives, which
+    --- `contents` fills. Unlike a panel's, the space beside it along its edge is the game's.
+    function area(self, area: AreaOptions, contents: (Ui) -> ()): ()
     --- Lays out what `contents` adds from left to right.
     function horizontal(self, contents: (Ui) -> ()): ()
     --- Lays out what `contents` adds from top to bottom, as inside `horizontal`.

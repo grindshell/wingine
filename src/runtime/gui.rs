@@ -639,6 +639,66 @@ fn add_containers(methods: &mut Methods<'_, '_>) {
         let shown = window.show(ui.ctx(), |ui| call::<()>(lua, ui, &f));
         shown.and_then(|shown| shown.inner).unwrap_or(Ok(()))
     });
+    methods.add("area", |lua, ui, (area, f): (Table, Function)| {
+        check_options(&area, "area", &["id", "x", "y", "width", "height", "fill"])?;
+        let Some(id) = area.get::<Option<String>>("id")? else {
+            return Err(mlua::Error::runtime("an area's options need its `id`"));
+        };
+        // A game that draws what's under the area itself gives a clear fill.
+        let fill = area.get::<Option<Color>>("fill")?.map(color32);
+        let place = |key: &str| match area.get::<Option<f32>>(key)? {
+            Some(value) if value.is_finite() => Ok(value),
+            value => Err(mlua::Error::runtime(format!(
+                "an area's {key} is a number of points, not {}",
+                value.map_or("nothing".to_owned(), |value| value.to_string())
+            ))),
+        };
+        let size = |key: &str| match area.get::<Option<f32>>(key)? {
+            Some(value) if value.is_finite() && value >= 0.0 => Ok(value),
+            Some(value) => Err(mlua::Error::runtime(format!(
+                "an area's {key} is a number of points, not {value}"
+            ))),
+            None => Err(mlua::Error::runtime(format!(
+                "an area's options need its `{key}`"
+            ))),
+        };
+        let rect = egui::Rect::from_min_size(
+            egui::pos2(place("x")?, place("y")?),
+            egui::vec2(size("width")?, size("height")?),
+        );
+        // Filled and inset as a panel is, and exactly the size given, whatever it holds: what
+        // doesn't fit is cut off rather than growing it, so the pointer beyond it stays the game's.
+        // It shows at once, as a panel does, rather than fading in as a popup, and from the first
+        // frame it is laid out in: its size is known, so egui is told it rather than spending
+        // that frame measuring it unseen.
+        let margin = egui::Frame::side_top_panel(ui.style()).total_margin();
+        let area_id = egui::Id::unique(format!("area {id}"));
+        let ctx = ui.ctx();
+        if egui::AreaState::load(ctx, area_id).is_none() {
+            let layer = egui::LayerId::new(egui::Order::Middle, area_id);
+            let state = egui::AreaState {
+                pivot_pos: Some(rect.min),
+                size: Some(rect.size()),
+                ..Default::default()
+            };
+            ctx.memory_mut(|memory| memory.areas_mut().set_state(layer, state));
+        }
+        egui::Area::new(area_id)
+            .fixed_pos(rect.min)
+            .constrain(false)
+            .fade_in(false)
+            .show(ctx, |ui| {
+                let fill = fill.unwrap_or(ui.visuals().panel_fill);
+                ui.painter().rect_filled(rect, 0.0, fill);
+                let inside = (rect - margin).intersect(rect);
+                let mut contents = ui.new_child(egui::UiBuilder::new().max_rect(inside));
+                contents.set_clip_rect(rect.intersect(ui.clip_rect()));
+                let result = call::<()>(lua, &mut contents, &f);
+                ui.advance_cursor_after_rect(rect);
+                result
+            })
+            .inner
+    });
     methods.add("panel", |lua, ui, (panel, f): (Value, Function)| {
         let (side, options) = named(panel, "panel", "side")?;
         let mut id = format!("{side} panel");

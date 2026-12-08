@@ -9564,6 +9564,100 @@ mod gui {
     }
 
     #[test]
+    fn an_area_takes_only_its_own_rectangle_from_the_game() {
+        let mut sim = interface(
+            "gui_area",
+            "clicks = 0; tall = false",
+            "ui:area({ id = 'bar', x = 0, y = 240, width = 250, height = 60 }, function(bar)
+                 if bar:button('Choose') then clicks += 1 end
+                 if tall then for i = 1, 8 do bar:label('More ' .. i) end end
+             end)",
+        );
+        // It shows from the first frame it is laid out in, as a panel does.
+        sim.step();
+        let button = sim.gui_rect("Choose").unwrap();
+        assert!(
+            button.y >= 240.0 && button.x + button.w <= 250.0,
+            "{button:?}"
+        );
+        let covers = |sim: &mut Simulation<LuauGame>, x: f32, y: f32| {
+            sim.eval::<bool>(&format!("require('@wingine').input.gui_covers({x}, {y})"))
+        };
+        // Its own rectangle is the interface's, and beside and above it the game's.
+        assert!(covers(&mut sim, 240.0, 295.0));
+        assert!(!covers(&mut sim, 260.0, 295.0));
+        assert!(!covers(&mut sim, 100.0, 230.0));
+        let frame = sim.screenshot().unwrap();
+        assert_ne!(frame.pixel(240, 295), frame.pixel(260, 295));
+        sim.click_gui("Choose");
+        assert_eq!(sim.eval::<u32>("clicks"), 1);
+
+        // What doesn't fit is cut off, and the area stays as it was.
+        sim.exec("tall = true");
+        sim.run_frames(2);
+        assert_eq!(sim.gui_rect("Choose").unwrap(), button);
+        assert!(!covers(&mut sim, 100.0, 230.0));
+        let frame = sim.screenshot().unwrap();
+        assert_eq!(frame.pixel(100, 230), frame.pixel(100, 20));
+    }
+
+    #[test]
+    fn an_area_given_a_clear_fill_shows_what_the_game_drew_under_it() {
+        let mut sim = interface(
+            "gui_area_fill",
+            "clear = false
+             function draw() require('@wingine').graphics.fill_rect(0, 0, 400, 300, '#ff0000') end",
+            "ui:area({ id = 'bar', x = 0, y = 240, width = 250, height = 60,
+                       fill = if clear then '#00000000' else nil }, function(bar)
+                 bar:label('Over the game')
+             end)",
+        );
+        let red = [255, 0, 0, 255];
+        // By default it's filled as a panel is, over what the game drew.
+        let frame = sim.screenshot().unwrap();
+        assert_ne!(frame.pixel(240, 295), red);
+        assert_eq!(frame.pixel(260, 295), red);
+        sim.exec("clear = true");
+        sim.step();
+        let frame = sim.screenshot().unwrap();
+        assert_eq!(frame.pixel(240, 295), red);
+        assert!(sim.gui_rect("Over the game").is_some());
+    }
+
+    #[test]
+    fn an_area_refuses_a_place_or_size_that_isnt_points() {
+        for (options, message) in [
+            ("{ x = 0, y = 0, width = 10, height = 10 }", "need its `id`"),
+            (
+                "{ id = 'a', y = 0, width = 10, height = 10 }",
+                "an area's x is",
+            ),
+            (
+                "{ id = 'a', x = 0, y = 0, width = -1, height = 10 }",
+                "an area's width is",
+            ),
+            (
+                "{ id = 'a', x = 0, y = 0, width = 10 }",
+                "need its `height`",
+            ),
+            (
+                "{ id = 'a', x = 0, y = 0, width = 10, height = 10, side = 'top' }",
+                "options are `id`, `x`",
+            ),
+        ] {
+            let main = format!("function gui(ui: Ui)\nui:area({options}, function() end)\nend");
+            let folder = game(
+                "gui_area_option",
+                &[("conf.luau", WINDOW), ("main.luau", &main)],
+            );
+            let mut simulation = simulation(&folder);
+            simulation.run_frames(2);
+            let error = simulation.game().error().expect("the game stopped");
+            assert!(error.to_string().contains(message), "{error}");
+        }
+    }
+
+    #[test]
     fn secondary_button_clicks_keep_release_modifiers_and_primary_activation() {
         let mut sim = interface(
             "gui_secondary_button",

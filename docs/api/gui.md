@@ -150,6 +150,33 @@ along the top or bottom) in points, and `resizable`, whether its inner edge can 
 cover the game. Give panels on the same side distinct string `id` values. The first panel
 sits at the edge and later panels occupy the space left beside it.
 
+### `ui:area`
+
+```lua
+ui:area(area: AreaOptions, contents: (Ui) -> ())
+```
+
+A box over the game, framed as a panel is, which `contents` fills, at the place and size the game
+gives: a bar along part of an edge, beside something the game draws itself, or anywhere else.
+Unlike a panel, it takes only its own rectangle from the game, so presses beside it are the
+game's.
+
+| Option | What it does | Default |
+|---|---|---|
+| `id` | Tells it apart from other areas. Required. | |
+| `x`, `y` | Where its top-left corner is, in points. Required. | |
+| `width`, `height` | Its size, frame and all, in points. Required. | |
+| `fill` | Its color. A clear one, `"#00000000"`, shows what the game drew under it. | The panels' color |
+
+```lua
+ui:area({ id = "chat", x = 0, y = height - 120, width = 400, height = 120 }, function(ui)
+    ui:scroll(function(ui) ui:label("Welcome.") end)
+end)
+```
+
+Nothing can drag or resize it, and what doesn't fit in it is cut off at its edge. It shows from
+the first frame it is laid out in, whole at once rather than fading in, as a panel does.
+
 ### `ui:horizontal`, `ui:vertical`
 
 ```lua
