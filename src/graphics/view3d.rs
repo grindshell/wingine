@@ -1092,6 +1092,136 @@ impl Canvas3d<'_> {
         self.draw_sides(mesh, transform, sprite, colors, false, None);
     }
 
+    /// Draws `mesh` once for each of `draws`, placed by its transform and its colors multiplied
+    /// by its tint, showing `sprite`, or white without one, as [`draw_mesh`](Self::draw_mesh)
+    /// would draw each, leaving out those it would; but as one run, a crowd's worth for a
+    /// fraction of what each costs drawn alone: the view orders the run as one draw, and reads
+    /// the mesh, its box and the sprite once. Those whose transforms mirror them are a run of
+    /// their own, and those out of sight that cast shadows another. Blended
+    /// ([`set_blend`](Self::set_blend)), each is drawn alone, to be ordered by its own distance.
+    pub fn draw_meshes(
+        &mut self,
+        mesh: &Mesh,
+        sprite: Option<&Sprite>,
+        draws: impl IntoIterator<Item = (Affine3, Color)>,
+    ) {
+        self.draw_run(mesh, sprite, draws, true);
+    }
+
+    /// Draws `mesh` as [`draw_meshes`](Self::draw_meshes) does, but without testing each against
+    /// the view's sight: for a caller that has left out those wholly out of it already, as a
+    /// native library can with the sight the view hands it. It shows the same either way, since
+    /// one out of sight would show nothing, but each drawn out of sight costs the GPU.
+    pub fn draw_meshes_in_sight(
+        &mut self,
+        mesh: &Mesh,
+        sprite: Option<&Sprite>,
+        draws: impl IntoIterator<Item = (Affine3, Color)>,
+    ) {
+        self.draw_run(mesh, sprite, draws, false);
+    }
+
+    /// Draws `mesh` as each of `draws` says, as a run: as [`draw_meshes`](Self::draw_meshes)
+    /// does if `test`, and as [`draw_meshes_in_sight`](Self::draw_meshes_in_sight) does if not.
+    fn draw_run(
+        &mut self,
+        mesh: &Mesh,
+        sprite: Option<&Sprite>,
+        draws: impl IntoIterator<Item = (Affine3, Color)>,
+        test: bool,
+    ) {
+        if mesh.index_count() == 0 {
+            return;
+        }
+        let segment = self.canvas.segments.last().expect("begin_3d adds one");
+        if segment.blend.is_some() {
+            for (transform, tint) in draws {
+                self.draw_mesh(mesh, transform, sprite, tint);
+            }
+            return;
+        }
+        let canvas = &mut *self.canvas;
+        let segment = canvas.segments.last_mut().expect("begin_3d adds one");
+        let casts_shadow = segment.casting;
+        // Without a box, every mesh is in sight, as `draw_sides` has it.
+        let bounds = if test { mesh.bounds() } else { None };
+        let ([u0, v0], [u1, v1]) = sprite.map_or(([0.0, 0.0], [1.0, 1.0]), Sprite::uv_bounds);
+        let (emission, glow) = (Color::BLACK.to_rgba8(), segment.glow.to_rgba8());
+        // Those in sight, then those out of it, unmirrored where each run's go and mirrored apart
+        // till the rest are in, so each run's instances are one after another.
+        let firsts = [canvas.instances.len(), canvas.shadow_instances.len()];
+        let (mirrored, mirrored_shadows) = (&mut canvas.run_mirrored, &mut canvas.run_shadows);
+        let mut out_of_sight = 0;
+        for (transform, tint) in draws {
+            let determinant = transform.determinant();
+            if !determinant.is_finite() {
+                continue;
+            }
+            let in_sight = bounds
+                .is_none_or(|bounds| segment.sight.sees_placed(&bounds, &transform) != Seen::Not);
+            if !in_sight && !casts_shadow {
+                out_of_sight += 1;
+                continue;
+            }
+            let instance = Instance {
+                model: [
+                    transform.x_axis,
+                    transform.y_axis,
+                    transform.z_axis,
+                    transform.translation,
+                ],
+                normal: transform.normal_matrix(),
+                uv: [u0, v0, u1, v1],
+                tint: tint.to_rgba8(),
+                emission,
+                glow,
+            };
+            match (in_sight, determinant < 0.0) {
+                (true, false) => canvas.instances.push(instance),
+                (true, true) => mirrored.push(instance),
+                (false, false) => canvas.shadow_instances.push(instance),
+                (false, true) => mirrored_shadows.push(instance),
+            }
+        }
+        segment.out_of_sight += out_of_sight;
+        let draw = |first: usize, count: usize, mirrored: bool| MeshDraw {
+            mesh: Some(mesh.clone()),
+            texture: sprite.map(|sprite| sprite.texture().clone()),
+            emission_texture: None,
+            mirrored,
+            double_sided: false,
+            casts_shadow,
+            blend: None,
+            depth: 0.0,
+            posed: false,
+            first: first as u32,
+            count: count as u32,
+        };
+        let [seen, unseen] = [
+            (firsts[0], &mut canvas.instances, mirrored),
+            (firsts[1], &mut canvas.shadow_instances, mirrored_shadows),
+        ]
+        .map(|(first, instances, mirrored)| {
+            let plain = instances.len() - first;
+            let turned = mirrored.len();
+            instances.append(mirrored);
+            [(first, plain, false), (first + plain, turned, true)]
+        });
+        for (first, count, mirrored) in seen {
+            if count > 0 {
+                canvas.mesh_draws.push(draw(first, count, mirrored));
+                segment.draws.end += 1;
+            }
+        }
+        for (first, count, mirrored) in unseen {
+            if count > 0 {
+                canvas.shadow_draws.push(draw(first, count, mirrored));
+                segment.shadow_draws.end += 1;
+                segment.shadow_meshes += count as u32;
+            }
+        }
+    }
+
     /// Draws each part of `model` as [`draw_mesh`](Self::draw_mesh) would, placed in the model,
     /// and the model placed by `transform`, each in its material's
     /// [`color`](ModelPart::color), all multiplied by `tint`: a draw call for each part.
@@ -1628,9 +1758,11 @@ impl Canvas3d<'_> {
             (&mut canvas.mesh_draws, &mut canvas.instances)
         } else {
             segment.shadow_draws.end += 1;
+            segment.shadow_meshes += 1;
             (&mut canvas.shadow_draws, &mut canvas.shadow_instances)
         };
         let casts_shadow = how.casts_shadow && mesh.is_some();
+        let first = instances.len() as u32;
         instances.push(Instance {
             model: [
                 transform.x_axis,
@@ -1656,6 +1788,8 @@ impl Canvas3d<'_> {
             blend: how.blend,
             depth: how.depth,
             posed: how.posed,
+            first,
+            count: 1,
         });
     }
 
@@ -1703,13 +1837,16 @@ pub(crate) struct Segment3d {
     /// How many meshes and billboards it left out unrecorded, for being out of sight and casting
     /// no shadow.
     pub out_of_sight: u32,
+    /// How many meshes out of sight it recorded for their shadows alone: its `shadow_draws`'
+    /// instances.
+    pub shadow_meshes: u32,
 }
 
 impl Segment3d {
     /// How many meshes and billboards it left out for being out of sight: those left unrecorded,
     /// and meshes recorded only for their shadows.
     pub fn out_of_sight_count(&self) -> u32 {
-        self.out_of_sight + self.shadow_draws.len() as u32
+        self.out_of_sight + self.shadow_meshes
     }
 }
 
@@ -1809,9 +1946,20 @@ pub(crate) struct MeshDraw {
     /// Whether it's a skinned mesh bent by a pose, whose instance says where its joints are
     /// ([`Instance::posed`]).
     pub posed: bool,
+    /// Where its instances begin: in the canvas's `instances`, or its `shadow_instances` for one
+    /// of its `shadow_draws`.
+    pub first: u32,
+    /// How many meshes it draws, their instances one after another: one, but for a run of them
+    /// ([`Canvas3d::draw_meshes`]).
+    pub count: u32,
 }
 
 impl MeshDraw {
+    /// Where its instances are, in the canvas's `instances` or `shadow_instances`.
+    pub fn instances(&self) -> Range<usize> {
+        self.first as usize..(self.first + self.count) as usize
+    }
+
     /// What it's drawn as: draws of the same kind, the same mesh showing the same textures drawn
     /// the same way round and blended the same way, posed or not, are drawn in one draw call, as
     /// instances of one mesh.
@@ -2118,6 +2266,7 @@ impl MeshOrder {
     }
 
     /// The draws in the order they draw, unless they're in order.
+    #[cfg(test)]
     pub fn order(&self) -> &[u32] {
         &self.order
     }
@@ -2845,6 +2994,8 @@ mod tests {
             blend: None,
             depth: 0.0,
             posed: false,
+            first: 0,
+            count: 1,
         };
         let [a, b, c] = [(false, false), (true, false), (false, true)];
         let draws = [a, b, a, a, c, b].map(|(mirrored, sided)| draw(mirrored, sided));
@@ -2887,6 +3038,8 @@ mod tests {
             blend: None,
             depth: 0.0,
             posed: false,
+            first: 0,
+            count: 1,
         };
         // Three meshes, the first and the third showing one texture, the second another.
         let draws = [(0, 0), (1, 1), (2, 0), (0, 0), (1, 1)].map(draw);
@@ -2941,6 +3094,8 @@ mod tests {
             blend,
             depth,
             posed: false,
+            first: 0,
+            count: 1,
         };
         let normal = Some(Blend::Normal);
         let added = Some(Blend::Add);
@@ -2978,6 +3133,8 @@ mod tests {
             blend,
             depth,
             posed: false,
+            first: 0,
+            count: 1,
         };
         let mut draws: Vec<MeshDraw> = (0..200).map(|i| draw(i * 5 % 8, None, 0.0)).collect();
         let mut opaque = MeshOrder::default();
@@ -3919,5 +4076,177 @@ mod tests {
         let again = ctx.create_mesh(&MeshData::sphere(0.5, 48, 24)).unwrap();
         assert_eq!(again.base_vertex(), base);
         assert_eq!(again.indices(), indices);
+    }
+
+    #[test]
+    fn a_run_of_meshes_is_recorded_as_a_draw_for_each_way_round() {
+        use crate::{graphics::MeshData, headless::Headless};
+        let mut headless = Headless::new().expect("a GPU adapter is available");
+        let ctx = headless.context();
+        let cube = ctx.create_mesh(&MeshData::cube(1.0)).unwrap();
+        // Looking along `-z` from the origin: 10 ahead, it takes in 8.46 across.
+        let camera = Camera3d::perspective([0.0; 3], [0.0, 0.0, -1.0], 0.8);
+        let view = View3d::new(camera, Rect::new(0.0, 0.0, 200.0, 100.0));
+        let at = |x: f32, z: f32| Affine3::from_translation([x, 0.0, z]);
+        let mirrored = |x: f32, z: f32| Affine3 {
+            x_axis: [-1.0, 0.0, 0.0],
+            ..at(x, z)
+        };
+        let broken = Affine3 {
+            x_axis: [f32::NAN, 0.0, 0.0],
+            ..at(0.0, -10.0)
+        };
+        // Three in sight, one of them mirrored, three out of it, one of them mirrored, and one
+        // that isn't numbers, which is left out.
+        let draws = [
+            mirrored(-4.0, -10.0),
+            at(0.0, -10.0),
+            at(0.0, 10.0),
+            broken,
+            at(4.0, -10.0),
+            mirrored(-20.0, -10.0),
+            at(20.0, -10.0),
+        ]
+        .map(|transform| (transform, Color::WHITE));
+        let mut canvas = Canvas::new();
+        canvas.begin(200.0, 100.0);
+        let mut world = canvas.begin_3d(view);
+        world.set_casts_shadow(false);
+        world.draw_meshes(&cube, None, draws);
+        world.set_casts_shadow(true);
+        world.draw_meshes(&cube, None, draws);
+        world.draw_meshes_in_sight(&cube, None, draws);
+        // Blended, each alone, as `draw_mesh` draws it.
+        world.set_blend(Some(Blend::Add));
+        world.draw_meshes(&cube, None, draws);
+
+        let runs = |draws: &[MeshDraw]| -> Vec<(Range<usize>, bool)> {
+            (draws.iter())
+                .map(|draw| (draw.instances(), draw.mirrored))
+                .collect()
+        };
+        assert_eq!(
+            runs(&canvas.mesh_draws),
+            [
+                (0..2, false),
+                (2..3, true),
+                (3..5, false),
+                (5..6, true),
+                // Untested: those out of sight too.
+                (6..10, false),
+                (10..12, true),
+                (12..13, true),
+                (13..14, false),
+                (14..15, false),
+            ]
+        );
+        // Those that cast shadows from out of sight, apart.
+        assert_eq!(runs(&canvas.shadow_draws), [(0..2, false), (2..3, true)]);
+        assert_eq!(canvas.instances.len(), 15);
+        assert_eq!(canvas.shadow_instances.len(), 3);
+        // Each run's in the order it was drawn, its mirrored ones after the rest.
+        let x = |instance: &Instance| instance.model[3][0];
+        let xs: Vec<f32> = canvas.instances[..3].iter().map(x).collect();
+        assert_eq!(xs, [0.0, 4.0, -4.0]);
+        let xs: Vec<f32> = canvas.shadow_instances.iter().map(x).collect();
+        assert_eq!(xs, [0.0, 20.0, -20.0]);
+        // Left out: three out of sight casting no shadow, and three blended.
+        assert_eq!(canvas.segments[0].out_of_sight, 6);
+        assert_eq!(canvas.out_of_sight_count(), 9);
+        assert_eq!(canvas.triangle_count(), 15 * 12);
+        // Plain and mirrored, of those that cast shadows, those that don't and those blended.
+        assert_eq!(canvas.draw_call_count(), 6);
+    }
+
+    /// Blocks round a camera under a sun that casts shadows, some mirrored, some out of sight
+    /// casting shadows into it, in two views: drawn as runs, they show just as drawn one at a
+    /// time, both in a view whose draws are out of order and in one after it whose draws are in
+    /// order.
+    #[test]
+    fn a_run_of_meshes_shows_as_each_drawn_alone_does() {
+        use crate::{graphics::MeshData, headless::Headless};
+        let mut headless = Headless::new().expect("a GPU adapter is available");
+        let ctx = headless.context();
+        let floor = ctx.create_mesh(&MeshData::plane([200.0, 200.0])).unwrap();
+        let block = ctx.create_mesh(&MeshData::cuboid([2.0, 3.0, 2.0])).unwrap();
+        let sprite = ctx.create_texture(1, 1, &[255; 4]).unwrap().sprite();
+        let camera = Camera3d::perspective([0.0, 2.0, 0.0], [0.0, 0.0, -10.0], 0.8);
+        let view = |x: f32| View3d {
+            lighting: Lighting {
+                direction: [1.0, -1.0, 0.0],
+                shadows: Some(SunShadows::new(30.0)),
+                ..Lighting::default()
+            },
+            ..View3d::new(camera, Rect::new(x, 0.0, 64.0, 64.0))
+        };
+        let blocks: Vec<(Affine3, Color)> = [8.0, 14.0, 25.0]
+            .into_iter()
+            .flat_map(|ring| {
+                (0..16).map(move |step| {
+                    let angle = step as f32 / 16.0 * std::f32::consts::TAU;
+                    let at = [ring * angle.cos(), 1.6, ring * angle.sin()];
+                    let flip = if step % 5 == 0 { -1.0 } else { 1.0 };
+                    let transform = Affine3 {
+                        x_axis: [flip, 0.0, 0.0],
+                        ..Affine3::from_translation(at)
+                    };
+                    (transform, Color::rgb8(0xc0, (step * 15) as u8, 0x40))
+                })
+            })
+            .collect();
+        let mut render = |runs: bool| {
+            headless
+                .render(128, 64, |canvas| {
+                    let mut world = canvas.begin_3d(view(0.0));
+                    world.set_casts_shadow(true);
+                    world.draw_mesh(&floor, Affine3::IDENTITY, None, Color::WHITE);
+                    let sprite = Some(&sprite);
+                    if runs {
+                        world.draw_meshes(&block, sprite, blocks.iter().copied());
+                    } else {
+                        for &(transform, tint) in &blocks {
+                            world.draw_mesh(&block, transform, sprite, tint);
+                        }
+                    }
+                    // One drawn alone after them, of the run's kind, so the view's draws are out
+                    // of order; and those in sight once more, a little higher, casting none.
+                    let above = Affine3::from_translation([3.0, 5.0, -8.0]);
+                    world.draw_mesh(&block, above, sprite, Color::WHITE);
+                    world.set_casts_shadow(false);
+                    let higher = blocks.iter().filter(|(transform, _)| {
+                        let [x, _, z] = transform.translation;
+                        z < -4.0 && x.abs() < -z
+                    });
+                    let higher = higher.map(|&(transform, tint)| {
+                        let [x, y, z] = transform.translation;
+                        let transform = Affine3 {
+                            translation: [x, y + 4.0, z],
+                            ..transform
+                        };
+                        (transform, tint)
+                    });
+                    if runs {
+                        world.draw_meshes_in_sight(&block, None, higher);
+                    } else {
+                        for (transform, tint) in higher {
+                            world.draw_mesh(&block, transform, None, tint);
+                        }
+                    }
+                    let mut world = canvas.begin_3d(view(64.0));
+                    world.set_casts_shadow(true);
+                    if runs {
+                        world.draw_meshes(&block, None, blocks.iter().copied());
+                    } else {
+                        for &(transform, tint) in &blocks {
+                            world.draw_mesh(&block, transform, None, tint);
+                        }
+                    }
+                })
+                .unwrap()
+        };
+        let alone = render(false);
+        let runs = render(true);
+        let shown = runs.compare(&alone, 0);
+        assert!(shown.differs_by_at_most(0), "{shown:?}");
     }
 }

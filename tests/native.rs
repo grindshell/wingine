@@ -18,8 +18,8 @@ use wingine::{
 };
 use wingine_native::{
     Affine3, BillboardDraw, Blend, Buffer, Call, Camera3d, Class, Color, Context, Library,
-    Lighting, Mesh, MeshDraw, MeshVertex, Rect, Registry, Result, Size, Sprite, SpriteDraw, Vec3,
-    View3d, abi,
+    Lighting, Mesh, MeshDraw, MeshOptions, MeshVertex, Rect, Registry, Result, Size, Sprite,
+    SpriteDraw, Vec3, View3d, abi,
 };
 
 /// Writes a game made of `files`, each a path in the game's folder and its contents, to a fresh
@@ -246,6 +246,25 @@ impl Library for Probe {
                 canvas.draw_billboards_glowing(&probe.white, &[billboard], glow)?;
                 canvas.draw_meshes(&mesh, None, &[green])
             })
+            // `mesh` at each whole `x` from -10 to 10, in one call, in the view begun last: most
+            // out of sight of the 2 across it sees. They cast shadows, and the engine tests each
+            // against its sight, as `casts_shadow` and `in_sight` say.
+            .function(
+                "crowd",
+                |_, call, (mesh, casts_shadow, in_sight): (Mesh, bool, bool)| {
+                    let draws: Vec<MeshDraw> = (-10..=10)
+                        .map(|x| Vec3::new(x as f32, 0.0, 0.0))
+                        .map(|at| MeshDraw::new(Affine3::from_translation(at)))
+                        .collect();
+                    let options = MeshOptions {
+                        casts_shadow,
+                        in_sight,
+                        ..MeshOptions::DEFAULT
+                    };
+                    call.canvas()?
+                        .draw_meshes_with(&mesh, None, &draws, options)
+                },
+            )
             // Whether each of `points` would be out of sight of the view begun last, as a
             // billboard `width` by `height`.
             .function(
@@ -743,6 +762,54 @@ fn libraries_see_what_the_view_leaves_out() {
     assert_eq!(stats.triangles, 2 * (300 - left_out));
     let not_open: String = simulation.eval("tostring(not_open)");
     assert!(not_open.contains("begin one first"), "{not_open}");
+}
+
+/// A crowd of meshes from one call is one draw call, whichever options it's drawn with, and casts
+/// shadows, and is tested against what the view sees, as they say.
+#[test]
+fn a_librarys_meshes_cast_shadows_and_are_tested_as_it_says() {
+    let mut simulation = probe_game(
+        "crowd",
+        "local wg = require('@wingine')
+        square = probe.square('#ffffff')
+        casts, in_sight = true, false
+        function draw()
+            wg.graphics.begin_3d({
+                camera = { position = vector.create(0, 0, 5), target = vector.zero, height = 2 },
+                lighting = { direction = vector.create(0, -1, -1), shadows = { reach = 20 } },
+            })
+            probe.crowd(square, casts, in_sight)
+        end",
+    );
+    // Rendered, to draw shadow maps.
+    simulation.set_render_every_frame(true);
+    let mut stats = |casts: bool, in_sight: bool| {
+        simulation.exec(&format!("casts, in_sight = {casts}, {in_sight}"));
+        simulation.step();
+        assert_eq!(simulation.game().error().map(ToString::to_string), None);
+        simulation.context().frame_stats()
+    };
+    // Tested, those out of sight are left out of the view, and so are their shadows unless they
+    // cast them.
+    let tested = stats(false, false);
+    let left_out = tested.out_of_sight;
+    assert!((15..20).contains(&left_out), "{left_out} out of sight");
+    assert_eq!(tested.triangles, 2 * (21 - left_out));
+    assert_eq!(tested.shadow_meshes, 0);
+    let casting = stats(true, false);
+    assert_eq!(casting.out_of_sight, left_out);
+    assert_eq!(casting.triangles, tested.triangles);
+    assert_eq!(casting.shadow_meshes, 21);
+    // Untested, every one is drawn.
+    let untested = stats(true, true);
+    assert_eq!(untested.out_of_sight, 0);
+    assert_eq!(untested.triangles, 2 * 21);
+    assert_eq!(untested.shadow_meshes, 21);
+    assert_eq!(stats(false, true).shadow_meshes, 0);
+    // One draw call for the crowd, and one for the hook's rectangle.
+    for drawn in [tested, casting, untested] {
+        assert_eq!(drawn.draw_calls, 2);
+    }
 }
 
 #[test]

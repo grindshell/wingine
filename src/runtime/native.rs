@@ -1040,6 +1040,7 @@ static HOST: abi::Host = abi::Host {
     draw_billboards_glowing: host::draw_billboards_glowing,
     write_mesh: host::write_mesh,
     view_sight: host::view_sight,
+    draw_meshes_with: host::draw_meshes_with,
 };
 
 /// The functions in [`HOST`]. Each trusts the library to pass what the ABI says: pointers the
@@ -1910,14 +1911,15 @@ mod host {
         abi::Status::ERROR
     }
 
-    /// Draws a library's meshes in the view begun last, glowing `glow`, for `function`.
+    /// Draws a library's meshes in the view begun last, as one run, as `options` says, for
+    /// `function`.
     unsafe fn meshes(
         canvas: *mut abi::Canvas,
         mesh: *const abi::Mesh,
         sprite: *const abi::Sprite,
         draws: *const abi::MeshDraw,
         count: usize,
-        glow: Color,
+        options: abi::MeshOptions,
         function: &str,
     ) -> abi::Status {
         // SAFETY: the caller's promise.
@@ -1928,14 +1930,19 @@ mod host {
         let Some(mut view) = canvas.open_view() else {
             return no_view(function);
         };
-        // Whatever the script drew last in the view, a library's meshes cast shadows, are
-        // opaque, and glow only as it says: a batch at a time, since the ABI's draws have no
-        // glow of their own.
-        view.set_casts_shadow(true);
+        // Whatever the script drew last in the view, a library's meshes are opaque, and glow
+        // and cast shadows only as it says: a run at a time, since the ABI's draws have no glow
+        // of their own.
+        view.set_casts_shadow(options.casts_shadow);
         view.set_blend(None);
-        view.set_glow(glow);
-        for draw in draws {
-            view.draw_mesh(mesh, affine3(draw.transform), sprite, color(draw.tint));
+        view.set_glow(color(options.glow));
+        let draws = draws
+            .iter()
+            .map(|draw| (affine3(draw.transform), color(draw.tint)));
+        if options.in_sight {
+            view.draw_meshes_in_sight(mesh, sprite, draws);
+        } else {
+            view.draw_meshes(mesh, sprite, draws);
         }
         abi::Status::OK
     }
@@ -1970,9 +1977,9 @@ mod host {
         draws: *const abi::MeshDraw,
         count: usize,
     ) -> abi::Status {
-        let glow = Color::BLACK;
+        let options = abi::MeshOptions::DEFAULT;
         // SAFETY: the library's promise.
-        unsafe { meshes(canvas, mesh, sprite, draws, count, glow, "draw_meshes") }
+        unsafe { meshes(canvas, mesh, sprite, draws, count, options, "draw_meshes") }
     }
 
     pub(super) unsafe extern "C" fn draw_billboards(
@@ -1994,7 +2001,10 @@ mod host {
         count: usize,
         glow: abi::Color,
     ) -> abi::Status {
-        let glow = color(glow);
+        let options = abi::MeshOptions {
+            glow,
+            ..abi::MeshOptions::DEFAULT
+        };
         // SAFETY: the library's promise.
         unsafe {
             meshes(
@@ -2003,8 +2013,32 @@ mod host {
                 sprite,
                 draws,
                 count,
-                glow,
+                options,
                 "draw_meshes_glowing",
+            )
+        }
+    }
+
+    pub(super) unsafe extern "C" fn draw_meshes_with(
+        canvas: *mut abi::Canvas,
+        mesh: *const abi::Mesh,
+        sprite: *const abi::Sprite,
+        draws: *const abi::MeshDraw,
+        count: usize,
+        options: *const abi::MeshOptions,
+    ) -> abi::Status {
+        // SAFETY: the library's promise.
+        let options = unsafe { *options };
+        // SAFETY: the library's promise.
+        unsafe {
+            meshes(
+                canvas,
+                mesh,
+                sprite,
+                draws,
+                count,
+                options,
+                "draw_meshes_with",
             )
         }
     }

@@ -24,7 +24,8 @@ Everything below is in the crate's root, `wingine_native`. For its full Rust doc
   [`Sprite`](#sprite), [`SpriteDraw`](#spritedraw), [`Color`](#color), [`Rect`](#rect)
 - [3D](#3d): [`Mesh`](#mesh), [`Vec3`](#vec3), [`Affine3`](#affine3),
   [`MeshVertex`](#meshvertex), [`View3d`, `Camera3d` and `Lighting`](#view3d-camera3d-and-lighting),
-  [`MeshDraw`](#meshdraw), [`BillboardDraw`](#billboarddraw), [`Sight`](#sight)
+  [`MeshDraw`](#meshdraw), [`MeshOptions`](#meshoptions), [`BillboardDraw`](#billboarddraw),
+  [`Sight`](#sight)
 - [Errors and logging](#errors-and-logging): [`Error`](#error-and-result), [`log`](#log)
 - [Linking a library in](#linking-a-library-in): [`library`](#library-1)
 
@@ -607,10 +608,11 @@ set, or canvas pixels without one.
 | `fn draw_sprites(&mut self, sprite: &Sprite, draws: &[SpriteDraw])` | Draws `sprite` as each of `draws` says, in order. |
 | `fn set_blend(&mut self, blend: Blend) -> Result<()>` | Blends what's drawn after it as `blend` says, `Blend::NORMAL`, `ADD`, `MULTIPLY` or `SCREEN`, as [`graphics.set_blend`](graphics.md#graphicsset_blend) does, until the frame ends, it's set again, or the game's `draw` returns. Fails for a `Blend` that isn't one of those. |
 | `fn begin_3d(&mut self, view: &View3d) -> Result<()>` | Begins a [3D view](#view3d-camera3d-and-lighting) over what's been drawn, as `graphics.begin_3d` does. Fails if its camera's projection, `near` or `far` aren't ones it allows. |
-| `fn draw_meshes(&mut self, mesh: &Mesh, sprite: Option<&Sprite>, draws: &[MeshDraw]) -> Result<()>` | Draws `mesh` as each of [`draws`](#meshdraw) says, showing `sprite`, or white without one, in the 3D view begun last. |
+| `fn draw_meshes(&mut self, mesh: &Mesh, sprite: Option<&Sprite>, draws: &[MeshDraw]) -> Result<()>` | Draws `mesh` as each of [`draws`](#meshdraw) says, showing `sprite`, or white without one, in the 3D view begun last, leaving out those wholly [out of sight](graphics.md#whats-out-of-sight) that cast no shadow. The engine records the call as one run: a draw for those whose transforms mirror them, and one for the rest, for a fraction of what each mesh would cost drawn alone. |
 | `fn draw_billboards(&mut self, sprite: &Sprite, draws: &[BillboardDraw]) -> Result<()>` | Draws `sprite` standing upright as each of [`draws`](#billboarddraw) says, facing the camera, in the 3D view begun last, leaving out those wholly [out of sight](graphics.md#whats-out-of-sight). |
 | `fn draw_meshes_glowing(&mut self, mesh: &Mesh, sprite: Option<&Sprite>, draws: &[MeshDraw], glow: Color) -> Result<()>` | Draws `mesh` as `draw_meshes` does, [glowing](graphics.md#glow): each shows `glow` of its own colors whatever lights it, white as full light would show them, black none. |
 | `fn draw_billboards_glowing(&mut self, sprite: &Sprite, draws: &[BillboardDraw], glow: Color) -> Result<()>` | Draws `sprite` as `draw_billboards` does, glowing the same way. |
+| `fn draw_meshes_with(&mut self, mesh: &Mesh, sprite: Option<&Sprite>, draws: &[MeshDraw], options: MeshOptions) -> Result<()>` | Draws `mesh` as `draw_meshes` does, as [`options`](#meshoptions) say: glowing, casting shadows or not, and tested against the view's sight or not. |
 | `fn sight(&mut self) -> Result<Sight>` | What the 3D view begun last can [show](#sight), whoever began it, for leaving out what's out of sight before working anything out for it. Fails if no view is open. |
 
 `draw_sprites` draws any number of sprites for the cost of one call into the engine, so it's how
@@ -796,11 +798,12 @@ engine's default sun and ambient light; `Lighting::UNLIT` shows every surface as
 `Lighting` has no `lights` and no `shadows`, and a `View3d` no `fog` or `sky`: a library can't
 add lights at places to a view, or have its sun cast shadows, or fog, or a sky. What it draws in a
 view a script began is lit by that view's lights, as the rest of the view is, and shaded from
-those with `shadows`, and from its sun if that casts them. Its meshes always cast shadows from them, and are always opaque: a
-[`MeshDraw`](#meshdraw) has no `casts_shadow` and no `blend`. Nor has it a `glow`, nor a
-billboard's draw: what a library draws
-[glows](graphics.md#glow) a call at a time, with `Canvas::draw_meshes_glowing` and
-`Canvas::draw_billboards_glowing`, so draws that glow differently go in calls of their own.
+those with `shadows`, and from its sun if that casts them. Its meshes are always opaque, and cast
+shadows from them unless drawn with [`MeshOptions`](#meshoptions) that say not to; its billboards
+never do. A [`MeshDraw`](#meshdraw) has no `casts_shadow`, `blend` or `glow` of its own, nor has a
+billboard's draw: what a library draws casts shadows and [glows](graphics.md#glow) a call at a
+time, with `Canvas::draw_meshes_with`, `Canvas::draw_meshes_glowing` and
+`Canvas::draw_billboards_glowing`, so draws that differ go in calls of their own.
 
 A camera's `projection` is `Projection::PERSPECTIVE`, which uses `fov_y`, the angle the view takes
 in from its bottom edge to its top in radians, or `Projection::ORTHOGRAPHIC`, which uses `height`,
@@ -820,6 +823,36 @@ pub struct MeshDraw {
 
 How [`Canvas::draw_meshes`](#canvas) draws a mesh: placed by `transform`, its colors multiplied by
 `tint`. `MeshDraw::new(transform)` is untinted.
+
+### `MeshOptions`
+
+```rust
+pub struct MeshOptions {
+    pub glow: Color,
+    pub casts_shadow: bool,
+    pub in_sight: bool,
+}
+```
+
+How [`Canvas::draw_meshes_with`](#canvas) draws its meshes: each showing `glow` of its own colors
+whatever lights it, as `draw_meshes_glowing`'s do; shading what's behind it from the view's
+lights and sun with shadows if `casts_shadow`; and if `in_sight`, without the engine testing each
+against the view's sight, for a library that has left out those wholly out of it already with
+its own [`Sight`](#sight). `MeshOptions::DEFAULT` draws as `draw_meshes` does: not glowing,
+casting shadows, and tested. A mesh is a few nanoseconds less untested; one out of sight that's
+drawn anyway shows nothing, but costs the GPU, and casts its shadow if it casts one.
+
+Leave out of shadows what wouldn't cast one worth seeing, such as tracers and the fallen of a
+crowd: each mesh that casts a shadow is drawn again into the view's shadow maps.
+
+```rust
+// crowd.draw(): its people, tested against the view's sight already, casting shadows, and
+// its fallen, which don't.
+let standing = MeshOptions { in_sight: true, ..MeshOptions::DEFAULT };
+canvas.draw_meshes_with(&crowd.body, None, &crowd.standing, standing)?;
+let fallen = MeshOptions { casts_shadow: false, ..standing };
+canvas.draw_meshes_with(&crowd.body, None, &crowd.fallen, fallen)?;
+```
 
 ### `BillboardDraw`
 
@@ -864,7 +897,9 @@ size, so a library that skips what it says is hidden leaves out just what the en
 It's a few nanoseconds; working out each one's sprite and pose, and handing the engine its draw,
 may be much more, so a library drawing a crowd, most of it beside the camera, behind it or past
 the fog, skips those first. Ask for the sight once a view, after beginning it, not once a
-billboard. Its fields are numbers the engine worked out; read them only through its test.
+billboard. Its fields are numbers the engine worked out; read them only through its test. A
+library that has left out its meshes out of sight this way can have the engine skip testing them
+again, with [`MeshOptions`](#meshoptions)' `in_sight`.
 
 ```rust
 // crowd.draw(): its people, but those out of sight.

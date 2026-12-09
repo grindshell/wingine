@@ -118,7 +118,16 @@ references in their own right.
   draws one after another, and without the checks it was no faster. Model files' textures are
   shared by a hash of the image as stored, opaque or not and wrapped the same
   (`model_file::TextureKey`), held weakly by the renderer, so a file storing one held isn't
-  decoded again. Native libraries' draws are never blended. A view leaves out
+  decoded again. A `MeshDraw` is a run of instances one after another (`first`, `count`): one
+  for each mesh drawn alone, and a crowd's for `Canvas3d::draw_meshes` (`draw_run`), which
+  records a run for each way round, in sight or out of it, reading the mesh, its box and the
+  sprite once and keeping mirrored instances apart until the rest are in (`run_mirrored`,
+  `run_shadows`); blended, it draws each alone. `MeshOrder` orders draws, so a run costs the
+  renderer one draw, and the renderer copies each draw's instances where its order puts them.
+  `draw_meshes_in_sight` skips the sight test, for a native library that tested with `view_sight`
+  (`MeshOptions::in_sight`, the ABI's `draw_meshes_with`, which also says whether they cast
+  shadows): `benches/drawing` measured 10,000 cubes recorded at 74 ns each alone, 37 as a run
+  and 19 untested. Native libraries' draws are never blended, and always runs. A view leaves out
   each mesh and model's part whose box, placed, is wholly out of its `Sight` (outside a side of
   what its camera sees, or with a sky, past where its fog is whole), a model wholly in or out by
   its own box unless a part's mesh was written since (`Mesh::is_rewritten`), by the box round
@@ -195,8 +204,9 @@ references in their own right.
   at its near side, so it still casts, and `mesh.wgsl`'s `sun_lit` shades nothing farther than
   the reach from the target.
   `Lighting` and `View3d` stay `Copy`, and the ABI's view is unchanged, so native libraries can't
-  add lights, a sun's shadows, fog or a sky, and their draws glow a batch at a time, not each
-  (`draw_meshes_glowing`, `draw_billboards_glowing`; `native.rs` sets it black for the rest).
+  add lights, a sun's shadows, fog or a sky, and their draws glow and cast shadows a batch at a
+  time, not each (`draw_meshes_with`, `draw_meshes_glowing`, `draw_billboards_glowing`;
+  `native.rs` sets glow black and shadows cast for the rest).
 - `src/graphics/font.rs`: `Font` and `TextLayout`. Built-in and bitmap fonts have their glyphs in
   one texture (`Metrics`; bitmap glyphs cut from a font file's PNG, as wide as their ink).
   TrueType and OpenType fonts (`Face`, `FaceSize`) rasterize a glyph with `ab_glyph` the first time

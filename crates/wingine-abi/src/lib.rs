@@ -40,8 +40,8 @@ pub const ABI_MAJOR: u16 = 0;
 /// [`Host::arg_buffer`] on. 6: what a library's definitions say, from
 /// [`Host::describe_function`] on. 7: glow, [`Host::draw_meshes_glowing`] and
 /// [`Host::draw_billboards_glowing`]. 8: [`Host::write_mesh`]. 9: what a view sees,
-/// [`Host::view_sight`] and [`Sight`].
-pub const ABI_MINOR: u16 = 9;
+/// [`Host::view_sight`] and [`Sight`]. 10: [`Host::draw_meshes_with`] and [`MeshOptions`].
+pub const ABI_MINOR: u16 = 10;
 
 /// The name of the function a library exports, an [`Entry`].
 pub const ENTRY_SYMBOL: &[u8] = b"wingine_library\0";
@@ -476,6 +476,38 @@ impl MeshDraw {
             transform,
             tint: Color::WHITE,
         }
+    }
+}
+
+/// How [`Host::draw_meshes_with`] draws its meshes.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MeshOptions {
+    /// How much of their own colors they show whatever lights them, as
+    /// [`Host::draw_meshes_glowing`]'s `glow` has it: black for none.
+    pub glow: Color,
+    /// Whether they shade what's behind them from the view's lights and sun that cast shadows.
+    pub casts_shadow: bool,
+    /// Whether the library has left out those wholly out of the view's sight already, with the
+    /// [`Sight`] [`Host::view_sight`] gives, so the engine doesn't test each again. It shows the
+    /// same either way; but any out of sight drawn costs the GPU, and casts its shadow from
+    /// there.
+    pub in_sight: bool,
+}
+
+impl MeshOptions {
+    /// As [`Host::draw_meshes`] draws them: glowing not at all, casting shadows, and each tested
+    /// against the view's sight.
+    pub const DEFAULT: Self = Self {
+        glow: Color::BLACK,
+        casts_shadow: true,
+        in_sight: false,
+    };
+}
+
+impl Default for MeshOptions {
+    fn default() -> Self {
+        Self::DEFAULT
     }
 }
 
@@ -985,4 +1017,15 @@ pub struct Host {
     /// can leave out what's out of sight before working anything out for it
     /// ([`Sight::hides_billboard`]). Fails if no view is open, as `draw_meshes` does. Since 0.9.
     pub view_sight: unsafe extern "C" fn(canvas: *mut Canvas, out: *mut Sight) -> Status,
+
+    /// Draws meshes as [`Host::draw_meshes`] does, as `options` says: glowing, casting shadows or
+    /// not, and with the engine testing each against the view's sight or not. Since 0.10.
+    pub draw_meshes_with: unsafe extern "C" fn(
+        canvas: *mut Canvas,
+        mesh: *const Mesh,
+        sprite: *const Sprite,
+        draws: *const MeshDraw,
+        count: usize,
+        options: *const MeshOptions,
+    ) -> Status,
 }

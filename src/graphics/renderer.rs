@@ -1279,33 +1279,48 @@ impl MeshRenderer {
         self.instances.clear();
         self.runs.clear();
         self.view_runs.clear();
+        // A draw may be a run of meshes, whose instances are one after another.
         let mut in_order = true;
         for segment in &canvas.segments {
             let Range { start, end } = segment.draws.clone();
-            self.order
-                .arrange(&canvas.mesh_draws[start as usize..end as usize]);
+            let draws = &canvas.mesh_draws[start as usize..end as usize];
+            self.order.arrange(draws);
+            if !self.order.in_order && in_order {
+                in_order = false;
+                // Out of order, a view has draws, and those before its first are the views'
+                // before it.
+                let before = draws.first().map_or(0, |draw| draw.first);
+                self.instances
+                    .extend_from_slice(&canvas.instances[..before as usize]);
+            }
             let first_run = self.runs.len();
             let mut run_start = 0;
             for &run_end in &self.order.ends {
+                let instances = if self.order.in_order {
+                    // As they are: from the run's first draw's first instance to its last's.
+                    let (first, last) = (&draws[run_start as usize], &draws[run_end as usize - 1]);
+                    let these = first.first..last.first + last.count;
+                    if !in_order {
+                        let range = these.start as usize..these.end as usize;
+                        self.instances.extend_from_slice(&canvas.instances[range]);
+                    }
+                    these
+                } else {
+                    let at = self.instances.len() as u32;
+                    for position in run_start..run_end {
+                        let draw = &draws[self.order.draw_at(position) as usize];
+                        self.instances
+                            .extend_from_slice(&canvas.instances[draw.instances()]);
+                    }
+                    at..self.instances.len() as u32
+                };
                 self.runs.push(MeshRun {
-                    instances: start + run_start..start + run_end,
+                    instances,
                     draw: start + self.order.draw_at(run_start),
                 });
                 run_start = run_end;
             }
             self.view_runs.push(first_run..self.runs.len());
-            if !self.order.in_order && in_order {
-                in_order = false;
-                self.instances
-                    .extend_from_slice(&canvas.instances[..start as usize]);
-            }
-            let instances = &canvas.instances[start as usize..end as usize];
-            if self.order.in_order && !in_order {
-                self.instances.extend_from_slice(instances);
-            } else if !self.order.in_order {
-                let order = self.order.order().iter();
-                self.instances.extend(order.map(|&i| instances[i as usize]));
-            }
         }
         let instances = if in_order {
             &canvas.instances
@@ -1323,24 +1338,21 @@ impl MeshRenderer {
             let shadowed = !self.view_shadows[index].is_empty() || self.view_suns[index].is_some();
             let Range { start, end } = segment.shadow_draws.clone();
             if shadowed && start < end {
-                self.order
-                    .arrange(&canvas.shadow_draws[start as usize..end as usize]);
-                let first = after + self.shadow_instances.len() as u32;
+                let draws = &canvas.shadow_draws[start as usize..end as usize];
+                self.order.arrange(draws);
                 let mut run_start = 0;
                 for &run_end in &self.order.ends {
+                    let at = after + self.shadow_instances.len() as u32;
+                    for position in run_start..run_end {
+                        let draw = &draws[self.order.draw_at(position) as usize];
+                        self.shadow_instances
+                            .extend_from_slice(&canvas.shadow_instances[draw.instances()]);
+                    }
                     self.shadow_runs.push(MeshRun {
-                        instances: first + run_start..first + run_end,
+                        instances: at..after + self.shadow_instances.len() as u32,
                         draw: start + self.order.draw_at(run_start),
                     });
                     run_start = run_end;
-                }
-                let these = &canvas.shadow_instances[start as usize..end as usize];
-                if self.order.in_order {
-                    self.shadow_instances.extend_from_slice(these);
-                } else {
-                    let order = self.order.order().iter();
-                    self.shadow_instances
-                        .extend(order.map(|&i| these[i as usize]));
                 }
             }
             self.view_shadow_runs

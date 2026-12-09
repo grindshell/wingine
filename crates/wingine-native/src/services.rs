@@ -3,8 +3,8 @@
 use std::ptr::{self, NonNull};
 
 use crate::{
-    BillboardDraw, Blend, Color, Error, MeshDraw, MeshVertex, Rect, Result, Sight, SpriteDraw,
-    View3d, abi, check, host,
+    BillboardDraw, Blend, Color, Error, MeshDraw, MeshOptions, MeshVertex, Rect, Result, Sight,
+    SpriteDraw, View3d, abi, check, host,
 };
 
 /// The engine's services, lent while a game loads and updates: input, the canvas size, and
@@ -225,6 +225,32 @@ impl Canvas {
                 draws.as_ptr(),
                 draws.len(),
                 glow,
+            )
+        })
+    }
+
+    /// Draws `mesh` as [`draw_meshes`](Self::draw_meshes) does, as `options` says: glowing as
+    /// [`draw_meshes_glowing`](Self::draw_meshes_glowing)'s meshes do, casting shadows or not,
+    /// and, for a library that has left out those out of the view's sight
+    /// ([`view_sight`](Self::view_sight)), without the engine testing each again.
+    pub fn draw_meshes_with(
+        &mut self,
+        mesh: &Mesh,
+        sprite: Option<&Sprite>,
+        draws: &[MeshDraw],
+        options: MeshOptions,
+    ) -> Result<()> {
+        let sprite = sprite.map_or(ptr::null(), Sprite::as_ptr);
+        // SAFETY: lent for as long as `self` is, the mesh and sprite are alive, and the draws and
+        // options are valid for the call.
+        check(unsafe {
+            (host().draw_meshes_with)(
+                self.raw,
+                mesh.as_ptr(),
+                sprite,
+                draws.as_ptr(),
+                draws.len(),
+                &options,
             )
         })
     }

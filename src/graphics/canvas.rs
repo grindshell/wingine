@@ -53,6 +53,11 @@ pub struct Canvas {
     /// which draw only into their views' shadow maps.
     pub(crate) shadow_draws: Vec<MeshDraw>,
     pub(crate) shadow_instances: Vec<Instance>,
+    /// The instances of a run of meshes ([`Canvas3d::draw_meshes`]) whose transforms mirror
+    /// them, in sight and out of it, kept apart as the run is recorded, so that each of its
+    /// runs' instances are one after another. Empty between runs.
+    pub(crate) run_mirrored: Vec<Instance>,
+    pub(crate) run_shadows: Vec<Instance>,
     /// The joints of the skinned meshes drawn in them bent by a pose, each such draw's from
     /// where its instance says ([`Instance::posed`]), and the pose they were last worked out
     /// for.
@@ -88,6 +93,8 @@ impl Canvas {
             instances: Vec::new(),
             shadow_draws: Vec::new(),
             shadow_instances: Vec::new(),
+            run_mirrored: Vec::new(),
+            run_shadows: Vec::new(),
             joints: Vec::new(),
             posing: Posing::default(),
             lights: Vec::new(),
@@ -176,7 +183,7 @@ impl Canvas {
     pub(crate) fn triangle_count(&self) -> u32 {
         self.mesh_draws
             .iter()
-            .map(|draw| draw.mesh.as_ref().map_or(2, Mesh::triangle_count))
+            .map(|draw| draw.mesh.as_ref().map_or(2, Mesh::triangle_count) * draw.count)
             .sum()
     }
 
@@ -269,6 +276,7 @@ impl Canvas {
             billboard_axes: view.camera.billboard_axes(),
             sight,
             out_of_sight: 0,
+            shadow_meshes: 0,
         });
         Canvas3d { canvas: self }
     }

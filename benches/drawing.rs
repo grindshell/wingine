@@ -4,7 +4,8 @@
 //! Each case draws [`SPRITES`] sprites, or characters, a frame in a [`Simulation`], and reports
 //! the median time `draw` took over [`FRAMES`] frames, per sprite, from the frame stats. The last
 //! cases render the frames too, for what rendering that many quads, billboards and meshes costs,
-//! billboards all in sight and most out of it, and what one blended particle among meshes of
+//! billboards all in sight and most out of it, meshes one at a time and as one run, and what one
+//! blended particle among meshes of
 //! many kinds adds to it; one lights the cubes with lamps apart that cast shadows, each of whose
 //! shadow maps draws only the cubes round its lamp; and the last draws a
 //! city of models all round the camera, as a game set in one would, most of them out of sight,
@@ -198,6 +199,11 @@ fn main() {
             Shape::BillboardsAround,
         ),
         ("cubes in a 3D view", Shape::Cube),
+        ("cubes in a 3D view as one run", Shape::CubeRun),
+        (
+            "cubes in a 3D view as one run, untested for sight",
+            Shape::CubeRunInSight,
+        ),
         ("cubes and posts in turn in a 3D view", Shape::CubesAndPosts),
         ("cubes of 1,000 meshes in turn in a 3D view", Shape::Kinds),
         (
@@ -510,6 +516,13 @@ enum Shape {
     BillboardsAround,
     /// A cube showing the sprite in a 3D view.
     Cube,
+    /// As [`Shape::Cube`], every cube drawn in one call, as a run
+    /// ([`Canvas3d::draw_meshes`](wingine::graphics::Canvas3d::draw_meshes)).
+    CubeRun,
+    /// As [`Shape::CubeRun`], without the engine testing each against the view's sight, as for a
+    /// crowd that leaves out what's out of sight itself
+    /// ([`Canvas3d::draw_meshes_in_sight`](wingine::graphics::Canvas3d::draw_meshes_in_sight)).
+    CubeRunInSight,
     /// Cubes and posts, a mesh of their own, in turn, as tables of two parts would be.
     CubesAndPosts,
     /// Cubes of [`KINDS`] meshes in turn, as a village of models would be: a draw call for each
@@ -656,6 +669,8 @@ impl Game for RustGame {
         if let Shape::Billboard
         | Shape::BillboardsAround
         | Shape::Cube
+        | Shape::CubeRun
+        | Shape::CubeRunInSight
         | Shape::CubesAndPosts
         | Shape::Kinds
         | Shape::KindsAndParticle
@@ -679,8 +694,18 @@ impl Game for RustGame {
                     });
                 }
             }
+            let at = |i: u32| [(i % 100) as f32, 0.0, (i / 100) as f32];
+            if let Shape::CubeRun | Shape::CubeRunInSight = self.shape {
+                let cubes = (0..SPRITES).map(|i| (Affine3::from_translation(at(i)), tint));
+                let (cube, sprite) = (&self.cube, Some(&self.sprite));
+                match self.shape {
+                    Shape::CubeRun => world.draw_meshes(cube, sprite, cubes),
+                    _ => world.draw_meshes_in_sight(cube, sprite, cubes),
+                }
+                return;
+            }
             for i in 0..SPRITES {
-                let at = [(i % 100) as f32, 0.0, (i / 100) as f32];
+                let at = at(i);
                 match self.shape {
                     Shape::Billboard | Shape::BillboardsAround => {
                         world.draw_billboard(&self.sprite, at, [0.8, 0.8], Color::WHITE);
@@ -734,6 +759,8 @@ impl Game for RustGame {
                 Shape::Billboard
                 | Shape::BillboardsAround
                 | Shape::Cube
+                | Shape::CubeRun
+                | Shape::CubeRunInSight
                 | Shape::CubesAndPosts
                 | Shape::Kinds
                 | Shape::KindsAndParticle

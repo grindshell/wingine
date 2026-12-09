@@ -108,8 +108,8 @@ use std::{
 #[doc(hidden)]
 pub use wingine_abi as abi;
 pub use wingine_abi::{
-    Affine3, BillboardDraw, Blend, Camera3d, Color, Lighting, MeshDraw, MeshVertex, Projection,
-    Rect, Sight, Size, SpriteDraw, Vec3, View3d,
+    Affine3, BillboardDraw, Blend, Camera3d, Color, Lighting, MeshDraw, MeshOptions, MeshVertex,
+    Projection, Rect, Sight, Size, SpriteDraw, Vec3, View3d,
 };
 
 pub use call::{Buffer, Call, FromArg, FromArgs, IntoResult, IntoResults};
