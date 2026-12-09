@@ -780,7 +780,7 @@ pub(crate) fn placed_box(bounds: &Bounds3, transform: &Affine3) -> Option<([f32;
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct MapSight {
     /// The sides of what the map sees. A sun's has no near side: what's nearer the sun than its
-    /// map begins is drawn where it begins (`shadow.wgsl`'s `vs_sun`), and still casts.
+    /// map begins is drawn where it begins (`shadow.wgsl`'s `fs_sun`), and still casts.
     sides: Sides,
     /// For a light's map, where the light is and how far it reaches: a mesh wholly farther from
     /// it than that shades only what the light doesn't reach, though it may be in the corners of
@@ -1260,7 +1260,8 @@ impl Canvas3d<'_> {
     ///
     /// Posed parts are lit, cast shadows and blend as others do, and copies of one part, each
     /// in a pose of its own, are one draw call. A part out of sight is left out, by the box
-    /// round where its joints put it ([`ModelPart::posed_boxes`]).
+    /// round where its joints put it ([`ModelPart::posed_boxes`]), unless its mesh has been
+    /// written since it was loaded, which may have taken it out of that box.
     pub fn draw_model_posed(
         &mut self,
         model: &Model,
@@ -1303,7 +1304,12 @@ impl Canvas3d<'_> {
         let Some((first, count)) = joints.filter(|_| part.follows(binding)) else {
             return self.draw_part_in(part, transform, color, None);
         };
-        let bounds = binding.bounds(&canvas.joints[first as usize..][..count]);
+        // A mesh written since it was loaded may have left the boxes round its joints, and its
+        // joints and weights aren't kept to measure it again, so it has none: it's never left
+        // out of sight, and casts into every shadow map.
+        let bounds = (!part.mesh.is_rewritten())
+            .then(|| binding.bounds(&canvas.joints[first as usize..][..count]))
+            .flatten();
         let segment = canvas.segments.last_mut().expect("begin_3d adds one");
         if part.mesh.index_count() == 0 {
             return;
@@ -1311,7 +1317,8 @@ impl Canvas3d<'_> {
         let mut how = How::of(segment);
         if segment.blend.is_some() {
             how.blend = segment.blend;
-            how.depth = segment.view.distance(transform.translation);
+            let middle = bounds.map_or(transform.translation, |b| transform.apply(b.center()));
+            how.depth = segment.view.distance(middle);
             how.casts_shadow = false;
         }
         how.in_sight =
@@ -1387,10 +1394,12 @@ impl Canvas3d<'_> {
         let segment = self.canvas.segments.last_mut().expect("begin_3d adds one");
         let mut how = How::of(segment);
         if segment.blend.is_some() {
-            // Blended, it's drawn after the view's opaque meshes, by how far its origin is from
-            // the camera, and shades nothing behind it.
+            // Blended, it's drawn after the view's opaque meshes, by how far the middle of its box
+            // is from the camera, and shades nothing behind it.
             how.blend = segment.blend;
-            how.depth = segment.view.distance(transform.translation);
+            let middle = mesh.bounds();
+            let middle = middle.map_or(transform.translation, |b| transform.apply(b.center()));
+            how.depth = segment.view.distance(middle);
             how.casts_shadow = false;
         }
         how.in_sight = in_sight.unwrap_or_else(|| {
@@ -1434,10 +1443,12 @@ impl Canvas3d<'_> {
     /// `None`, as a view begins, draws them opaque. Blended, a mesh is as see-through as its
     /// colors say, its sprite's alpha times its vertices' times its tint's, with none of its
     /// pixels left out for being under half opaque. It's drawn after the view's opaque meshes,
-    /// hidden by what's in front of it and hiding nothing, as blended particles are: among
-    /// those blended normally, the farthest from the camera first, by where its transform puts
-    /// its origin. It shows both its sides, casts no shadow, and is lit, glows and fades into
-    /// fog as an opaque mesh does. Billboards and text never blend.
+    /// hidden by what's in front of it and hiding nothing, as blended particles are. While any
+    /// of the view's meshes or particles blend normally, all that blend are drawn the farthest
+    /// from the camera first, by where its transform puts the middle of its box; those that
+    /// add, multiply or screen alone make the same picture in any order. It shows both its
+    /// sides, casts no shadow, and is lit, glows and fades into fog as an opaque mesh does.
+    /// Billboards and text never blend.
     ///
     /// A mesh is ordered whole, by that one distance: two see-through meshes that cross show
     /// one wholly over the other, and one seen through itself, such as a box or a glass ball,
@@ -1602,8 +1613,9 @@ impl Canvas3d<'_> {
     ///
     /// Unless they draw opaque ([`is_opaque`](crate::particles::ParticleSettings3d::is_opaque)),
     /// they're drawn after the view's other meshes, blended as their settings say: hidden by what's
-    /// in front of them, but hiding nothing, those blended normally the farthest from the camera
-    /// first. They cast no shadows, and fade into the view's fog as everything does.
+    /// in front of them, but hiding nothing, and while any of the view blends normally, among
+    /// all that blend the farthest from the camera first. They cast no shadows, and fade into the
+    /// view's fog as everything does.
     pub fn draw_particles(&mut self, particles: &Particles3d, placed: Affine3) {
         let settings = particles.settings();
         let common = &settings.common;
@@ -2038,9 +2050,10 @@ pub(crate) struct DrawLook {
 /// kinds in the order each was first drawn, and each kind's draws in the order they were drawn,
 /// so the order is the same every frame. Opaque draws have a depth buffer to sort them, so their
 /// order shows only in which of two surfaces at the same depth is in front. Blended ones,
-/// particles and meshes drawn blended, come after every opaque one: those that add, multiply or
-/// screen by kind, since their order doesn't change what they make, and then those blended
-/// normally, the farthest from the camera first, each run of a kind among them a run of its own.
+/// particles and meshes drawn blended, come after every opaque one: by kind, while those that
+/// add, multiply or screen are all there are, since their order doesn't change what they make;
+/// but while any blend normally, covering what's behind them, all of them the farthest from the
+/// camera first, each run of a kind among them a run of its own.
 /// Kept from frame to frame for what it allocates.
 #[derive(Default)]
 pub(crate) struct MeshOrder {
@@ -2188,7 +2201,9 @@ impl MeshOrder {
     }
 
     /// Works out the order `draws` draw in, some of them blended: the opaque ones by kind, then
-    /// those whose order doesn't matter by kind, then those blended normally far to near.
+    /// the blended ones. Those that add, multiply or screen make the same picture in any order,
+    /// so with nothing blended normally, they go by kind; but one blended normally covers what
+    /// was drawn before it, so with any, all the blended ones go far to near.
     fn arrange_blended(&mut self, draws: &[MeshDraw]) {
         self.kinds.clear();
         self.kind_of.clear();
@@ -2200,16 +2215,12 @@ impl MeshOrder {
             .clone()
             .filter(|&i| draws[i as usize].blend.is_none());
         self.group(draws, opaque);
-        let unordered = indices.clone().filter(|&i| {
-            matches!(
-                draws[i as usize].blend,
-                Some(Blend::Add | Blend::Multiply | Blend::Screen)
-            )
-        });
-        self.group(draws, unordered);
-        let mut ordered: Vec<u32> = indices
-            .filter(|&i| draws[i as usize].blend == Some(Blend::Normal))
-            .collect();
+        let blended = indices.filter(|&i| draws[i as usize].blend.is_some());
+        if !draws.iter().any(|draw| draw.blend == Some(Blend::Normal)) {
+            self.group(draws, blended);
+            return;
+        }
+        let mut ordered: Vec<u32> = blended.collect();
         // Far to near; drawn first first among those as far, for the same order every frame.
         ordered.sort_by(|&a, &b| {
             let [a_depth, b_depth] = [a, b].map(|i| draws[i as usize].depth);
@@ -3083,7 +3094,7 @@ mod tests {
     }
 
     #[test]
-    fn blended_draws_come_after_opaque_ones_and_those_blended_normally_far_to_near() {
+    fn blended_draws_come_after_opaque_ones_far_to_near_while_any_blend_normally() {
         let draw = |blend, depth, mirrored| MeshDraw {
             mesh: None,
             texture: None,
@@ -3112,11 +3123,57 @@ mod tests {
         let mut order = MeshOrder::default();
         order.arrange(&draws);
         let drawn: Vec<u32> = (0..8).map(|i| order.draw_at(i)).collect();
-        // Opaque by kind, then added by kind, then normal far to near: 8, then 5 of another
-        // kind, then 2 of the first again.
-        assert_eq!(drawn, [1, 7, 4, 2, 6, 5, 3, 0]);
-        assert_eq!(order.ends, [2, 3, 5, 6, 7, 8]);
-        assert_eq!(MeshOrder::kind_count(&draws), 6);
+        // Opaque by kind, then the blended far to near, added or not: an added spark 9 off
+        // behind a pane 8 off, and another 1 off in front of one 2 off. Each is a run of its
+        // own, as none of them is of the kind of the one before.
+        assert_eq!(drawn, [1, 7, 4, 2, 5, 3, 0, 6]);
+        assert_eq!(order.ends, [2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(MeshOrder::kind_count(&draws), 7, "a draw call for each run");
+
+        // Those of a kind one after another far to near are one run.
+        let draws = [
+            draw(added, 9.0, false),
+            draw(normal, 3.0, false),
+            draw(added, 8.0, false),
+            draw(normal, 2.0, false),
+        ];
+        order.arrange(&draws);
+        let drawn: Vec<u32> = (0..4).map(|i| order.draw_at(i)).collect();
+        assert_eq!(drawn, [0, 2, 1, 3]);
+        assert_eq!(order.ends, [2, 4]);
+    }
+
+    #[test]
+    fn blended_meshes_are_as_far_as_the_middles_of_their_boxes() {
+        use crate::{
+            graphics::{MeshData, MeshVertex},
+            headless::Headless,
+        };
+        let mut headless = Headless::new().expect("a GPU adapter is available");
+        let ctx = headless.context();
+        let cube = MeshData::cube(1.0);
+        // The same cube, 10 farther along `-z` than its origin.
+        let farther = cube.vertices.iter().map(|vertex| MeshVertex {
+            position: add3(vertex.position, [0.0, 0.0, -10.0]),
+            ..*vertex
+        });
+        let shifted = MeshData {
+            vertices: farther.collect(),
+            indices: cube.indices.clone(),
+        };
+        let [cube, shifted] = [&cube, &shifted].map(|data| ctx.create_mesh(data).unwrap());
+        let camera = Camera3d::perspective([0.0; 3], [0.0, 0.0, -1.0], 0.8);
+        let view = View3d::new(camera, Rect::new(0.0, 0.0, 200.0, 100.0));
+        let mut canvas = Canvas::new();
+        canvas.begin(200.0, 100.0);
+        let mut world = canvas.begin_3d(view);
+        world.set_blend(Some(Blend::Normal));
+        let at = |z: f32| Affine3::from_translation([0.0, 0.0, z]);
+        world.draw_mesh(&cube, at(-5.0), None, Color::WHITE);
+        // Its origin nearer than the cube's, and its box farther.
+        world.draw_mesh(&shifted, at(-2.0), None, Color::WHITE);
+        let depths: Vec<f32> = canvas.mesh_draws.iter().map(|draw| draw.depth).collect();
+        assert_eq!(depths, [5.0, 12.0]);
     }
 
     #[test]
@@ -3765,6 +3822,46 @@ mod tests {
         assert!(!takes_in(&map, at(-500.0, 12.0)));
     }
 
+    /// A ceiling 400 across over the point the camera looks at, with the sun slanting across it:
+    /// it shades the floor under it, as a ceiling 10 across there does, though its corners are
+    /// far past the sun's map either way along the sunlight.
+    #[test]
+    fn a_caster_far_past_both_sides_of_the_suns_map_shades_what_is_under_it() {
+        use crate::{graphics::MeshData, headless::Headless};
+        let mut headless = Headless::new().expect("a GPU adapter is available");
+        let ctx = headless.context();
+        let floor = ctx.create_mesh(&MeshData::plane([40.0, 40.0])).unwrap();
+        let [narrow, wide] =
+            [10.0, 400.0].map(|size| ctx.create_mesh(&MeshData::plane([size, size])).unwrap());
+        let camera = Camera3d::perspective([0.0, 3.0, 8.0], [0.0; 3], 0.8);
+        let view = View3d {
+            lighting: Lighting {
+                direction: [1.0, -1.0, 0.0],
+                color: Color::WHITE,
+                ambient: Color::BLACK,
+                shadows: Some(SunShadows::new(20.0)),
+            },
+            ..View3d::new(camera, Rect::new(0.0, 0.0, 64.0, 48.0))
+        };
+        // The floor where the camera looks, under a ceiling 5 up and 5 up the sunlight.
+        let mut lit = |ceiling: Option<&Mesh>| {
+            let frame = headless
+                .render(64, 48, |canvas| {
+                    let mut world = canvas.begin_3d(view);
+                    world.draw_mesh(&floor, Affine3::IDENTITY, None, Color::WHITE);
+                    if let Some(ceiling) = ceiling {
+                        let over = Affine3::from_translation([-5.0, 5.0, 0.0]);
+                        world.draw_mesh(ceiling, over, None, Color::WHITE);
+                    }
+                })
+                .unwrap();
+            frame.pixel(32, 24)[0]
+        };
+        let [open, under_narrow, under_wide] = [None, Some(&narrow), Some(&wide)].map(&mut lit);
+        assert!(open > 100 && under_narrow < 10, "{open}, {under_narrow}");
+        assert_eq!(under_wide, under_narrow, "the wide ceiling's shadow");
+    }
+
     /// Rows of blocks on a floor, posts among them, and slabs over and behind the camera, out
     /// of sight, under a low sun whose shadows reach a little way and three lamps apart that
     /// cast them: leaving out of each shadow map what's wholly outside what it takes in leaves
@@ -3984,6 +4081,56 @@ mod tests {
         assert_eq!(seen + unseen, 1 + PARTS);
         assert!(unseen >= 11 * 5 && left_out == 0, "{unseen} unseen");
         assert!(drawn > 0 && drawn * 3 < into_maps, "{drawn} of {into_maps}");
+    }
+
+    /// A scarecrow at the origin whose skinned meshes are written 40 across, out of the boxes
+    /// round its joints as it was loaded: posed at rest, they're where they were written, in
+    /// sight, and drawn, where its other parts are out of sight and left out.
+    #[test]
+    #[cfg(feature = "models")]
+    fn posed_meshes_written_since_loading_are_never_left_out_by_their_old_boxes() {
+        use crate::{
+            graphics::{MeshVertex, model_file},
+            headless::Headless,
+        };
+        let mut headless = Headless::new().expect("a GPU adapter is available");
+        let ctx = headless.context();
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/models/scarecrow.glb");
+        let scarecrow = ctx.load_model(path).unwrap();
+        let bytes = std::fs::read(path).unwrap();
+        let data = model_file::read(&bytes, std::path::Path::new(".")).unwrap();
+        let mut written = Vec::new();
+        for (part, file) in scarecrow.parts().iter().zip(&data.parts) {
+            if file.skin.is_none() {
+                continue;
+            }
+            let farther = data.meshes[file.mesh]
+                .vertices
+                .iter()
+                .map(|vertex| MeshVertex {
+                    position: add3(vertex.position, [40.0, 0.0, 0.0]),
+                    ..*vertex
+                });
+            ctx.write_mesh(&part.mesh, &farther.collect::<Vec<_>>())
+                .unwrap();
+            written.push(Some(part.mesh.id()));
+        }
+        assert!(!written.is_empty());
+        let others = (scarecrow.parts().len() - written.len()) as u32;
+        let pose = scarecrow.skeleton().unwrap().rest();
+        // 10 away, it takes in 8.46 across, from 36 to 44.
+        let camera = Camera3d::perspective([40.0, 2.0, 10.0], [40.0, 2.0, 0.0], 0.8);
+        let view = View3d::new(camera, Rect::new(0.0, 0.0, 200.0, 100.0));
+        let mut canvas = Canvas::new();
+        canvas.begin(200.0, 100.0);
+        let mut world = canvas.begin_3d(view);
+        world.set_casts_shadow(false);
+        world.draw_model_posed(&scarecrow, &pose, Affine3::IDENTITY, Color::WHITE);
+        let drawn: Vec<_> = (canvas.mesh_draws.iter())
+            .map(|draw| draw.mesh.as_ref().map(Mesh::id))
+            .collect();
+        assert_eq!(drawn, written);
+        assert_eq!(canvas.segments[0].out_of_sight, others);
     }
 
     #[test]

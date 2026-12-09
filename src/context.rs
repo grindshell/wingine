@@ -462,8 +462,8 @@ impl Context {
     /// A file with a skin or an animation gives the model its
     /// [skeleton](Model::skeleton), every node its scene reaches, and its
     /// [clips](Model::clips), each animation's tracks of translation, rotation and scale,
-    /// stepped or linear: a cubic spline is refused. Its skinned meshes follow the first four
-    /// joints each vertex is weighted to, of a skin of 256 joints at most, and every
+    /// stepped, linear or cubic splines. Its skinned meshes follow the first four joints each
+    /// vertex is weighted to, of 256 a skin's vertices follow at most, and every
     /// [part](Model::parts) says how a pose moves it ([`ModelPart::binding`]), drawn with
     /// [`Canvas3d::draw_model_posed`](crate::graphics::Canvas3d::draw_model_posed).
     /// [`Canvas3d::draw_model`](crate::graphics::Canvas3d::draw_model) still draws it as
@@ -585,7 +585,7 @@ impl Context {
             let boxes = part.skin.zip(joint_boxes[part.mesh].clone());
             Some(match boxes {
                 Some((skin, boxes)) => Binding::to_joints(skeleton, skins[skin].clone(), boxes),
-                None => Binding::to_node(skeleton, part.placed_by),
+                None => Binding::to_node(skeleton, part.placed_by, part.moved_back),
             })
         };
         let parts = data

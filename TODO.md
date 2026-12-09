@@ -114,29 +114,36 @@ The editor's plugins were left out. Items marked (checked) were confirmed by rea
   corners or doors to start from, where `Ways::new`'s `first` passes over a box the start is in.
   The test leaves such starts out. Fixed: from inside a box, a search starts from the squares
   round it too (`Ways::seed`), and the test takes such starts.
-- [ ] **The sun's map clamps depth a corner at a time** (checked). `vs_sun` and `vs_posed_sun`
+- [x] **The sun's map clamps depth a corner at a time** (checked). `vs_sun` and `vs_posed_sun`
   (`shadow.wgsl`) move a corner nearer the sun than the map's box to its near side, which tilts
   a large triangle crossing it: a ceiling 100 across over the camera's target shades too deep,
   and the ground under it shows sunlit; at 200 across its middle is clipped and casts nothing.
   Clamp each pixel instead (`unclipped_depth`, where the GPU has it), or move the near side to
-  the highest caster's box.
-- [ ] **Blended draws of other modes all go before those blended normally** (checked).
+  the highest caster's box. Fixed: the vertex shaders put every corner inside the box and pass
+  its depth on, and `fs_sun` writes each pixel's, clamped, which every GPU can.
+- [x] **Blended draws of other modes all go before those blended normally** (checked).
   `MeshOrder::arrange_blended` draws every add, multiply and screen draw first, however far, so a
   spark in front of a see-through pane or a warning tile is drawn over by it. Order them all far
   to near together while a view has normal ones, runs of a kind kept where they're neighbours.
   Blended meshes also show both sides always, and are ordered by their transform's origin, not
-  their placed box's middle; scene nodes can't blend.
-- [ ] **A file is refused whole for one cubic spline or a skin over 256 joints** (checked).
+  their placed box's middle; scene nodes can't blend. Fixed: the order, and blended meshes and
+  models' parts are as far as the middles of their boxes, placed or posed. Both sides and scene
+  nodes are as they were.
+- [x] **A file is refused whole for one cubic spline or a skin over 256 joints** (checked).
   `model_file::read` fails a file that a game might only draw still. Blender exports bones that
   move nothing unless told not to, so rigs past 256 are common: keep only the joints some
   vertex is weighted to before counting, or index them by `u16`. Hermite sampling is short.
+  Fixed: cubic splines are sampled as glTF's Hermite curves (`Track::tangents`), and a skin of
+  more than 256 keeps the joints its vertices follow (`keep_followed`), failing only past 256
+  of those, or for a mesh another skin binds too.
 - [x] **`by_region` overflows on a tiny square or door.** `Ways::by_region` counts squares by a
   saturating cast and adds one, and doors in a `u32`, as `293b02e` fixed for cells: count them
   as `Area::cells` does, and cap them. Fixed: more than 2³² squares, or doors along a side,
   panic, saying how many (`ways::cut`).
-- [ ] **Posed parts are left out by boxes from before `write_mesh`.** `draw_part_posed` and the
+- [x] **Posed parts are left out by boxes from before `write_mesh`.** `draw_part_posed` and the
   shadow maps' casters test a skinned part by its joints' boxes as loaded, where `draw_model`
-  checks `Mesh::is_rewritten`.
+  checks `Mesh::is_rewritten`. Fixed: a rewritten one has no box, so it's never left out and
+  casts into every map.
 - [x] **`ui:area` rises over windows when pressed.** It's an interactable `Order::Middle` layer,
   which egui moves to the top: a bar clicked under a dragged window comes over it. Fixed: it's
   on the background's order, over the panels and under every window; it came over them even
@@ -146,17 +153,21 @@ The editor's plugins were left out. Items marked (checked) were confirmed by rea
   `draw_model` and `draw_model_part`, which ignore it. Fixed: they share `DrawOptions3d`, which
   `MeshOptions` adds `sprite` and `emission` to, and a model's draws refuse `emission` as they
   refuse `sprite`.
-- [ ] **Skinned normals turn by the joints' transform, not its inverse transpose** (`vs_posed`,
-  `mesh.wgsl`), so a joint scaled unevenly lights wrongly.
-- [ ] **A view of only sky still renders its lights' shadow maps**, and its `FrameStats` say no
+- [x] **Skinned normals turn by the joints' transform, not its inverse transpose** (`vs_posed`,
+  `mesh.wgsl`), so a joint scaled unevenly lights wrongly. Fixed: by its cofactors, turned
+  over for a mirroring joint.
+- [x] **A view of only sky still renders its lights' shadow maps**, and its `FrameStats` say no
   lights or maps while `shadow_meshes` counts some (`view_uniform`, `Canvas::light_counts`).
-- [ ] **A mesh both skinned and not** is moved by `model_file::rest_move` for its skin, and its
-  unskinned part corrected by `back`, which posed draws and `posed_boxes` don't apply.
+  Fixed: it takes no lights or maps, the sun's included.
+- [x] **A mesh both skinned and not** is moved by `model_file::rest_move` for its skin, and its
+  unskinned part corrected by `back`, which posed draws and `posed_boxes` don't apply. Fixed:
+  the part keeps it (`moved_back`), and its `Binding` places the mesh by it in the node.
 - [x] **Smaller, in the definitions:** `RectMenu` sits under `Menu`'s doc comment in
   `wingine.d.luau`; `Model::joints` gives `""` for an unnamed joint, where the definitions say
   named. Fixed: each has its own, and unnamed joints are left out.
-- [ ] **Smaller:** `rest_move`'s tolerance is absolute; a garment on more than 8 wearers a frame
-  matches names again each draw (`MATCHES_KEPT`).
+- [x] **Smaller:** `rest_move`'s tolerance is absolute; a garment on more than 8 wearers a frame
+  matches names again each draw (`MATCHES_KEPT`). Fixed: the tolerance is relative to the
+  numbers, and a skeleton keeps its matches with every skeleton still kept.
 - [x] **Smaller, in wingine-nav:** `Obstacles::walk` adds its crossings up in `f32`, which drifts
   past its slack on fields thousands of cells across; `Bodies::near` with a negative radius
   panics listed by cell and answers listed by row; an `Area` whose `min` is past its `max`

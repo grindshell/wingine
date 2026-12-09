@@ -467,8 +467,9 @@ export type DrawOptions3d = {
     --- white. By default, black: none. A model's parts give off their file's emission besides.
     glow: Color?,
     --- How it blends with what's behind it, as see-through as its colors say: drawn after the
-    --- view's opaque meshes, the farthest of those blended `"normal"` first, showing both its
-    --- sides and casting no shadow. By default, none: it's opaque.
+    --- view's opaque meshes, and while any of the view blends `"normal"`, among all that blend
+    --- the farthest first, showing both its sides and casting no shadow. By default, none: it's
+    --- opaque.
     blend: Blend?,
 }
 

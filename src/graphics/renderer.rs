@@ -1872,7 +1872,7 @@ impl MeshPipelines {
         });
         // Whichever side of a mesh faces the light shades what's behind it, so nothing is culled.
         // What keeps a surface from shading itself is in `mesh.wgsl`, where the map is read.
-        let shadow_pipeline = |entry_point| {
+        let shadow_pipeline = |entry_point, fragment_entry| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("shadow map"),
                 layout: Some(&layout),
@@ -1893,7 +1893,7 @@ impl MeshPipelines {
                 multisample: wgpu::MultisampleState::default(),
                 fragment: Some(wgpu::FragmentState {
                     module: shadow_shader,
-                    entry_point: Some("fs_main"),
+                    entry_point: Some(fragment_entry),
                     compilation_options: Default::default(),
                     targets: &[],
                 }),
@@ -1904,8 +1904,9 @@ impl MeshPipelines {
         Self {
             opaque,
             blended,
-            shadow: shadow_pipeline(vs),
-            sun: shadow_pipeline(vs_sun),
+            shadow: shadow_pipeline(vs, "fs_main"),
+            // Writing each pixel's depth, as `shadow.wgsl` explains.
+            sun: shadow_pipeline(vs_sun, "fs_sun"),
         }
     }
 }
@@ -2032,7 +2033,15 @@ fn view_uniform(
     let view_proj = camera3d::mul(&viewport.crop, &view.camera.view_projection(aspect));
     let lighting = &view.lighting;
     let [x, y, z] = normalize3(lighting.direction).unwrap_or([0.0; 3]);
-    let left_out = lights_of(view, lights, chosen);
+    // A view showing only its sky has nothing to light or shade, so it takes no lights or
+    // shadow maps, as `Canvas::light_counts` counts it.
+    let empty = segment.draws.is_empty();
+    let left_out = if empty {
+        chosen.clear();
+        0
+    } else {
+        lights_of(view, lights, chosen)
+    };
     if left_out > 0 && !TOO_MANY_LIGHTS.swap(true, Ordering::Relaxed) {
         log::warn!(
             "a 3D view is lit by {} lights at once, the nearest to its camera: {left_out} more \
@@ -2077,7 +2086,7 @@ fn view_uniform(
     };
     let crop = &viewport.crop;
     let sky_crop = [crop[0][0], crop[1][1], crop[3][0], crop[3][1]];
-    let sun = view.sun_map().filter(|_| !segment.draws.is_empty());
+    let sun = view.sun_map().filter(|_| !empty);
     let (sun_map, sun_shadow, sun_center) = match sun {
         Some(sun) => {
             let [cx, cy, cz] = sun.center;

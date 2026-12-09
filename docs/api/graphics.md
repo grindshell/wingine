@@ -748,11 +748,12 @@ into the view's fog as everything does.
 | `bounce` | How much of its speed a particle keeps as it comes back off the plane it was sent out from, the plane through where the emitter was, square to its `+z`: chips knocked out of a floor land on it and bounce. `false`, as by default, passes through everything. | `false` |
 
 Particles that are blended normally and never less than wholly opaque draw with the view's
-meshes. The rest, those that fade or blend another way, draw after them: tested against what's
-nearer and hidden by it, but hiding nothing, so what's behind shows through them; those blended
-normally the farthest from the camera first. Meshes never blend; only particles do. Those that
-add or screen fade to nothing in fog, and those that multiply to white, so a spark far off adds
-nothing rather than the fog's color.
+meshes. The rest, those that fade or blend another way, draw after them, with the
+[meshes drawn blended](#graphicsdraw_mesh): tested against what's nearer and hidden by it, but
+hiding nothing, so what's behind shows through them. While any of them blend normally, they
+all draw the farthest from the camera first, so a spark that adds light behind a pane of glass
+shows through it. Those that add or screen fade to nothing in fog, and those that multiply to
+white, so a spark far off adds nothing rather than the fog's color.
 
 ```lua
 local sparks = wg.graphics.new_particles({
@@ -797,7 +798,7 @@ wg.graphics.draw_particles(particles: Particles | Particles3d)
 ```
 
 Draws the emitter's particles, oldest first, in its blend mode, then goes back to the mode drawing
-was in; in a 3D view, those blended normally are drawn the farthest from the camera first. With a [camera](#graphicsset_camera) set, particles are in the world, as everything else
+was in; in a 3D view, they're drawn as [Particles in a 3D view](#particles-in-a-3d-view) says. With a [camera](#graphicsset_camera) set, particles are in the world, as everything else
 drawn is. A 3D emitter's draw in the [3D view](#3d-views) begun last, and a 2D one's can't: drawing
 either where the other goes is an error saying so.
 
@@ -1549,9 +1550,10 @@ wg.graphics.draw_mesh(ball, vector.create(0, 1, 0), { scale = vector.create(1, 2
 With a `blend`, a mesh is as see-through as its colors say: its sprite's alpha, times its
 corners' colors', times its tint's, with no pixel left out for being under half opaque. It's drawn
 after the view's opaque meshes, whatever order it's drawn in: what's in front of it hides it, and
-it hides nothing. Meshes blended `"normal"` are drawn the farthest from the camera first, by where
-each one's origin is, so they show through each other as they should; those that `"add"`,
-`"multiply"` or `"screen"` make the same picture in any order. A blended mesh shows both its
+it hides nothing. While any mesh or particle in the view is blended `"normal"`, every blended
+one is drawn the farthest from the camera first, by the middle of its box, so they show through
+each other as they should; those that `"add"`, `"multiply"` or `"screen"` alone make the same
+picture in any order. A blended mesh shows both its
 sides, casts no shadow, and is lit, glows and fades into fog as an opaque one does.
 
 ```lua
@@ -1970,14 +1972,15 @@ brighter than white, so a strength over 1 makes a dim emission reach white and n
 part of a model that glows, such as a window's pane, is a material of its own.
 
 A file's skins and animations are read too: each
-skin's joints, 256 at most, the first four joints and weights of each vertex, and each
-animation's tracks of translation, rotation and scale, stepped or linear. A skinned mesh is
+skin's joints, the first four joints and weights of each vertex, and each animation's tracks of
+translation, rotation and scale, stepped, linear or cubic splines. A skin's vertices may follow
+256 of its joints at most; a skin of more, as a rig with bones that move nothing may be, keeps
+only those its vertices follow. A skinned mesh is
 where its joints have it at rest when drawn without a pose, wherever the file stores it:
 Blender stores one apart from its joints when its armature isn't at the file's origin.
 
 What it leaves out: morph targets, cameras,
-lights and the rest of materials. A file with an animation whose track is a cubic spline is an
-error: export animations sampled, as Blender does by default. A file whose meshes are points or lines, one with a JPEG texture,
+lights and the rest of materials. A file whose meshes are points or lines, one with a JPEG texture,
 one whose emission texture is on other coordinates than its base color's, and one that needs an
 extension the engine doesn't read, such as Draco or meshopt compression, are errors, saying what
 to export differently. A file with a lamp in it is none: Blender says such a file needs

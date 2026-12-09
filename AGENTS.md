@@ -110,8 +110,9 @@ references in their own right.
   option), so billboards need no sorting; a view's draws of a kind are one instanced draw, in the
   order `MeshOrder` gives, the kinds that look alike (`MeshDraw::look`: the same textures, drawn
   the same way, in the same arena) one after another, binding nothing between them, blended ones
-  after the opaque, ordered whole by one distance each, showing both sides and casting no
-  shadow. Every mesh's corners and triangles are at offsets in the arenas of buffers meshes share
+  after the opaque, showing both sides and casting no shadow: by kind too while none blends
+  normally, and otherwise all far to near, each ordered whole by the distance to the middle of
+  its box. Every mesh's corners and triangles are at offsets in the arenas of buffers meshes share
   (`MeshBuffers`), which grow by copying, to 64 MiB, and take back a dropped mesh's room. Drawing
   the runs that look alike in one call from a buffer (`multi_draw_indexed_indirect`) was
   measured and left out: wgpu checks such draws on the GPU first, which made it slower than the
@@ -137,7 +138,7 @@ references in their own right.
   instances, for its shadow maps alone (`shadow_runs`). Each shadow map draws only the meshes
   that cast shadows whose boxes, placed, reach into what it takes in (`MapSight`: the six sides
   of what a light's map sees, and no farther from the light than its range; or a sun's map's
-  sides but its near one, since `vs_sun` draws what's nearer at its near side). A light's own
+  sides but its near one, since `fs_sun` draws what's nearer at its near side). A light's own
   box doesn't bound what casts for it. The boxes are worked out once a view for all its maps
   (`Casters`), and whether a light reaches each once for the light, not for each of its maps
   (`near`); a draw call a map takes in whole draws from where its instances are, and one it
@@ -168,7 +169,9 @@ references in their own right.
   and files meet by their nodes' names (`Skeleton::onto`, kept for each pair): a garment on its
   wearer's pose, a clip on another file's. A skinned mesh is read where its joints have it at
   rest (`model_file::rest_move`), which Blender stores apart from them for an armature off the
-  file's origin, so posed at rest and as modelled it's in one place. Its corners' joints and
+  file's origin, so posed at rest and as modelled it's in one place; a part placing the same
+  mesh without a skin is moved back (`PartData::moved_back`), posed or not. A skin of more
+  joints than a byte names keeps those its vertices follow (`keep_followed`). Its corners' joints and
   weights, 8 bytes each, are in a third buffer of an arena of skinned meshes alone
   (`MeshBuffers`), so the vertex stays 36 bytes and unposed draws of it are any mesh's. A posed
   draw's `Instance` has where its joints begin among the frame's (`Canvas::joints`, a storage
@@ -200,9 +203,11 @@ references in their own right.
   2048 texels across, made when first wanted: `View3d::sun_map` gives what looks along the
   sunlight, without perspective, at the box a little past the shadows' reach each way from the
   camera's target, its middle a whole number of texels from the world's origin, so shadows keep
-  still as the camera moves. `shadow.wgsl`'s `vs_sun` draws what's nearer the sun than that box
-  at its near side, so it still casts, and `mesh.wgsl`'s `sun_lit` shades nothing farther than
-  the reach from the target.
+  still as the camera moves. `shadow.wgsl`'s `fs_sun` writes each pixel's depth, clamped to the
+  box, so what's nearer the sun than the box still casts, from its near side, whatever the GPU
+  clips (a triangle's corners clamped would tilt it), and `mesh.wgsl`'s `sun_lit` shades nothing
+  farther than the reach from the target. A view showing only its sky takes no lights or shadow
+  maps.
   `Lighting` and `View3d` stay `Copy`, and the ABI's view is unchanged, so native libraries can't
   add lights, a sun's shadows, fog or a sky, and their draws glow and cast shadows a batch at a
   time, not each (`draw_meshes_with`, `draw_meshes_glowing`, `draw_billboards_glowing`;

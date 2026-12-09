@@ -95,7 +95,10 @@ impl ModelPart {
     /// what's under the cursor of a posed model, whose own box
     /// ([`Model::bounds`]) is where it stood at rest: place the boxes as the model is drawn
     /// and try each with [`Ray::hit_box`](super::Ray::hit_box). A skinned mesh's corners are
-    /// each within the boxes of the joints they follow, so the mesh is within them all.
+    /// each within the boxes of the joints they follow, so the mesh is within them all, unless
+    /// it's been written since it was loaded ([`Context::write_mesh`](crate::Context::write_mesh)):
+    /// its boxes are those its joints had round it then, since the joints its corners follow
+    /// aren't kept to measure it again.
     pub fn posed_boxes(&self, pose: &Pose, boxes: &mut Vec<Bounds3>) {
         let placed = |node| pose.placed(node);
         let binding = self.binding.as_ref();

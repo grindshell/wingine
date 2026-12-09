@@ -29,10 +29,6 @@ use crate::math::{Affine3, Bounds3, add3, normalize3};
 /// No node: the parent of a node with none, and what a node another skeleton lacks matches.
 pub(crate) const NO_NODE: u32 = u32::MAX;
 
-/// How many other skeletons a skeleton remembers how it matches: more than the kinds of wearer
-/// one garment is drawn on at once.
-const MATCHES_KEPT: usize = 8;
-
 /// Where a node of a [`Skeleton`] is in its parent, or in the model for a node with no parent:
 /// scaled, then turned, then moved.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -151,7 +147,7 @@ struct SkeletonInner {
     nodes: Vec<SkeletonNode>,
     /// Where each node stands in the model at rest.
     rest_placed: Vec<Affine3>,
-    /// How its nodes match other skeletons', the few it was last matched with.
+    /// How its nodes match other skeletons', each that it's been matched with and that's kept.
     matches: Mutex<Vec<Match>>,
 }
 
@@ -245,7 +241,7 @@ impl Skeleton {
 
     /// For each of its nodes, the node of `other` with its name, the first of the name, or
     /// [`NO_NODE`] if `other` has none, or the node has no name. Worked out once for each pair
-    /// while both are kept and it's among the last few asked for.
+    /// while both are kept.
     pub(crate) fn onto(&self, other: &Skeleton) -> Arc<[u32]> {
         let mut matches = self
             .inner
@@ -260,11 +256,10 @@ impl Skeleton {
         let found: Arc<[u32]> = nodes
             .map(|node| other.find(&node.name).map_or(NO_NODE, |at| at as u32))
             .collect();
-        // A skeleton gone gives its address to the next made, which mustn't be taken for it.
+        // Those of skeletons gone are let go, so it holds only those of skeletons kept, however
+        // many kinds of wearer a garment is drawn on. (A skeleton gone can't give its address to
+        // another while a match holds it, so one found above is the skeleton asked for.)
         matches.retain(|(to, _)| to.strong_count() > 0);
-        if matches.len() >= MATCHES_KEPT {
-            matches.remove(0);
-        }
         matches.push((Arc::downgrade(&other.inner), found.clone()));
         found
     }
@@ -507,6 +502,10 @@ pub(crate) struct Track {
     pub times: Vec<f32>,
     /// Each key's value: three numbers and nothing, or a quaternion of length 1.
     pub values: Vec<[f32; 4]>,
+    /// For a cubic spline, each key's tangents, coming into it and going out of it, by which it
+    /// runs to the next along glTF's Hermite curve, a turn made of length 1 as it goes; empty
+    /// for a track stepped or linear.
+    pub tangents: Vec<[[f32; 4]; 2]>,
 }
 
 impl Track {
@@ -523,6 +522,25 @@ impl Track {
         let (from, to) = (self.times[next - 1], self.times[next]);
         let amount = (time - from) / (to - from);
         let (a, b) = (self.values[next - 1], self.values[next]);
+        let tangents = (self.tangents.get(next - 1), self.tangents.get(next));
+        if let (Some([_, out]), Some([into, _])) = tangents {
+            let span = to - from;
+            let (s, s2) = (amount, amount * amount);
+            let s3 = s2 * s;
+            let weights = [
+                2.0 * s3 - 3.0 * s2 + 1.0,
+                (s3 - 2.0 * s2 + s) * span,
+                3.0 * s2 - 2.0 * s3,
+                (s3 - s2) * span,
+            ];
+            let point = std::array::from_fn(|i| {
+                weights[0] * a[i] + weights[1] * out[i] + weights[2] * b[i] + weights[3] * into[i]
+            });
+            return match self.path {
+                Path::Rotation => normalized(point),
+                Path::Translation | Path::Scale => point,
+            };
+        }
         match self.path {
             Path::Rotation => slerp(a, b, amount),
             Path::Translation | Path::Scale => lerp(a, b, amount),
@@ -535,8 +553,8 @@ impl Track {
 /// [`Pose::sample`] sets a pose to one at a time. It keeps no time: a game does, as it does for
 /// an [`Animation`](super::Animation) of sprites.
 ///
-/// It's the file's tracks of translation, rotation and scale, each stepped or linear. Cloning
-/// is cheap.
+/// It's the file's tracks of translation, rotation and scale, each stepped, linear or a cubic
+/// spline. Cloning is cheap.
 #[derive(Clone)]
 pub struct ModelClip {
     inner: Arc<ClipInner>,
@@ -608,8 +626,14 @@ pub struct Binding {
 
 #[derive(Clone)]
 enum Follows {
-    /// The node that places it.
-    Node(u32),
+    Node {
+        /// The node that places it.
+        node: u32,
+        /// What places its mesh in the node, if anything does: the move back of a mesh moved
+        /// for a skin that binds it in another part ([`model_file`](super::model_file)'s
+        /// `rest_move`), so it's where the file has it.
+        within: Option<Affine3>,
+    },
     Joints {
         skin: Arc<Skin>,
         /// For each joint that any of the mesh's vertices follows, the box round those
@@ -669,11 +693,12 @@ fn transform_of(rows: &JointRows) -> Affine3 {
 }
 
 impl Binding {
-    /// A binding of a mesh with no skin to the node `node` of `skeleton` that places it.
-    pub(crate) fn to_node(skeleton: Skeleton, node: u32) -> Self {
+    /// A binding of a mesh with no skin to the node `node` of `skeleton` that places it, after
+    /// `within` places the mesh in the node, if anything does.
+    pub(crate) fn to_node(skeleton: Skeleton, node: u32, within: Option<Affine3>) -> Self {
         Self {
             skeleton,
-            follows: Follows::Node(node),
+            follows: Follows::Node { node, within },
         }
     }
 
@@ -694,7 +719,7 @@ impl Binding {
     pub(crate) fn joint_names(&self) -> impl Iterator<Item = &str> {
         let joints = match &self.follows {
             Follows::Joints { skin, .. } => skin.joints.as_slice(),
-            Follows::Node(_) => &[],
+            Follows::Node { .. } => &[],
         };
         let nodes = &self.skeleton.inner.nodes;
         joints.iter().map(|&joint| &*nodes[joint as usize].name)
@@ -705,7 +730,7 @@ impl Binding {
     pub(crate) fn skin(&self) -> Option<(usize, usize)> {
         match &self.follows {
             Follows::Joints { skin, .. } => Some((Arc::as_ptr(skin).addr(), skin.joints.len())),
-            Follows::Node(_) => None,
+            Follows::Node { .. } => None,
         }
     }
 
@@ -731,17 +756,18 @@ impl Binding {
         (!self.skeleton.is(&pose.skeleton)).then(|| self.skeleton.onto(&pose.skeleton))
     }
 
-    /// Where the node that places an unskinned mesh stands in the model in `pose`, whose nodes
-    /// stand where `placed` says; `None` for a skinned mesh's.
+    /// What places an unskinned mesh in the model in `pose`, whose nodes stand where `placed`
+    /// says: the node that places it, as it stands; `None` for a skinned mesh's.
     pub(crate) fn node_placed(
         &self,
         pose: &Pose,
         placed: impl Fn(usize) -> Affine3,
     ) -> Option<Affine3> {
-        let Follows::Node(node) = self.follows else {
+        let Follows::Node { node, within } = self.follows else {
             return None;
         };
-        Some(self.stands(self.onto(pose).as_deref(), &placed, node))
+        let stands = self.stands(self.onto(pose).as_deref(), &placed, node);
+        Some(within.map_or(stands, |within| stands * within))
     }
 
     /// Adds to `joints` each of its skin's joints' transforms in `pose`, whose nodes stand
@@ -796,7 +822,7 @@ impl Binding {
 impl fmt::Debug for Binding {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.follows {
-            Follows::Node(node) => f.debug_tuple("Binding::Node").field(node).finish(),
+            Follows::Node { node, .. } => f.debug_tuple("Binding::Node").field(node).finish(),
             Follows::Joints { skin, .. } => f
                 .debug_struct("Binding::Joints")
                 .field("joints", &skin.joints.len())
@@ -902,7 +928,39 @@ mod tests {
             step,
             times: keys.iter().map(|key| key.0).collect(),
             values: keys.iter().map(|key| key.1).collect(),
+            tangents: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_cubic_spline_runs_along_its_tangents() {
+        // From 0 to 1 over two seconds, leaving at 3 a second and arriving still.
+        let slide = Track {
+            tangents: vec![[[0.0; 4], [3.0, 0.0, 0.0, 0.0]], [[0.0; 4]; 2]],
+            ..track(
+                0,
+                Path::Translation,
+                false,
+                &[(0.0, [0.0; 4]), (2.0, [1.0, 0.0, 0.0, 0.0])],
+            )
+        };
+        assert_eq!(slide.at(-1.0)[0], 0.0);
+        // Halfway, it's past halfway, and it ends where it ends.
+        assert_eq!(slide.at(1.0)[0], 1.25);
+        assert_eq!(slide.at(2.0)[0], 1.0);
+        assert_eq!(slide.at(5.0)[0], 1.0);
+        // A turn is made of length 1.
+        let turn = Track {
+            tangents: vec![[[0.0, 0.0, 1.0, 0.0]; 2]; 2],
+            ..track(
+                0,
+                Path::Rotation,
+                false,
+                &[(0.0, [0.0, 0.0, 0.0, 1.0]), (1.0, QUARTER_Z)],
+            )
+        };
+        let length: f32 = turn.at(0.5).iter().map(|v| v * v).sum();
+        assert!((length - 1.0).abs() < 1e-6, "{length}");
     }
 
     #[test]
@@ -1129,6 +1187,13 @@ mod tests {
         // The first of a name, and none for a node with no name or one the other lacks.
         assert_eq!(&*arm.onto(&other), [2, NO_NODE, 0, NO_NODE]);
         assert!(Arc::ptr_eq(&arm.onto(&other), &arm.onto(&other)), "kept");
+        // However many others it's matched with.
+        let many: Vec<Skeleton> = (0..20).map(|_| self::arm()).collect();
+        let found: Vec<_> = many.iter().map(|wearer| arm.onto(wearer)).collect();
+        for (wearer, found) in many.iter().zip(&found) {
+            assert!(Arc::ptr_eq(&arm.onto(wearer), found), "kept");
+        }
+        assert!(Arc::ptr_eq(&arm.onto(&other), &arm.onto(&other)), "kept");
         assert!(arm.is(&arm.clone()) && !arm.is(&other));
         // A clip of the arm moves the other's node of its track's node's name.
         let up = [(0.0, [0.0, 7.0, 0.0, 0.0])];
@@ -1240,12 +1305,17 @@ mod tests {
         ));
 
         // A mesh with no skin goes with the node that places it.
-        let held = Binding::to_node(arm.clone(), 2);
+        let held = Binding::to_node(arm.clone(), 2, None);
         assert_eq!(held.skin(), None);
         posing.set(&pose);
         let placed = posing.placed();
         let at = held.node_placed(&pose, |node| placed[node]).unwrap();
         assert!(near(at.translation, [1.0, 2.0, 0.0]));
         assert!(binding.node_placed(&pose, |node| placed[node]).is_none());
+        // What places its mesh in the node goes first.
+        let within = Affine3::from_translation([0.0, 0.0, 3.0]);
+        let held = Binding::to_node(arm.clone(), 2, Some(within));
+        let at = held.node_placed(&pose, |node| placed[node]).unwrap();
+        assert!(near(at.translation, [1.0, 2.0, 3.0]));
     }
 }

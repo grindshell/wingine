@@ -201,8 +201,8 @@
 //!   tint and glow, which leaves how see-through it is alone. It casts shadows from lights with
 //!   `shadows` unless `options.casts_shadow` is `false`. With `options.blend`, a blend mode's
 //!   name, it blends with what's behind it, as see-through as its colors say: drawn after the
-//!   view's opaque meshes, the farthest of those blended normally first, by where its origin is,
-//!   showing both its sides and casting no shadow. Drawing one with no view open is an error. One
+//!   view's opaque meshes, and while any of the view blends normally, among all that blend the
+//!   farthest first, by the middle of its box, showing both its sides and casting no shadow. Drawing one with no view open is an error. One
 //!   wholly out of sight is left out, as `Canvas3d` says, which shows the same.
 //! - `graphics.draw_model(model, position, options)` draws each part of a model as `draw_mesh`
 //!   would, placed in the model, and the model placed by `position` and `options` as a mesh is,

@@ -198,9 +198,10 @@ fn joint_row(first: u32, followed: vec4<u32>, weights: vec4<f32>, row: u32) -> v
 }
 
 // A corner of a skinned mesh bent by a pose: moved by its joints in its model, then placed as
-// any mesh's is. Its normal is turned as its joints turn it, and moved by the model's transform
-// as `Affine3::normal_matrix` would have it: by its axes' cross products, turned round by a
-// transform that mirrors.
+// any mesh's is. Its normal is moved by its joints as `Affine3::normal_matrix` moves one, so a
+// joint stretched unevenly leaves it square to the surface: by the cross products of their
+// rows, which are their inverse's transpose but for its length, turned round by joints that
+// mirror. Then it's moved by the model's transform the same way, by its axes' cross products.
 @vertex
 fn vs_posed(vertex: PosedVertexIn, instance: PosedInstanceIn) -> VertexOut {
     let row_x = joint_row(instance.first_joint, vertex.followed, vertex.weights, 0u);
@@ -208,11 +209,12 @@ fn vs_posed(vertex: PosedVertexIn, instance: PosedInstanceIn) -> VertexOut {
     let row_z = joint_row(instance.first_joint, vertex.followed, vertex.weights, 2u);
     let modelled = vec4<f32>(vertex.position, 1.0);
     let p = vec3<f32>(dot(row_x, modelled), dot(row_y, modelled), dot(row_z, modelled));
+    let across_yz = cross(row_y.xyz, row_z.xyz);
     let n = vec3<f32>(
-        dot(row_x.xyz, vertex.normal),
-        dot(row_y.xyz, vertex.normal),
-        dot(row_z.xyz, vertex.normal),
-    );
+        dot(across_yz, vertex.normal),
+        dot(cross(row_z.xyz, row_x.xyz), vertex.normal),
+        dot(cross(row_x.xyz, row_y.xyz), vertex.normal),
+    ) * select(1.0, -1.0, dot(row_x.xyz, across_yz) < 0.0);
     let world = instance.model_x * p.x + instance.model_y * p.y + instance.model_z * p.z
         + instance.model_translation;
     let normal_x = cross(instance.model_y, instance.model_z);

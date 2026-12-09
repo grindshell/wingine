@@ -5121,10 +5121,14 @@ fn shadow_maps_draw_the_meshes_that_reach_into_them() {
                 }
                 blocks = {}
                 sun = nil
+                away = false
                 function draw()
                     wg.graphics.clear('#000000')
                     wg.graphics.begin_3d({
-                        camera = { position = vector.create(0, 30, 0), target = vector.zero, height = 40 },
+                        camera = if away
+                            then { position = vector.create(0, 30, 100), target = vector.create(0, 30, 200), height = 40 }
+                            else { position = vector.create(0, 30, 0), target = vector.zero, height = 40 },
+                        sky = if away then { horizon = '#204080' } else nil,
                         lighting = {
                             direction = vector.create(1, -1, 0),
                             color = '#ffffff',
@@ -5190,6 +5194,16 @@ fn shadow_maps_draw_the_meshes_that_reach_into_them() {
         (2, 10)
     );
     assert_eq!(simulation.game().error().map(ToString::to_string), None);
+
+    // Looking away, it shows only its sky, which nothing lights or shades: no lights, no maps,
+    // and nothing drawn into them.
+    simulation.exec("away = true");
+    simulation.step();
+    let stats = simulation.context().frame_stats();
+    let counts = [stats.lights, stats.shadow_maps, stats.shadow_meshes];
+    assert_eq!(counts, [0, 0, 0], "lights, maps and meshes in them");
+    simulation.exec("away = false");
+    simulation.step();
 
     // A frame that isn't rendered draws nothing into them.
     simulation.set_render_every_frame(false);
