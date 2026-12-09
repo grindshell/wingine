@@ -21,8 +21,9 @@
 //! where a body can stand, at the ends of each open stretch of it and between them. A door is in
 //! both squares, as a point of each, the two joined at no length. Making the ways then asks only
 //! the pairs within each square, a box added or taken out makes again only the squares it reaches
-//! and those beside them, and a search starts from the start's square alone and asks only the
-//! end's whether they see the end, so it goes about as far round as its way needs. The ways are
+//! and those beside them, and a search starts from the start's square alone, or from inside a
+//! box, which may cover all of it, from the squares round the box too, and asks only the end's
+//! whether they see the end, so it goes about as far round as its way needs. The ways are
 //! the shortest through the corners and the doors, which may be a little longer than the shortest
 //! of all, where one crosses a side away from a door. One square is the ways made whole, to the
 //! bit: [`Ways::new`].
@@ -36,12 +37,53 @@ use crate::obstacles::Obstacles;
 /// No point, in a list of them.
 const NONE: u32 = u32::MAX;
 
+/// How many squares, or doors along a side, there may be at most: as many as a `u32` numbers.
+const MOST: f64 = (1u64 << 32) as f64;
+
 /// The sides of a square, by their number: toward `-x`, toward `+x`, toward `-y` and toward
 /// `+y`. A side's opposite is the one the square beside it across that side has there.
 const SIDES: usize = 4;
 
 fn opposite(side: usize) -> usize {
     side ^ 1
+}
+
+/// How many columns and rows of squares `region` across `bounds` are cut into: as many as each
+/// span holds, the last cut short, and at least one. Panics, saying how many, if there'd be more
+/// than 2³² squares, or doors `door` apart along a side, as nothing could number them.
+///
+/// Each span is divided in `f32`, as the squares are placed, and a quotient too large to count
+/// is counted in `f64`, as a cast to `usize` saturates at its most rather than says, and one
+/// more overflows.
+fn cut(bounds: Area, region: f32, door: f32) -> (usize, usize) {
+    let count = |span: f32| {
+        let quotient = span / region;
+        if f64::from(quotient) >= MOST {
+            return f64::from(quotient) + 1.0;
+        }
+        let whole = quotient as u64;
+        let count = if (whole as f32) * region < span {
+            whole + 1
+        } else {
+            whole.max(1)
+        };
+        count as f64
+    };
+    let spans = [bounds.max.x - bounds.min.x, bounds.max.y - bounds.min.y];
+    let [across, down] = spans.map(count);
+    assert!(
+        across * down <= MOST,
+        "{across} by {down} squares are more than 2^32"
+    );
+    // A stretch of a side is no longer than the side, and holds as many doors as it does, and
+    // one more at its end.
+    let side = region.min(spans[0].max(spans[1]));
+    let doors = f64::from(side / door) + 2.0;
+    assert!(
+        doors <= MOST,
+        "{doors} doors along a side are more than 2^32"
+    );
+    (across as usize, down as usize)
 }
 
 /// The ways round an index's boxes for bodies reaching `radius` from their middle, passing
@@ -53,8 +95,9 @@ pub struct Ways {
     /// How wide each square is, and how far apart its doors along a side are at most.
     region: f32,
     door: f32,
-    /// The index's version the squares are of, and the boxes they were made from, by id.
-    version: Option<u64>,
+    /// The index the squares are of, by its identity and version, and the boxes they were made
+    /// from, by id.
+    made_of: Option<(u64, u64)>,
     made_from: Vec<(usize, Area)>,
     /// The bounds the squares are cut from, and how many columns and rows of them.
     bounds: Area,
@@ -101,6 +144,8 @@ struct Search {
     /// Which groups have a point that sees the end, for `reachable`.
     groups: Vec<bool>,
     open: BinaryHeap<Open>,
+    /// The squares it starts in, ascending.
+    seeds: Vec<u32>,
 }
 
 /// A point to search on from, by how long a way through it could be at least.
@@ -163,7 +208,7 @@ impl Ways {
     /// # Panics
     ///
     /// If `radius` or `clearance` is less than 0, or either isn't finite, or `region` or `door`
-    /// isn't more than 0.
+    /// isn't more than 0, or there'd be more than 2³² squares, or doors along a side.
     pub fn by_region(
         obstacles: &Obstacles,
         radius: f32,
@@ -182,24 +227,13 @@ impl Ways {
         assert!(region > 0.0, "a square must be wider than 0, not {region}");
         assert!(door > 0.0, "doors must be further apart than 0, not {door}");
         let bounds = obstacles.bounds();
-        let count = |span: f32| {
-            let whole = (span / region) as usize;
-            if (whole as f32) * region < span {
-                whole + 1
-            } else {
-                whole.max(1)
-            }
-        };
-        let (columns, rows) = (
-            count(bounds.max.x - bounds.min.x),
-            count(bounds.max.y - bounds.min.y),
-        );
+        let (columns, rows) = cut(bounds, region, door);
         let mut ways = Self {
             radius,
             clearance,
             region,
             door,
-            version: None,
+            made_of: None,
             made_from: Vec::new(),
             bounds,
             columns,
@@ -234,16 +268,27 @@ impl Ways {
     }
 
     /// Catches up with boxes added to `obstacles` or taken out since it was made, or last caught
-    /// up: the squares each reaches, and those beside them, made again. `find` and `reachable`
+    /// up: the squares each reaches, and those beside them, made again. Asked of another index, a
+    /// clone's included, it's made again whole, its bounds cut again. `find` and `reachable`
     /// call it first.
+    ///
+    /// # Panics
+    ///
+    /// As [`by_region`](Self::by_region), if another index's bounds hold too many squares.
     pub fn update(&mut self, obstacles: &Obstacles) {
-        if self.version == Some(obstacles.version()) {
+        let index = (obstacles.identity(), obstacles.version());
+        if self.made_of == Some(index) {
             return;
         }
-        let first = self.version.is_none();
-        self.version = Some(obstacles.version());
+        let whole = self.made_of.is_none_or(|(identity, _)| identity != index.0);
+        self.made_of = Some(index);
         let now: Vec<(usize, Area)> = obstacles.iter().collect();
-        if first {
+        if whole {
+            // Another index's ids are no others', and its bounds may be cut otherwise.
+            if obstacles.bounds() != self.bounds {
+                self.bounds = obstacles.bounds();
+                (self.columns, self.rows) = cut(self.bounds, self.region, self.door);
+            }
             let every = vec![true; self.regions()];
             self.make(obstacles, &every);
         } else {
@@ -272,27 +317,52 @@ impl Ways {
                 }
             }
             let mut redo = vec![false; self.regions()];
-            let out = self.radius + self.clearance;
             for area in changed {
-                let reach = area.grown(out + 0.01);
-                let (low_column, low_row) = self.square_at(reach.min);
-                let (high_column, high_row) = self.square_at(reach.max);
-                for row in low_row.saturating_sub(1)..=(high_row + 1).min(self.rows - 1) {
-                    for column in
-                        low_column.saturating_sub(1)..=(high_column + 1).min(self.columns - 1)
-                    {
-                        // The squares it reaches, and those across a side from them.
-                        let within_rows = (low_row..=high_row).contains(&row);
-                        let within_columns = (low_column..=high_column).contains(&column);
-                        if within_rows || within_columns {
-                            redo[row * self.columns + column] = true;
-                        }
-                    }
-                }
+                self.reached(area, |square| redo[square] = true);
             }
             self.make(obstacles, &redo);
         }
         self.made_from = now;
+    }
+
+    /// Calls `visit` with each square the box `area` reaches, as far off it as its corners and
+    /// doorways stand, and a little more, and each across a side from them: those whose points
+    /// it may change.
+    fn reached(&self, area: Area, mut visit: impl FnMut(usize)) {
+        let reach = area.grown(self.radius + self.clearance + 0.01);
+        let (low_column, low_row) = self.square_at(reach.min);
+        let (high_column, high_row) = self.square_at(reach.max);
+        for row in low_row.saturating_sub(1)..=(high_row + 1).min(self.rows - 1) {
+            for column in low_column.saturating_sub(1)..=(high_column + 1).min(self.columns - 1) {
+                let within_rows = (low_row..=high_row).contains(&row);
+                let within_columns = (low_column..=high_column).contains(&column);
+                if within_rows || within_columns {
+                    visit(row * self.columns + column);
+                }
+            }
+        }
+    }
+
+    /// The squares a search from `from` starts in, ascending, into the search's `seeds`: its own,
+    /// and where it's inside boxes, grown by the radius, every square [`reached`](Self::reached)
+    /// by each. A body inside a box walks out of it, as [`Obstacles::first`] passes over a box
+    /// either end is inside, and the box may cover all of its square, leaving nothing in it to
+    /// start from.
+    fn seed(&mut self, obstacles: &Obstacles, from: Point) {
+        let mut seeds = std::mem::take(&mut self.search.seeds);
+        seeds.clear();
+        seeds.push(self.square_of(from) as u32);
+        if self.regions() > 1 {
+            obstacles.near(from, self.radius, |id, _| {
+                let area = obstacles.area(id).expect("a box near is there");
+                if area.grown(self.radius).surrounds(from) {
+                    self.reached(area, |square| seeds.push(square as u32));
+                }
+            });
+            seeds.sort_unstable();
+            seeds.dedup();
+        }
+        self.search.seeds = seeds;
     }
 
     /// The column and row of the square `point` is in: the one after a side it's on, and the
@@ -526,7 +596,8 @@ impl Ways {
             if high - low > 2.0 * inset {
                 let (first, last) = (low + inset, high - inset);
                 let span = last - first;
-                let mut parts = (span / self.door) as u32;
+                // No more than `cut` allowed for a side.
+                let mut parts = (span / self.door) as u64;
                 if (parts as f32) * self.door < span {
                     parts += 1;
                 }
@@ -648,7 +719,8 @@ impl Ways {
     }
 
     /// Whether a body at `from`, reaching the ways' radius, can get to `to` at all. It asks
-    /// whether each end sees each point of its square, but doesn't search.
+    /// whether each end sees each point of its square, or for a start inside a box, those of the
+    /// squares round the box too, but doesn't search.
     pub fn reachable(&mut self, obstacles: &Obstacles, from: Point, to: Point) -> bool {
         self.update(obstacles);
         if obstacles.inside(to, self.radius).is_some() {
@@ -657,14 +729,11 @@ impl Ways {
         if obstacles.first(from, to, self.radius).is_none() {
             return true;
         }
-        let (ends, starts) = (
-            self.square_points(self.square_of(to)),
-            self.square_points(self.square_of(from)),
-        );
-        let groups = &mut self.search.groups;
+        self.seed(obstacles, from);
+        let mut groups = std::mem::take(&mut self.search.groups);
         groups.clear();
         groups.resize(self.points.len(), false);
-        for index in ends {
+        for index in self.square_points(self.square_of(to)) {
             if obstacles
                 .first(self.points[index], to, self.radius)
                 .is_none()
@@ -672,18 +741,23 @@ impl Ways {
                 groups[self.groups[index] as usize] = true;
             }
         }
-        starts.into_iter().any(|index| {
-            groups[self.groups[index] as usize]
-                && obstacles
-                    .first(from, self.points[index], self.radius)
-                    .is_none()
-        })
+        let found = self.search.seeds.iter().any(|&square| {
+            self.square_points(square as usize).any(|index| {
+                groups[self.groups[index] as usize]
+                    && obstacles
+                        .first(from, self.points[index], self.radius)
+                        .is_none()
+            })
+        });
+        self.search.groups = groups;
+        found
     }
 
     /// Fills `way` with the shortest way for a body at `from`, reaching the ways' radius, to
     /// `to`: the points to pass, in order, then `to`. Returns false, with `way` empty, if `to` is
     /// inside a box, grown by the radius, or can't be got to from `from`: which takes the longest
-    /// to find out, as it asks about every point the start's square sees.
+    /// to find out, as it asks about every point the start's square sees. A start inside a box
+    /// walks out of it, and starts from the squares round the box too.
     pub fn find(&mut self, obstacles: &Obstacles, from: Point, to: Point, way: &mut Way) -> bool {
         self.update(obstacles);
         way.clear();
@@ -695,8 +769,9 @@ impl Ways {
             return true;
         }
 
+        self.seed(obstacles, from);
         let count = self.points.len();
-        let (start, end) = (self.square_of(from), self.square_of(to));
+        let end = self.square_of(to);
         let search = &mut self.search;
         search.cost.clear();
         search.cost.resize(count, f32::INFINITY);
@@ -705,14 +780,17 @@ impl Ways {
         search.closed.clear();
         search.closed.resize(count, false);
         search.open.clear();
-        let seeds = self.offsets[start] as usize..self.offsets[start + 1] as usize;
-        for index in seeds {
-            let corner = self.points[index];
-            search.open.push(Open {
-                least: (corner - from).length() + (to - corner).length(),
-                corner: index as u32,
-                direct: true,
-            });
+        for &square in &search.seeds {
+            let square = square as usize;
+            let seeds = self.offsets[square] as usize..self.offsets[square + 1] as usize;
+            for index in seeds {
+                let corner = self.points[index];
+                search.open.push(Open {
+                    least: (corner - from).length() + (to - corner).length(),
+                    corner: index as u32,
+                    direct: true,
+                });
+            }
         }
         let mut best = (f32::INFINITY, NONE);
         while let Some(Open {

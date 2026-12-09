@@ -498,10 +498,8 @@ fn ways_by_region_walk_into_nothing_and_are_found_wherever_there_are_some() {
             let (mut a, mut b) = (Way::new(), Way::new());
             let mut rng = Rng(seed * 7 + count as u32);
             for _ in 0..30 {
+                // From inside a box too, which a body walks out of.
                 let (from, to) = (rng.point(95.0), rng.point(95.0));
-                if obstacles.inside(from, 0.4).is_some() {
-                    continue;
-                }
                 let found = whole.find(&obstacles, from, to, &mut a);
                 assert_eq!(
                     squares.find(&obstacles, from, to, &mut b),
@@ -663,6 +661,89 @@ fn a_box_where_four_squares_meet_is_walked_round() {
 }
 
 #[test]
+fn a_body_inside_a_box_covering_its_square_walks_out_of_it() {
+    // A block over the whole square from the origin to (50, 50), and a wall beyond it, between
+    // a body inside the block and where it's going: the block's square has nothing in it to
+    // start from, but its corners and the wall's stand in the squares round it.
+    let mut obstacles = Obstacles::new(bounds(), 8.0, 8.0);
+    obstacles.add(Area::from_corners(
+        Point::new(-2.0, -2.0),
+        Point::new(52.0, 52.0),
+    ));
+    obstacles.add(Area::from_corners(
+        Point::new(60.0, -40.0),
+        Point::new(61.0, 90.0),
+    ));
+    let (from, to) = (Point::new(25.0, 25.0), Point::new(75.0, 25.0));
+    for mut ways in both_ways(&obstacles) {
+        let mut way = Way::new();
+        assert!(ways.reachable(&obstacles, from, to));
+        assert!(ways.find(&obstacles, from, to, &mut way));
+        clear(&obstacles, from, &way);
+        assert_eq!(way.end(), Some(to));
+    }
+}
+
+/// An index over `bounds` of `areas`, added one at a time.
+fn index(bounds: Area, areas: &[Area]) -> Obstacles {
+    let mut obstacles = Obstacles::new(bounds, 8.0, 8.0);
+    for &area in areas {
+        obstacles.add(area);
+    }
+    obstacles
+}
+
+/// Ways made whole and by region of `made`, asked of `asked`, find what those made of `asked`
+/// find.
+fn asked_of_another(made: &Obstacles, asked: &Obstacles) {
+    let make: [fn(&Obstacles) -> Ways; 2] = [
+        |obstacles| Ways::new(obstacles, 0.4, 0.6),
+        |obstacles| Ways::by_region(obstacles, 0.4, 0.6, REGION, DOOR),
+    ];
+    for make in make {
+        let (mut ways, mut fresh) = (make(made), make(asked));
+        let (mut a, mut b) = (Way::new(), Way::new());
+        let mut rng = Rng(17);
+        let across = (Point::new(0.0, -10.0), Point::new(0.0, 10.0));
+        let pairs = std::iter::once(across)
+            .chain((0..40).map(|_| (rng.point(95.0), rng.point(95.0))))
+            .collect::<Vec<_>>();
+        for (from, to) in pairs {
+            assert_eq!(
+                ways.find(asked, from, to, &mut a),
+                fresh.find(asked, from, to, &mut b),
+                "{from:?} to {to:?}"
+            );
+            assert_eq!(ways.len(), fresh.len());
+            assert_eq!(a.points(), b.points(), "{from:?} to {to:?}");
+        }
+    }
+}
+
+#[test]
+fn ways_asked_of_another_index_are_made_of_it() {
+    let wall = |a: (f32, f32), b: (f32, f32)| {
+        Area::from_corners(Point::new(a.0, a.1), Point::new(b.0, b.1))
+    };
+    let (across, along) = (
+        wall((-0.5, -30.0), (0.5, 30.0)),
+        wall((-30.0, -0.5), (30.0, 0.5)),
+    );
+    // Indexes each changed as often as the other: of another box, over other bounds, and a copy
+    // of one changed apart from it.
+    let mut first = index(bounds(), &[across]);
+    let mut copy = first.clone();
+    let other = index(bounds(), &[along]);
+    let moved = Area::from_corners(Point::new(-60.0, -60.0), Point::new(140.0, 140.0));
+    let shifted = index(moved, &[along]);
+    asked_of_another(&first, &other);
+    asked_of_another(&first, &shifted);
+    first.add(wall((-30.0, 10.0), (30.0, 11.0)));
+    copy.add(wall((-30.0, -11.0), (30.0, -10.0)));
+    asked_of_another(&first, &copy);
+}
+
+#[test]
 fn ways_made_again_in_part_are_the_ways_made_whole() {
     for seed in [12, 13] {
         let mut obstacles = field(seed, 60, 8.0);
@@ -747,7 +828,7 @@ fn the_same_fields_give_the_same_ways_by_region_on_every_platform() {
             }
         }
     }
-    assert_eq!(hash, 648_747_944_425_331_067);
+    assert_eq!(hash, 14_243_291_120_399_517_276);
 }
 
 /// The index lays out a list as long as its cells at once, so it refuses a field of more than
@@ -765,4 +846,43 @@ fn an_index_refuses_more_cells_than_it_can_number() {
 fn an_index_refuses_a_cell_too_small_to_count() {
     let field = Area::from_corners(Point::ZERO, Point::new(100.0, 100.0));
     Obstacles::new(field, 1e-20, 8.0);
+}
+
+/// Bounds whose least corner is past their greatest, which counted no cells, and the first
+/// question then asked of the last of none.
+#[test]
+#[should_panic(expected = "past")]
+fn an_index_refuses_bounds_turned_inside_out() {
+    let field = Area {
+        min: Point::new(100.0, 0.0),
+        max: Point::new(0.0, 100.0),
+    };
+    Obstacles::new(field, 8.0, 8.0);
+}
+
+#[test]
+#[should_panic(expected = "past")]
+fn an_index_refuses_a_box_turned_inside_out() {
+    // Placed in no cell, so asking the cells and asking every box would differ.
+    let mut obstacles = Obstacles::new(bounds(), 8.0, 8.0);
+    obstacles.extend([Area {
+        min: Point::new(5.0, 0.0),
+        max: Point::new(-5.0, 1.0),
+    }]);
+}
+
+/// Squares so small that their count saturates a cast to `usize`, which adding one to overflowed.
+#[test]
+#[should_panic(expected = "more than 2^32")]
+fn ways_by_region_refuse_more_squares_than_they_can_number() {
+    Ways::by_region(&field(1, 12, 8.0), 0.4, 0.6, 1e-30, DOOR);
+}
+
+/// Doors so close that their count along a side saturates a `u32`, which adding one to
+/// overflowed.
+#[test]
+#[should_panic(expected = "more than 2^32")]
+fn ways_by_region_refuse_more_doors_than_they_can_number() {
+    let obstacles = Obstacles::new(bounds(), 8.0, 8.0);
+    Ways::by_region(&obstacles, 0.4, 0.6, REGION, 1e-30);
 }

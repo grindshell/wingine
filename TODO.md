@@ -110,9 +110,10 @@ The editor's plugins were left out. Items marked (checked) were confirmed by rea
   finds through a door at its middle, as `nav.md` says they never differ. Between two corners
   nearer than that, neither corner stands at all. Fixed: such a gap has doorways in its middle
   (`Ways::doorways`), at each end of it, or one between the corners.
-- [ ] **`by_region` finds nothing from inside a box that covers its square.** The square has no
+- [x] **`by_region` finds nothing from inside a box that covers its square.** The square has no
   corners or doors to start from, where `Ways::new`'s `first` passes over a box the start is in.
-  The test leaves such starts out.
+  The test leaves such starts out. Fixed: from inside a box, a search starts from the squares
+  round it too (`Ways::seed`), and the test takes such starts.
 - [ ] **The sun's map clamps depth a corner at a time** (checked). `vs_sun` and `vs_posed_sun`
   (`shadow.wgsl`) move a corner nearer the sun than the map's box to its near side, which tilts
   a large triangle crossing it: a ceiling 100 across over the camera's target shades too deep,
@@ -129,9 +130,10 @@ The editor's plugins were left out. Items marked (checked) were confirmed by rea
   `model_file::read` fails a file that a game might only draw still. Blender exports bones that
   move nothing unless told not to, so rigs past 256 are common: keep only the joints some
   vertex is weighted to before counting, or index them by `u16`. Hermite sampling is short.
-- [ ] **`by_region` overflows on a tiny square or door.** `Ways::by_region` counts squares by a
+- [x] **`by_region` overflows on a tiny square or door.** `Ways::by_region` counts squares by a
   saturating cast and adds one, and doors in a `u32`, as `293b02e` fixed for cells: count them
-  as `Area::cells` does, and cap them.
+  as `Area::cells` does, and cap them. Fixed: more than 2³² squares, or doors along a side,
+  panic, saying how many (`ways::cut`).
 - [ ] **Posed parts are left out by boxes from before `write_mesh`.** `draw_part_posed` and the
   shadow maps' casters test a skinned part by its joints' boxes as loaded, where `draw_model`
   checks `Mesh::is_rewritten`.
@@ -149,7 +151,12 @@ The editor's plugins were left out. Items marked (checked) were confirmed by rea
 - [ ] **Smaller:** `RectMenu` sits under `Menu`'s doc comment in `wingine.d.luau`;
   `Model::joints` gives `""` for an unnamed joint, where the definitions say named;
   `rest_move`'s tolerance is absolute; a garment on more than 8 wearers a frame matches names
-  again each draw (`MATCHES_KEPT`); `Obstacles::walk` adds its crossings up in `f32`, which drifts
+  again each draw (`MATCHES_KEPT`).
+- [x] **Smaller, in wingine-nav:** `Obstacles::walk` adds its crossings up in `f32`, which drifts
   past its slack on fields thousands of cells across; `Bodies::near` with a negative radius
   panics listed by cell and answers listed by row; an `Area` whose `min` is past its `max`
-  underflows `Bodies` and `Obstacles`; `Ways::update` knows an index only by its version.
+  underflows `Bodies` and `Obstacles`; `Ways::update` knows an index only by its version. Fixed:
+  the walk sums in `f64` (100,000 cells across, it reached the way's end 98 cells early, and
+  asked none after); less than nothing, or not a number, has none near; such bounds and boxes
+  are refused; and an index has an identity, a clone's its own, by which `Ways` knows another
+  and makes its ways again whole.

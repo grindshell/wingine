@@ -17,9 +17,9 @@
 //!   grid would: for a cost by how many bodies there are, however big the plane is.
 //!
 //! It's 2D: a game on the ground of a 3D view gives its `x` and `z` as a [`Point`]'s `x` and
-//! `y`. It uses `f32` and only `+`, `-`, `*`, `/` and `sqrt`, keeps every list in order, and
-//! settles every tie by the lower id, so the same boxes and questions give the same answers on
-//! every platform, as a game that replays needs. It knows nothing of the engine, so a library's
+//! `y`. It uses `f32`, and `f64` where a sum along a way would drift, and only `+`, `-`, `*`,
+//! `/` and `sqrt`, keeps every list in order, and settles every tie by the lower id, so the same
+//! boxes and questions give the same answers on every platform, as a game that replays needs. It knows nothing of the engine, so a library's
 //! tests use it with no engine running.
 //!
 //! ```

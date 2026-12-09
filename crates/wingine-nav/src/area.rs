@@ -62,6 +62,13 @@ impl Area {
         }
     }
 
+    /// Whether its least corner is no further along either axis than its greatest, as
+    /// [`from_corners`](Self::from_corners) makes it: not if either is past the other, or isn't
+    /// a number.
+    pub(crate) fn is_box(self) -> bool {
+        self.min.x <= self.max.x && self.min.y <= self.max.y
+    }
+
     /// Whether `point` is in it, or on its edge.
     pub fn contains(self, point: Point) -> bool {
         point.x >= self.min.x
@@ -181,13 +188,25 @@ impl Area {
     /// How many square cells `cell` across `self` holds along each axis, `x` then `y`: as many
     /// as its spans hold and one more, as the last cell takes whatever lies past its start, which
     /// is how [`Obstacles`](crate::Obstacles) and [`Bodies`](crate::Bodies) place them. Panics,
-    /// saying how many, if there are more than 2³² together, as nothing could number them.
+    /// saying how many, if there are more than 2³² together, as nothing could number them; and if
+    /// it isn't finite, or its least corner is past its greatest, as it would hold none, and the
+    /// last cell of none be asked for.
     ///
     /// Each span is divided in `f32`, as the cells are placed in `f32`, so the count is the one
     /// they go by; it's added to and multiplied in `f64`, as a cell too small for the bounds
     /// gives more cells than a `usize` holds, which a cast to one saturates at its most rather
     /// than says.
     pub(crate) fn cells(self, cell: f32) -> (usize, usize) {
+        assert!(
+            [self.min, self.max]
+                .iter()
+                .all(|corner| corner.x.is_finite() && corner.y.is_finite()),
+            "the bounds must be finite: {self:?}"
+        );
+        assert!(
+            self.is_box(),
+            "the bounds' least corner is past their greatest: {self:?}"
+        );
         let [across, down] = [self.max.x - self.min.x, self.max.y - self.min.y]
             .map(|span| f64::from(span / cell) + 1.0);
         assert!(

@@ -10,15 +10,26 @@
 //! box, and so does a question about a way among so few boxes that walking the cells would cost
 //! more.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use crate::area::{Area, Point};
 
 /// Up to how many boxes a question about a way asks every box, as asking them costs less than
 /// walking the cells: measured by `benches/nav.rs`.
 const FEW: usize = 24;
 
+/// The next index's identity.
+static IDENTITIES: AtomicU64 = AtomicU64::new(0);
+
+fn identity() -> u64 {
+    IDENTITIES.fetch_add(1, Ordering::Relaxed)
+}
+
 /// Boxes on the plane, with their sides along the axes, indexed in square cells.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Obstacles {
+    /// No other index's, a clone's included.
+    identity: u64,
     bounds: Area,
     cell: f32,
     reach: f32,
@@ -38,6 +49,28 @@ pub struct Obstacles {
     version: u64,
 }
 
+impl Clone for Obstacles {
+    /// The same boxes, in the same cells, as an index of its own, whose
+    /// [`identity`](Obstacles::identity) is its own: the two may be changed apart.
+    fn clone(&self) -> Self {
+        Self {
+            identity: identity(),
+            bounds: self.bounds,
+            cell: self.cell,
+            reach: self.reach,
+            slack: self.slack,
+            columns: self.columns,
+            rows: self.rows,
+            areas: self.areas.clone(),
+            present: self.present.clone(),
+            live: self.live,
+            starts: self.starts.clone(),
+            items: self.items.clone(),
+            version: self.version,
+        }
+    }
+}
+
 impl Obstacles {
     /// An empty index over `bounds`, in square cells `cell` across, for questions about bodies
     /// that reach no further than `reach` from their middle.
@@ -45,7 +78,8 @@ impl Obstacles {
     /// # Panics
     ///
     /// If `cell` isn't more than 0, or `reach` is less than 0, or either isn't finite, or the
-    /// bounds hold more than 2³² cells.
+    /// bounds aren't finite, or their least corner is past their greatest, or they hold more than
+    /// 2³² cells.
     pub fn new(bounds: Area, cell: f32, reach: f32) -> Self {
         assert!(
             cell > 0.0 && cell.is_finite(),
@@ -64,6 +98,7 @@ impl Obstacles {
             .max(bounds.min.y.abs())
             .max(bounds.max.y.abs());
         Self {
+            identity: identity(),
             bounds,
             cell,
             reach,
@@ -100,9 +135,17 @@ impl Obstacles {
     }
 
     /// A number that changes as a box is added or removed, for what's made from the boxes to
-    /// know it's out of date.
+    /// know it's out of date. Another index may have the same: what's made from them knows the
+    /// index by its [`identity`](Self::identity) as well.
     pub fn version(&self) -> u64 {
         self.version
+    }
+
+    /// A number no other index in the process has, nor any clone of this one: with its
+    /// [`version`](Self::version), what's made from the boxes knows they're the ones it was made
+    /// from.
+    pub fn identity(&self) -> u64 {
+        self.identity
     }
 
     /// The box `id`, unless there's none or it's been removed.
@@ -124,7 +167,13 @@ impl Obstacles {
     }
 
     /// Adds a box. Returns its id: how many were added before it.
+    ///
+    /// # Panics
+    ///
+    /// If the box's least corner is past its greatest, or either isn't a number: the cells
+    /// would list it nowhere, and asking them and every box would differ.
     pub fn add(&mut self, area: Area) -> usize {
+        refuse_unless_box(area);
         let id = self.areas.len();
         self.areas.push(area);
         self.present.push(true);
@@ -135,13 +184,19 @@ impl Obstacles {
 
     /// Adds every box of `areas`, in order, sorting them into the cells once rather than once
     /// each, as adding them one at a time does. Returns their ids, in order.
+    ///
+    /// # Panics
+    ///
+    /// As [`add`](Self::add), having added none of them.
     pub fn extend(&mut self, areas: impl IntoIterator<Item = Area>) -> std::ops::Range<usize> {
         let first = self.areas.len();
-        for area in areas {
-            self.areas.push(area);
-            self.present.push(true);
-            self.live += 1;
+        self.areas.extend(areas);
+        if let Some(&area) = self.areas[first..].iter().find(|area| !area.is_box()) {
+            self.areas.truncate(first);
+            refuse_unless_box(area);
         }
+        self.present.resize(self.areas.len(), true);
+        self.live += self.areas.len() - first;
         self.reindex();
         first..self.areas.len()
     }
@@ -423,17 +478,20 @@ impl Obstacles {
         let (mut column, mut row) = (self.column(a.x), self.row(a.y));
         let (last_column, last_row) = (self.column(b.x), self.row(b.y));
         // Along each axis: which way the cells go, the share of the way at which it leaves the
-        // first, and how much more each cell after takes. Summed, rounding drifts by far less
-        // than the slack.
+        // first, and how much more each cell after takes. Summed in `f64`, rounding drifts by
+        // far less than the slack over as many cells as an index can number: in `f32`, a way
+        // 100,000 cells long reached the end of the way 98 cells early, and asked none after.
         let axis = |index: usize, origin: f32, from: f32, delta: f32| {
+            let (origin, from, delta) = (f64::from(origin), f64::from(from), f64::from(delta));
+            let cell = f64::from(self.cell);
             if delta > 0.0 {
-                let across = (origin + (index + 1) as f32 * self.cell - from) / delta;
-                (1, across, self.cell / delta)
+                let across = (origin + (index + 1) as f64 * cell - from) / delta;
+                (1, across, cell / delta)
             } else if delta < 0.0 {
-                let across = (origin + index as f32 * self.cell - from) / delta;
-                (-1, across, -self.cell / delta)
+                let across = (origin + index as f64 * cell - from) / delta;
+                (-1, across, -cell / delta)
             } else {
-                (0, f32::INFINITY, f32::INFINITY)
+                (0, f64::INFINITY, f64::INFINITY)
             }
         };
         let (step_x, mut across_x, each_x) = axis(column, self.bounds.min.x, a.x, way.x);
@@ -441,7 +499,7 @@ impl Obstacles {
         let mut enter = 0.0_f32;
         loop {
             let along_x = across_x <= across_y;
-            let mut exit = if along_x { across_x } else { across_y };
+            let leaves = if along_x { across_x } else { across_y };
             let next = if along_x {
                 column
                     .checked_add_signed(step_x)
@@ -452,10 +510,9 @@ impl Obstacles {
                     .filter(|&next| next < self.rows)
                     .map(|next| (column, next))
             };
-            let last = (column == last_column && row == last_row) || exit >= 1.0 || next.is_none();
-            if last {
-                exit = f32::INFINITY;
-            }
+            let last =
+                (column == last_column && row == last_row) || leaves >= 1.0 || next.is_none();
+            let exit = if last { f32::INFINITY } else { leaves as f32 };
             if !visit(row * self.columns + column, enter, exit) || last {
                 return;
             }
@@ -467,5 +524,45 @@ impl Obstacles {
             }
             enter = exit;
         }
+    }
+}
+
+fn refuse_unless_box(area: Area) {
+    assert!(
+        area.is_box(),
+        "a box's least corner is past its greatest: {area:?}"
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_way_100000_cells_long_leaves_each_where_it_does() {
+        // Along `x`, so it leaves column `k` where it reaches `k + 1`. Within a tenth of the
+        // slack, as a share of the way, of where it truly does: summing the crossings in `f32`
+        // drifted further than all of it.
+        let bounds = Area::from_corners(Point::ZERO, Point::new(100_000.0, 2.0));
+        let obstacles = Obstacles::new(bounds, 1.0, 0.0);
+        let (a, b) = (Point::new(0.25, 1.0), Point::new(99_999.75, 1.0));
+        let length = f64::from(b.x) - f64::from(a.x);
+        let margin = f64::from(obstacles.slack) / length;
+        let (mut cells, mut worst) = (0, 0.0_f64);
+        obstacles.walk(a, b, |cell, _, exit| {
+            let column = cell % obstacles.columns;
+            assert_eq!(column, cells, "the cells in order");
+            cells += 1;
+            if exit.is_finite() {
+                let truly = (column as f64 + 1.0 - f64::from(a.x)) / length;
+                worst = worst.max((f64::from(exit) - truly).abs());
+            }
+            true
+        });
+        assert_eq!(cells, 100_000);
+        assert!(
+            worst < margin / 10.0,
+            "{worst} off, where the slack is {margin}"
+        );
     }
 }

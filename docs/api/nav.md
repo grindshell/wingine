@@ -56,9 +56,12 @@ let wall = obstacles.add(Area::from_corners(Point::new(-10.0, -1.0), Point::new(
 `Obstacles::new(bounds, cell, reach)` is an empty index over `bounds`, in square cells `cell`
 across, for bodies that reach no further than `reach` from their middle. `add` returns a box's
 id, how many were added before it, and `extend(areas)` adds many at once, sorting them into the
-cells once, and returns their ids; `remove(id)` takes one out, and its id isn't given again.
-`area(id)`, `iter()` (every box and its id, by id), `len`, `bounds` and `reach` read it back, and
-`version()` changes with every box added or removed.
+cells once, and returns their ids; `remove(id)` takes one out, and its id isn't given again. A
+box, or the bounds, whose least corner is past its greatest is refused with a panic.
+`area(id)`, `iter()` (every box and its id, by id), `len`, `bounds` and `reach` read it back.
+`version()` changes with every box added or removed, and `identity()` is the index's own, which
+no other has, a clone included: what's made from the boxes knows by the two whether they're the
+ones it was made from.
 
 What a body asks of the boxes:
 
@@ -110,7 +113,8 @@ boxes no way is shorter than one along those joins.
   joined, however far round, are kept in groups, and it asks only which groups each end sees.
 - `update(obstacles)` makes the corners again once boxes have been added or removed, which
   `find` and `reachable` call first: so a box removed in the middle of a game opens its ways at
-  once, at the cost of making them all again.
+  once, at the cost of making them all again. Asked of another index, a clone included, it makes
+  them all again from that one's boxes and bounds.
 
 ### By region
 
@@ -133,7 +137,11 @@ length.
   only the squares it reaches and those across a side from them: made again in part, they're the
   ways made whole, to the bit.
 - `find` starts from the points of the start's square alone, and asks only those of the end's
-  whether they see the end, so a search goes about as far round as its way needs.
+  whether they see the end, so a search goes about as far round as its way needs. A body inside a
+  box walks out of it, as `first` passes over a box either end is inside, and the box may cover
+  its whole square, so from inside a box a search starts from the squares round it too.
+- There are at most 2³² squares, and doors along a side, as for the cells of an index: more
+  panics, saying how many.
 - A way is the shortest through the corners and the doors, which may be a little longer than the
   shortest of all, where it crosses a side away from a door, or a little shorter, a door standing
   only the radius off a box where a corner stands the clearance further. `Way::toward` heads past
@@ -182,7 +190,7 @@ its bodies move. `len`, `is_empty`, `bounds` and `cell` read it back.
 `centre`, **cell by cell, row by row, and within a cell by index: the bodies, and the order, a
 uniform grid of the same bounds and cells would give.** A game that sums what its bodies do to
 each other in that order, as pushing apart does, can move a grid of its own onto it and play the
-same, to the bit.
+same, to the bit. A radius less than 0, or one that isn't a number, has none within it.
 
 It lists the bodies one of two ways at each `build`, whichever costs less for its bounds and so
 many bodies, and answers the same either way:
@@ -198,9 +206,9 @@ many bodies, and answers the same either way:
 
 ## The same on every platform
 
-The crate uses `f32` and only `+`, `-`, `*`, `/` and `sqrt`, keeps every list in order, and
-settles every tie by the lower id or corner, so the same boxes and questions give the same answers
-on every platform, as a game that replays needs. A test pins the ways found over seeded fields to
+The crate uses `f32`, and `f64` where a sum along a way would drift, and only `+`, `-`, `*`, `/`
+and `sqrt`, keeps every list in order, and settles every tie by the lower id or corner, so the
+same boxes and questions give the same answers on every platform, as a game that replays needs. A test pins the ways found over seeded fields to
 one number, the same on Windows and Linux, and another the ways by region.
 
 ## What it costs

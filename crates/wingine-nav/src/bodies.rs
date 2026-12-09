@@ -55,8 +55,8 @@ impl Bodies {
     ///
     /// # Panics
     ///
-    /// If `cell` isn't more than 0, or either isn't finite, or the bounds hold more than 2³²
-    /// cells.
+    /// If `cell` isn't more than 0, or either isn't finite, or the bounds' least corner is past
+    /// their greatest, or they hold more than 2³² cells.
     pub fn new(bounds: Area, cell: f32) -> Self {
         let mut bodies = Self {
             bounds,
@@ -84,12 +84,6 @@ impl Bodies {
         assert!(
             cell > 0.0 && cell.is_finite(),
             "a cell must be wider than 0, not {cell}"
-        );
-        assert!(
-            [bounds.min, bounds.max]
-                .iter()
-                .all(|corner| corner.x.is_finite() && corner.y.is_finite()),
-            "the bounds must be finite: {bounds:?}"
         );
         let (columns, rows) = bounds.cells(cell);
         self.bounds = bounds;
@@ -189,9 +183,10 @@ impl Bodies {
 
     /// Calls `visit` with the index of each body in a cell within `radius` of `centre`: cell by
     /// cell, row by row, and within a cell by index, as a uniform grid would. The caller checks
-    /// how far each is.
+    /// how far each is. None within a radius less than 0, or one that isn't a number.
     pub fn near(&self, centre: Point, radius: f32, mut visit: impl FnMut(usize)) {
-        if self.count == 0 {
+        // Less than nothing would have its least cell past its greatest, a run backwards.
+        if self.count == 0 || radius < 0.0 || radius.is_nan() {
             return;
         }
         let (low_column, low_row) =
@@ -314,6 +309,49 @@ mod tests {
         assert!(by(1_600.0, 170_000));
         // With none, by row, which has no list of cells to clear.
         assert!(!by(10.0, 0));
+    }
+
+    #[test]
+    fn finds_nothing_within_less_than_nothing_listed_either_way() {
+        // Five bodies are few for the cells, and listed by row; fifty are many, by cell. Along
+        // the first row, one in the first cell and the rest by the middle.
+        for count in [5, 50] {
+            let points: Vec<Point> = (0..count)
+                .map(|index| {
+                    let x = if index == 0 {
+                        -20.0
+                    } else {
+                        (index % 10) as f32 - 5.0
+                    };
+                    Point::new(x, -19.0)
+                })
+                .collect();
+            let mut bodies = Bodies::new(bounds(), 2.0);
+            bodies.build(&points);
+            assert_eq!(bodies.by_cell, count == 50);
+            // Past the bounds, where the rows above and below are both the first, and within a
+            // cell; and what isn't a number, which places a cell's corners in the first.
+            for (centre, radius) in [
+                (Point::new(0.0, -500.0), -5.0),
+                (Point::ZERO, -0.5),
+                (Point::new(-20.0, -19.0), f32::NAN),
+            ] {
+                bodies.near(centre, radius, |index| {
+                    panic!("{index} within {radius} of {centre:?}")
+                });
+            }
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "past")]
+    fn refuses_bounds_turned_inside_out() {
+        // Which counted no cells, and the first body then placed in the last of none.
+        let bounds = Area {
+            min: Point::new(20.0, -20.0),
+            max: Point::new(-20.0, 20.0),
+        };
+        Bodies::new(bounds, 2.0);
     }
 
     #[test]
