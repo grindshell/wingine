@@ -313,30 +313,22 @@ fn add_methods(methods: &mut Methods<'_, '_>, lent: &Lent, folder: &Path) {
                 ));
             }
             let presses = lua.create_table()?;
-            if !ui.ctx().text_edit_focused() {
-                ui.input(|input| -> mlua::Result<()> {
-                    if !input.focused || input.events.contains(&egui::Event::WindowFocused(false)) {
-                        return Ok(());
-                    }
-                    for event in &input.events {
-                        if let egui::Event::Key {
-                            key,
-                            pressed: true,
-                            repeat: false,
-                            modifiers,
-                            ..
-                        } = event
-                        {
-                            let entry = lua.create_table_with_capacity(0, 4)?;
-                            entry.raw_set("key", key.name())?;
-                            entry.raw_set("ctrl", modifiers.ctrl)?;
-                            entry.raw_set("alt", modifiers.alt)?;
-                            entry.raw_set("shift", modifiers.shift)?;
-                            presses.raw_push(entry)?;
-                        }
-                    }
-                    Ok(())
-                })?;
+            // A window that lost focus in the frame drops what was pressed before.
+            let blurred = ui.input(|input| {
+                !input.focused || input.events.contains(&egui::Event::WindowFocused(false))
+            });
+            if blurred {
+                return Ok(presses);
+            }
+            // The keys that reached the game, as its input heard them, not egui's events.
+            let pressed = lent.context(|ctx| ctx.gui.key_presses().to_vec())?;
+            for press in pressed {
+                let entry = lua.create_table_with_capacity(0, 4)?;
+                entry.raw_set("key", press.key.name())?;
+                entry.raw_set("ctrl", press.ctrl)?;
+                entry.raw_set("alt", press.alt)?;
+                entry.raw_set("shift", press.shift)?;
+                presses.raw_push(entry)?;
             }
             Ok(presses)
         }

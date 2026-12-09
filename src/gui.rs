@@ -87,6 +87,21 @@ pub(crate) struct Gui {
     pub game_has_gui: bool,
     /// Whether the last pass had nothing to show, so passes can stop until there's something.
     idle: bool,
+    /// The keys pressed for the next pass that reached the game, in the order pressed.
+    presses: Vec<KeyPress>,
+    /// Those of the pass running.
+    pass_presses: Vec<KeyPress>,
+}
+
+/// A key pressed that reached the game, not repeated, for a Luau game's shortcuts: by egui's
+/// name for what it types on the player's layout, or else for where it is, and the modifiers held
+/// as it was pressed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct KeyPress {
+    pub key: egui::Key,
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
 }
 
 impl Gui {
@@ -112,7 +127,38 @@ impl Gui {
             overlay: Overlay::default(),
             game_has_gui: true,
             idle: false,
+            presses: Vec::new(),
+            pass_presses: Vec::new(),
         }
+    }
+
+    /// Notes a press of a key that reached the game, for the next pass's
+    /// [`key_presses`](Self::key_presses). The window and simulations note each as the game's
+    /// input hears it, rather than the pass reading egui's events, since egui's are the keys it
+    /// hears: a window's turns Ctrl+C, X and V into copying, cutting and pasting, with no key, and
+    /// a text field that loses focus in the pass, or one that Escape took it from as the pass
+    /// began, has heard the key that did it, which the game didn't.
+    pub fn press_key(&mut self, press: KeyPress) {
+        self.presses.push(press);
+    }
+
+    /// The keys pressed for the pass running that reached the game, in the order pressed: none a
+    /// text field or other widget with keyboard focus took.
+    pub fn key_presses(&self) -> &[KeyPress] {
+        &self.pass_presses
+    }
+
+    /// Takes the presses noted for the next pass, to keep them from a pass laid out again without
+    /// its input, as a simulation's for a screenshot, and give them back after with
+    /// [`keep_presses`](Self::keep_presses).
+    pub fn set_presses_aside(&mut self) -> Vec<KeyPress> {
+        mem::take(&mut self.presses)
+    }
+
+    /// Gives back the presses [`set_presses_aside`](Self::set_presses_aside) took, for the next
+    /// pass.
+    pub fn keep_presses(&mut self, presses: Vec<KeyPress>) {
+        self.presses = presses;
     }
 
     /// Renders the same pixels on any GPU, as screenshot tests want: without dithering, which
@@ -353,6 +399,10 @@ pub(crate) fn run_pass(ctx: &mut Context, game: &mut impl Game) {
     }
     overlay.frames.push_back(ctx.frame_stats.frame);
     let input = mem::take(&mut ctx.gui.input);
+    // A pass skipped has its presses dropped with its input.
+    let gui = &mut ctx.gui;
+    gui.pass_presses.clear();
+    mem::swap(&mut gui.presses, &mut gui.pass_presses);
     let idle = !ctx.gui.game_has_gui && !ctx.gui.overlay.shown;
     if idle && ctx.gui.idle {
         return;
@@ -740,7 +790,7 @@ fn pointer_button(button: MouseButton) -> Option<egui::PointerButton> {
 }
 
 /// egui's name for `key`, if it has one. egui has none for modifiers.
-fn egui_key(key: Key) -> Option<egui::Key> {
+pub(crate) fn egui_key(key: Key) -> Option<egui::Key> {
     use egui::Key as E;
     let key = match key {
         Key::A => E::A,

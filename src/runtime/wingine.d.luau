@@ -1686,9 +1686,10 @@ declare extern type Ui with
     function available_size(self): (number, number)
     --- Returns the preferred logical key name for a saved name or alias, or nil if unknown.
     function key_name(self, name: string): string?
-    --- Logical keys pressed this GUI pass, in event order, with modifiers as each was pressed.
-    --- Skips repeats, keys typed in a focused text field and passes that lost window focus.
-    --- Only available to games.
+    --- The keys pressed since the last pass that reached the game, the keys `input` hears, in the
+    --- order pressed, named for what they type, with modifiers as each was pressed. Skips
+    --- repeats, keys the interface took, as a focused text field does, and passes that lost
+    --- window focus. Only available to games.
     function key_presses(self): { { key: string, ctrl: boolean, alt: boolean, shift: boolean } }
 end
 

@@ -1118,6 +1118,24 @@ impl<G: Game> State<G> {
                         self.ctx.input.key_down(key);
                     }
                 }
+                // For a Luau game's shortcuts: what the key types on the player's layout, as
+                // egui names it, or else where it is, as egui does.
+                #[cfg(feature = "egui")]
+                if !event.repeat {
+                    let typed = match &event.logical_key {
+                        keyboard::Key::Character(typed) => egui::Key::from_name(typed),
+                        _ => None,
+                    };
+                    if let Some(name) = typed.or_else(|| key.and_then(crate::gui::egui_key)) {
+                        let modifiers = self.modifiers;
+                        self.ctx.gui.press_key(crate::gui::KeyPress {
+                            key: name,
+                            ctrl: modifiers.control_key(),
+                            alt: modifiers.alt_key(),
+                            shift: modifiers.shift_key(),
+                        });
+                    }
+                }
                 // Keys with Control (but not Alt, as AltGr is on Windows) or Command make
                 // shortcuts, which on some systems type their letter too.
                 let modifiers = self.modifiers;

@@ -42,10 +42,13 @@ typed into a text field, doesn't reach [`input`](input.md); the rest does, as us
 the interface only while one of its widgets has keyboard focus, moving it to the next, so a game
 can use Tab for itself while its interface shows.
 
-For a game's keyboard shortcuts, `ui:key_presses()` returns the interface's logical key presses
-in event order. Each has a `key` name (such as `"F1"` or `"A"`) and boolean `ctrl`, `alt` and
-`shift` fields from that event. Holding a key contributes only its first press. The list is empty
-while a text field has focus or when the window loses focus. Editor plugins cannot read this list.
+For a game's keyboard shortcuts, `ui:key_presses()` returns the keys pressed since the last pass
+that reached the game, the keys [`input`](input.md) hears, in the order pressed. Each has a `key`
+name for what it types on the player's layout (such as `"F1"` or `"A"`) and boolean `ctrl`, `alt`
+and `shift` fields, held or not as it was pressed. Holding a key contributes only its first press.
+Keys the interface takes aren't among them, as those typed into a text field with focus, the Enter
+or Escape that takes its focus away included; Ctrl+C, X and V are, and Tab while no widget has
+focus. The list is empty when the window loses focus. Editor plugins cannot read this list.
 `ui:key_name(name)` resolves a saved name or alias to the spelling used by `key_presses`.
 For example `Digit1` gives `1`. An unknown name gives nil.
 

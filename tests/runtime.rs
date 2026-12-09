@@ -8417,6 +8417,34 @@ mod gui {
     }
 
     #[test]
+    fn shortcut_presses_are_the_keys_the_game_hears() {
+        // Read after the field, which gives up its focus in the pass that hears Enter.
+        let mut sim = interface(
+            "gui_shortcut_heard",
+            "name = ''; heard = {}",
+            "ui:panel('top', function(bar) name = bar:text_input(name, 'Name') end)
+             for _, press in ui:key_presses() do table.insert(heard, press.key) end",
+        );
+        let heard = |sim: &mut Simulation<LuauGame>| sim.eval::<String>("table.concat(heard, ' ')");
+        sim.click_gui("Name");
+        sim.tap(Key::Enter);
+        sim.step();
+        assert_eq!(heard(&mut sim), "", "the field took Enter");
+        sim.click_gui("Name");
+        sim.tap(Key::Escape);
+        sim.step();
+        assert_eq!(heard(&mut sim), "", "the field took Escape");
+        // With no widget focused they're the game's, as Tab is, and Ctrl+C.
+        sim.tap(Key::Enter);
+        sim.tap(Key::Tab);
+        sim.key_down(Key::LeftControl);
+        sim.tap(Key::C);
+        sim.key_up(Key::LeftControl);
+        sim.step();
+        assert_eq!(heard(&mut sim), "Enter Tab C");
+    }
+
+    #[test]
     fn a_zoomed_themed_canvas_still_matches_its_widget_and_pointer() {
         let mut sim = interface(
             "gui_theme_scale",
