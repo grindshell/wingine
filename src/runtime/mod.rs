@@ -208,12 +208,14 @@
 //!   would, placed in the model, and the model placed by `position` and `options` as a mesh is,
 //!   all multiplied by `options.tint`, casting shadows or not by `options.casts_shadow`, and
 //!   blended by `options.blend`, each part ordered by where it is. Its parts show their own
-//!   sprites, so `options.sprite` is an error. A part out of sight is left out. Set
+//!   sprites and give off their materials' emission, so `options.sprite` and
+//!   `options.emission` are errors. A part out of sight is left out. Set
 //!   `options.pose` to a pose from `model:new_pose()` to draw it animated.
 //! - `graphics.draw_model_part(part, position, options)` draws a single entry of
 //!   `model:parts()` with those same options. `options.color` replaces the material color
 //!   before tinting. A garment drawn with its wearer's pose follows matching node names.
-//!   Check its `model:joints()` against the wearer's `model:has_node(name)` and check
+//!   Check its `model:joints()`, which leaves out unnamed joints, against the wearer's
+//!   `model:has_node(name)` and check
 //!   `part:has_binding()` to see whether a pose can move that part.
 //!   `part:hit_posed(pose, origin, direction)` intersects a model-space ray with its posed boxes.
 //! - `graphics.draw_billboard(sprite, position, tint, width, height)` draws a sprite standing
@@ -511,7 +513,8 @@
 //!
 //! - Containers: `ui:window(title or { title, x, y, width, height, resizable, collapsible }, fn)`,
 //!   `ui:panel(side or { side, id, size, resizable }, fn)`,
-//!   `ui:area({ id, x, y, width, height, fill }, fn)`, `ui:horizontal(fn)`, `ui:vertical(fn)`,
+//!   `ui:area({ id, x, y, width, height, fill }, fn)`, over panels and under every window,
+//!   pressed or not, `ui:horizontal(fn)`, `ui:vertical(fn)`,
 //!   `ui:group(fn)`, `ui:collapsing(title, fn)`, `ui:scroll(fn)` or
 //!   `ui:scroll({ height, min_height, stick_to_bottom }, fn)`, `ui:grid(name or { name, columns }, fn)` with
 //!   `ui:end_row()`, whose last column has the rest of each row once it knows its `columns`,

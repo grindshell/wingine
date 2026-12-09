@@ -912,11 +912,15 @@ impl MeshOptions {
                 "model drawing takes no sprite: a model's parts show their own",
             ));
         }
-        let pose = match table {
-            Some(table) => table.get("pose")?,
-            None => None,
+        let Some(table) = table else {
+            return Ok((options, None));
         };
-        Ok((options, pose))
+        if !table.get::<mlua::Value>("emission")?.is_nil() {
+            return Err(mlua::Error::runtime(
+                "model drawing takes no emission: a model's parts give off their materials'",
+            ));
+        }
+        Ok((options, table.get("pose")?))
     }
 
     fn draw(

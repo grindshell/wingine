@@ -215,15 +215,22 @@ any of `color`, `range`, `energy`, `shadows`, `bounds`, and for a spot light, `c
 node's, and with its `bounds` in its parent's coordinates. See [`node:light`](scene.md#nodelight)
 and [`node:set_light`](scene.md#nodeset_light).
 
+### `DrawOptions3d`
+
+How [`graphics.draw_mesh`](graphics.md#graphicsdraw_mesh) and
+[`graphics.draw_model`](graphics.md#graphicsdraw_model) place, color and light what they draw:
+`yaw`, `pitch`, `roll`, `scale`, `tint`, `casts_shadow`, `glow` and `blend`.
+
 ### `MeshOptions`
 
-How [`graphics.draw_mesh`](graphics.md#graphicsdraw_mesh) places and colors a mesh.
-Fields are `yaw`, `pitch`, `roll`, `scale`, `sprite`, `tint`, `casts_shadow`, `glow` and `blend`.
+How [`graphics.draw_mesh`](graphics.md#graphicsdraw_mesh) places and colors a mesh: the
+`DrawOptions3d`, and `sprite` and `emission`.
 
 ### `ModelOptions` and `ModelPartOptions`
 
-[`graphics.draw_model`](graphics.md#graphicsdraw_model) uses the mesh options except
-`sprite`, and accepts an optional animation `pose`.
+[`graphics.draw_model`](graphics.md#graphicsdraw_model) uses the `DrawOptions3d`, but neither
+`sprite` nor `emission`, since a model's parts have their own, and accepts an optional animation
+`pose`.
 [`graphics.draw_model_part`](graphics.md#graphicsdraw_model_part) also takes
 `color` to replace the part's material base color.
 

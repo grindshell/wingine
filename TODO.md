@@ -137,21 +137,26 @@ The editor's plugins were left out. Items marked (checked) were confirmed by rea
 - [ ] **Posed parts are left out by boxes from before `write_mesh`.** `draw_part_posed` and the
   shadow maps' casters test a skinned part by its joints' boxes as loaded, where `draw_model`
   checks `Mesh::is_rewritten`.
-- [ ] **`ui:area` rises over windows when pressed.** It's an interactable `Order::Middle` layer,
-  which egui moves to the top: a bar clicked under a dragged window comes over it.
-- [ ] **`emission` is declared where it does nothing.** It's in `MeshOptions` in
+- [x] **`ui:area` rises over windows when pressed.** It's an interactable `Order::Middle` layer,
+  which egui moves to the top: a bar clicked under a dragged window comes over it. Fixed: it's
+  on the background's order, over the panels and under every window; it came over them even
+  unpressed, as egui raises a layer it first shows.
+- [x] **`emission` is declared where it does nothing.** It's in `MeshOptions` in
   `wingine.d.luau`, which `ModelOptions` and `ModelPartOptions` take, so luau-lsp passes it on
-  `draw_model` and `draw_model_part`, which ignore it.
+  `draw_model` and `draw_model_part`, which ignore it. Fixed: they share `DrawOptions3d`, which
+  `MeshOptions` adds `sprite` and `emission` to, and a model's draws refuse `emission` as they
+  refuse `sprite`.
 - [ ] **Skinned normals turn by the joints' transform, not its inverse transpose** (`vs_posed`,
   `mesh.wgsl`), so a joint scaled unevenly lights wrongly.
 - [ ] **A view of only sky still renders its lights' shadow maps**, and its `FrameStats` say no
   lights or maps while `shadow_meshes` counts some (`view_uniform`, `Canvas::light_counts`).
 - [ ] **A mesh both skinned and not** is moved by `model_file::rest_move` for its skin, and its
   unskinned part corrected by `back`, which posed draws and `posed_boxes` don't apply.
-- [ ] **Smaller:** `RectMenu` sits under `Menu`'s doc comment in `wingine.d.luau`;
-  `Model::joints` gives `""` for an unnamed joint, where the definitions say named;
-  `rest_move`'s tolerance is absolute; a garment on more than 8 wearers a frame matches names
-  again each draw (`MATCHES_KEPT`).
+- [x] **Smaller, in the definitions:** `RectMenu` sits under `Menu`'s doc comment in
+  `wingine.d.luau`; `Model::joints` gives `""` for an unnamed joint, where the definitions say
+  named. Fixed: each has its own, and unnamed joints are left out.
+- [ ] **Smaller:** `rest_move`'s tolerance is absolute; a garment on more than 8 wearers a frame
+  matches names again each draw (`MATCHES_KEPT`).
 - [x] **Smaller, in wingine-nav:** `Obstacles::walk` adds its crossings up in `f32`, which drifts
   past its slack on fields thousands of cells across; `Bodies::near` with a negative radius
   panics listed by cell and answers listed by row; an `Area` whose `min` is past its `max`

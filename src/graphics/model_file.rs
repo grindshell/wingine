@@ -1648,6 +1648,20 @@ mod tests {
     const WEIGHTS: [f32; 12] = [1.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.25, 0.75, 0.0, 0.0];
 
     #[test]
+    fn a_models_joints_are_those_named() {
+        // The upper joint unnamed, which no other skeleton could name, so a garment's check that
+        // its wearer has the joints it needs passes over it, rather than asking for "".
+        let json = sleeve(&FOLLOWED, &WEIGHTS, "").replace(r#""name":"upper","#, "");
+        let folder = TemporaryFolder::new();
+        std::fs::create_dir_all(folder.path()).unwrap();
+        let path = folder.path().join("sleeve.gltf");
+        std::fs::write(&path, json).unwrap();
+        let mut headless = crate::headless::Headless::new().expect("a GPU adapter is available");
+        let model = headless.context().load_model(&path).unwrap();
+        assert_eq!(model.joints(), ["lower"]);
+    }
+
+    #[test]
     fn skins_are_read_with_the_nodes_they_follow_and_each_vertexs_joints() {
         let model = read_str(&sleeve(&FOLLOWED, &WEIGHTS, "")).unwrap();
         // Every node the scene reaches, named or not, parents first.

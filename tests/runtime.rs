@@ -5387,6 +5387,9 @@ fn luau_games_load_and_draw_models() {
                     _, missing = pcall(wg.graphics.load_model, 'models/none.glb')
                     local texture = wg.graphics.load_sprite_sheet('models/crate.png', 12, 12):sprite(0, 0)
                     _, with_sprite = pcall(wg.graphics.draw_model, box, vector.zero, {{ sprite = texture }})
+                    local glowing = {{ emission = '#ffffff' }}
+                    _, with_emission = pcall(wg.graphics.draw_model, box, vector.zero, glowing)
+                    _, part_with_emission = pcall(wg.graphics.draw_model_part, box:parts()[1], vector.zero, glowing)
                     seen = {{}}
                     function update()
                         table.insert(seen, wg.graphics.frame_stats())
@@ -5436,6 +5439,11 @@ fn luau_games_load_and_draw_models() {
     assert!(missing.contains("none.glb"), "{missing}");
     let with_sprite: String = simulation.eval("tostring(with_sprite)");
     assert!(with_sprite.contains("no sprite"), "{with_sprite}");
+    // Nor emission, which only `draw_mesh` adds: parts give off their materials'.
+    for name in ["with_emission", "part_with_emission"] {
+        let error: String = simulation.eval(&format!("tostring({name})"));
+        assert!(error.contains("no emission"), "{name}: {error}");
+    }
 
     // Gone from disk, it loads all the same.
     fs::remove_file(folder.join("models/crate.glb")).unwrap();
@@ -9650,6 +9658,38 @@ mod gui {
         let frame = sim.screenshot().unwrap();
         assert_eq!(frame.pixel(240, 295), red);
         assert!(sim.gui_rect("Over the game").is_some());
+    }
+
+    #[test]
+    fn an_area_stays_under_windows_when_pressed() {
+        // A window over the right of a red area, as a dragged tool window might be: pressing the
+        // area leaves it under the window, as a panel stays.
+        let mut sim = interface(
+            "gui_area_under_window",
+            "clicks = 0",
+            "ui:window({ title = 'Tools', x = 150, y = 0, width = 200, resizable = false },
+                 function(tools) for _, row in { 'a', 'b', 'c', 'd', 'e' } do tools:label(row) end end)
+             ui:area({ id = 'bar', x = 0, y = 40, width = 250, height = 60, fill = '#ff0000' },
+                 function(bar) if bar:button('Choose') then clicks += 1 end end)",
+        );
+        // Windows fade in.
+        sim.run_frames(10);
+        let tools = sim.gui_rect("Tools").unwrap();
+        assert!(tools.x < 230.0 && tools.y + tools.h > 70.0, "{tools:?}");
+        let red = [255, 0, 0, 255];
+        let check = |sim: &mut Simulation<LuauGame>, when: &str| {
+            let frame = sim.screenshot().unwrap();
+            // Where the window is over the area, where it's alone, and where the area is alone.
+            let [over, window, area] =
+                [(230, 70), (330, 70), (100, 70)].map(|(x, y)| frame.pixel(x, y));
+            assert_eq!(area, red, "{when}");
+            assert_eq!(over, window, "{when}, the area came over the window");
+        };
+        check(&mut sim, "shown");
+        sim.click_gui("Choose");
+        sim.run_frames(2);
+        assert_eq!(sim.eval::<u32>("clicks"), 1);
+        check(&mut sim, "pressed");
     }
 
     #[test]

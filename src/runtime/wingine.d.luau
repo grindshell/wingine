@@ -448,9 +448,9 @@ export type Text3dOptions = {
     glow: Color?,
 }
 
---- How `graphics.draw_mesh` places and colors a mesh: scaled, rolled, pitched and turned, in that
---- order, about its origin.
-export type MeshOptions = {
+--- How `graphics.draw_mesh` and `graphics.draw_model` place, color and light what they draw:
+--- scaled, rolled, pitched and turned, in that order, about its origin.
+export type DrawOptions3d = {
     --- Radians to turn about `y`, counter-clockwise seen from above.
     yaw: number?,
     --- Radians to turn about `x`, counter-clockwise seen from `+x`.
@@ -459,26 +459,30 @@ export type MeshOptions = {
     roll: number?,
     --- A scale along every axis, or a vector of one for each.
     scale: (number | vector)?,
-    --- The sprite the mesh shows. By default, none: white.
-    sprite: Sprite?,
-    --- A color the mesh's colors are multiplied by. By default, white.
+    --- A color its colors are multiplied by. By default, white.
     tint: Color?,
     --- Whether it shades what's behind it from lights with `shadows`. By default, `true`.
     casts_shadow: boolean?,
     --- How much of its own colors it shows whatever lights it, as full light would show them at
     --- white. By default, black: none. A model's parts give off their file's emission besides.
     glow: Color?,
-    --- RGB light added by `draw_mesh` independently of its tint. Defaults to black.
-    --- Model parts use their materials' emission.
-    emission: Color?,
     --- How it blends with what's behind it, as see-through as its colors say: drawn after the
     --- view's opaque meshes, the farthest of those blended `"normal"` first, showing both its
     --- sides and casting no shadow. By default, none: it's opaque.
     blend: Blend?,
 }
 
---- Placement and lighting as for a mesh. Model parts always use their own sprites.
-export type ModelOptions = MeshOptions & {
+--- How `graphics.draw_mesh` places, colors and lights a mesh, and what it shows.
+export type MeshOptions = DrawOptions3d & {
+    --- The sprite the mesh shows. By default, none: white.
+    sprite: Sprite?,
+    --- RGB light added by `draw_mesh` independently of its tint. Defaults to black.
+    emission: Color?,
+}
+
+--- Placement and lighting as for a mesh. A model's parts show their own sprites and give off their
+--- materials' emission, so it takes neither.
+export type ModelOptions = DrawOptions3d & {
     --- Bends the model by this pose. By default it is drawn as modelled.
     pose: Pose?,
 }
@@ -963,7 +967,8 @@ declare extern type Model with
     function bounds(self, pose: Pose?): (vector?, vector?)
     --- Returns the drawable primitives in file order. Cache this list for repeated draws.
     function parts(self): { ModelPart }
-    --- Returns the named skin joints used by the model's parts.
+    --- Returns the names of the skin joints the model's parts follow, each once: an unnamed one,
+    --- which no other model could name, isn't among them.
     function joints(self): { string }
     --- Whether the scene contains a node with this name, including nodes without meshes.
     function has_node(self, name: string): boolean
@@ -1560,9 +1565,9 @@ declare extern type PhysicsWorld3d with
     function inside(self, sensor: SceneNode): { SceneNode }
 end
 
---- A selection among a node's items, its children or the nodes inside it with a tag, those shown,
---- from `ui.menu`. Items are numbered from 1 in order, and found again each call, so they may come
---- and go; the selection stays on its item while it's there, and on one that can be picked.
+--- A selection among rectangles a game draws itself, from `ui.new_menu`, chosen as a menu over a
+--- scene's nodes is, by the same actions and the mouse. Its items are whatever each update says
+--- they are, numbered from 1 in order.
 declare extern type RectMenu with
     --- Takes the player's input for this update, among `items` as they are now, and returns what
     --- they did, if anything, and to which item, as `Menu`'s does. With `clip`, the mouse selects
@@ -1575,6 +1580,9 @@ declare extern type RectMenu with
     function select(self, item: number?): ()
 end
 
+--- A selection among a node's items, its children or the nodes inside it with a tag, those shown,
+--- from `ui.menu`. Items are numbered from 1 in order, and found again each call, so they may come
+--- and go; the selection stays on its item while it's there, and on one that can be picked.
 declare extern type Menu with
     --- Takes the player's input, in `update`, and returns what they did, if anything, and to
     --- which item: `"moved"` the selection to it, by an action or the mouse moving onto it,

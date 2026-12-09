@@ -178,7 +178,8 @@ end)
 ```
 
 Nothing can drag or resize it, and what doesn't fit in it is cut off at its edge. It shows from
-the first frame it is laid out in, whole at once rather than fading in, as a panel does.
+the first frame it is laid out in, whole at once rather than fading in, as a panel does. Like a
+panel, it stays under every window, even when pressed, but it's over the panels.
 
 ### `ui:horizontal`, `ui:vertical`
 

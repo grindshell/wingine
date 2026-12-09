@@ -195,8 +195,9 @@ impl Gui {
         }
         match self.egui.layer_id_at(pos) {
             None => false,
-            // Panels are on the background, and the space they leave is the game's.
-            Some(layer) if layer.order == egui::Order::Background => {
+            // Panels are on the background, and the space they leave is the game's. Other layers
+            // of the background's order, as Luau's areas, are over it, and theirs alone.
+            Some(layer) if layer == egui::LayerId::background() => {
                 !self.free_rect.is_some_and(|rect| rect.contains(pos))
             }
             Some(_) => true,

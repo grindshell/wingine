@@ -1582,12 +1582,12 @@ wg.graphics.draw_model(model: Model, position: vector, options: ModelOptions?)
 
 Draws each part of a [model](#models) in the 3D view begun last, as
 [`draw_mesh`](#graphicsdraw_mesh) would, each placed where the model file puts it, and the whole
-model placed by `position` and `options` as a mesh is. Its parts show their own sprites, so
-`options.sprite` is an error, `options.tint` multiplies all their colors,
+model placed by `position` and `options` as a mesh is. Its parts show their own sprites and give
+off their file's materials' emission, whatever `options` say, so `options.sprite` and
+`options.emission` are errors. `options.tint` multiplies all their colors,
 `options.casts_shadow` is whether all of them cast shadows, `options.glow` how much of their
 own colors all of them show whatever lights them, and `options.blend` how all of them blend, each
-part ordered by where it is. Parts whose file's materials emit give that off besides, whatever
-`options` say. Each part is a draw call of its own, unless it's
+part ordered by where it is. Each part is a draw call of its own, unless it's
 [out of sight](#whats-out-of-sight). Pass a [pose](#models) as `options.pose` to draw
 the whole model in that pose. Omit it for the model's rest position.
 
@@ -1910,7 +1910,8 @@ pose:turn("forearm.L", across, math.pi / 2)
 
 A garment in a separate file can use its wearer's pose. The engine matches joints by
 name and keeps unmatched joints at rest. To check the fit before drawing a garment,
-look up each name from `garment:joints()` with `body:has_node(name)`. A skinned mesh bends with the joints its
+look up each name from `garment:joints()` with `body:has_node(name)`. An unnamed joint, which
+no other file could name, isn't among them, and stays at rest on any other model's pose. A skinned mesh bends with the joints its
 vertices are weighted to. Other meshes move with their placing node.
 
 ```lua

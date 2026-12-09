@@ -662,12 +662,15 @@ fn add_containers(methods: &mut Methods<'_, '_>) {
         // doesn't fit is cut off rather than growing it, so the pointer beyond it stays the game's.
         // It shows at once, as a panel does, rather than fading in as a popup, and from the first
         // frame it is laid out in: its size is known, so egui is told it rather than spending
-        // that frame measuring it unseen.
+        // that frame measuring it unseen. It's among the panels, over them but under every
+        // window, as egui moves a layer shown or pressed to the top of those of its order: among
+        // windows', it came over them.
         let margin = egui::Frame::side_top_panel(ui.style()).total_margin();
         let area_id = egui::Id::unique(format!("area {id}"));
         let ctx = ui.ctx();
+        let order = egui::Order::Background;
         if egui::AreaState::load(ctx, area_id).is_none() {
-            let layer = egui::LayerId::new(egui::Order::Middle, area_id);
+            let layer = egui::LayerId::new(order, area_id);
             let state = egui::AreaState {
                 pivot_pos: Some(rect.min),
                 size: Some(rect.size()),
@@ -676,6 +679,7 @@ fn add_containers(methods: &mut Methods<'_, '_>) {
             ctx.memory_mut(|memory| memory.areas_mut().set_state(layer, state));
         }
         egui::Area::new(area_id)
+            .order(order)
             .fixed_pos(rect.min)
             .constrain(false)
             .fade_in(false)

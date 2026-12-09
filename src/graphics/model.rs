@@ -185,7 +185,8 @@ impl Model {
     /// come to them. A pose of another model's skeleton moves the joints that skeleton has
     /// nodes named as, and leaves the rest where this model's file has them: so a game that
     /// draws it on another's pose, a garment on its wearer, checks the wearer's
-    /// [skeleton](Model::skeleton) [has](Skeleton::find) them all.
+    /// [skeleton](Model::skeleton) [has](Skeleton::find) them all. An unnamed joint isn't
+    /// among them, as no other skeleton could name it.
     pub fn joints(&self) -> Vec<&str> {
         let mut names = Vec::new();
         let bindings = self
@@ -194,7 +195,7 @@ impl Model {
             .iter()
             .filter_map(|part| part.binding.as_ref());
         for name in bindings.flat_map(Binding::joint_names) {
-            if !names.contains(&name) {
+            if !name.is_empty() && !names.contains(&name) {
                 names.push(name);
             }
         }
