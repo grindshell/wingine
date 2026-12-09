@@ -196,8 +196,9 @@
 //!   camera sees doesn't count toward the 32.
 //! - `graphics.draw_mesh(mesh, position, options)` draws a mesh in the view begun last, its origin
 //!   at `position`, a vector, scaled by `options.scale` (a number, or a vector for each axis),
-//!   turned by `roll` about `z`, `pitch` about `x` and `yaw` about `y`, in that order, showing
-//!   `sprite` multiplied by `tint`, plus `options.emission`, light of its own whatever its sprite,
+//!   turned by `roll` about `z`, `pitch` about `x` and `yaw` about `y`, in that order, or
+//!   instead turned and stretched by `options.axes`, the three vectors its `x`, `y` and `z` go
+//!   to, as `pose:placed` gives them, showing `sprite` multiplied by `tint`, plus `options.emission`, light of its own whatever its sprite,
 //!   tint and glow, which leaves how see-through it is alone. It casts shadows from lights with
 //!   `shadows` unless `options.casts_shadow` is `false`. With `options.blend`, a blend mode's
 //!   name, it blends with what's behind it, as see-through as its colors say: drawn after the
@@ -210,12 +211,24 @@
 //!   blended by `options.blend`, each part ordered by where it is. Its parts show their own
 //!   sprites and give off their materials' emission, so `options.sprite` and
 //!   `options.emission` are errors. A part out of sight is left out. Set
-//!   `options.pose` to a pose from `model:new_pose()` to draw it animated.
+//!   `options.pose` to a pose from `model:new_pose()` to draw it animated. Every model file
+//!   with nodes has one, skinned or not: a part placed by a node moves whole with it, so a
+//!   turret's or a door's parts are posed too. `model:node(name, position, options)` says where
+//!   the file's node of that name is, as `pose:placed` does in a pose.
+//! - A pose `sample`s a clip, `mix`es toward another pose, all of it or, with a node's name
+//!   (`pose:mix(other, amount, "arm")`), that node and those in it, `copy`s itself to cross-fade
+//!   from, and bends a node by name (`turn`, `shift`). `pose:placed(name, position, options)`
+//!   says where a node stands, in the model, or with the model's `position` and `options` as
+//!   `draw_model` takes them, in the world: draw something in a hand with `options.axes` set to
+//!   the three axes it gives. A clip of another file moves the nodes named as its own, turning
+//!   them as it turns its own and moving and stretching them by how far it moves and stretches
+//!   its own from rest, so a body of other proportions keeps them.
 //! - `graphics.draw_model_part(part, position, options)` draws a single entry of
 //!   `model:parts()` with those same options. `options.color` replaces the material color
-//!   before tinting. A garment drawn with its wearer's pose follows matching node names.
-//!   Check its `model:joints()`, which leaves out unnamed joints, against the wearer's
-//!   `model:has_node(name)` and check
+//!   before tinting. A garment drawn with its wearer's pose follows matching node names, and
+//!   a node of its own that the wearer lacks, such as a cape's, follows the nearest node above
+//!   it that the wearer has. Check its `model:joints()`, which leaves out unnamed joints,
+//!   against the wearer's `model:has_node(name)` and check
 //!   `part:has_binding()` to see whether a pose can move that part.
 //!   `part:hit_posed(pose, origin, direction)` intersects a model-space ray with its posed boxes.
 //! - `graphics.draw_billboard(sprite, position, tint, width, height)` draws a sprite standing

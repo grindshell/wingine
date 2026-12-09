@@ -1251,12 +1251,13 @@ impl Canvas3d<'_> {
     /// its [skeleton](Model::skeleton): each skinned part's corners where the joints they
     /// follow put them, and each other part where the pose puts the node that places it. The
     /// model is then placed by `transform`. A part with no [binding](ModelPart::binding), as
-    /// every part of a model whose file has no skeleton, is drawn as `draw_model` draws it.
+    /// every part of a model made with [`Model::new`], is drawn as `draw_model` draws it.
     ///
     /// A pose of another model's skeleton draws it too, each of its joints where that
-    /// skeleton's node of its name stands, and those it has no node for as the model's own file
-    /// has them: a garment made on its wearer's skeleton is drawn on the wearer's pose, with
-    /// the transform the wearer is drawn with.
+    /// skeleton's node of its name stands, and each it has no node for hanging from the nearest
+    /// joint above it that it has, as the model's own file has it, or with none above it, as
+    /// the file has it: a garment made on its wearer's skeleton is drawn on the wearer's pose,
+    /// with the transform the wearer is drawn with.
     ///
     /// Posed parts are lit, cast shadows and blend as others do, and copies of one part, each
     /// in a pose of its own, are one draw call. A part out of sight is left out, by the box

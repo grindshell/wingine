@@ -1530,6 +1530,7 @@ colors it:
 | `pitch` | Radians to turn it about `x`, counter-clockwise seen from `+x`. |
 | `roll` | Radians to turn it about `z`, counter-clockwise seen from `+z`. |
 | `scale` | How much to scale it: a number, along every axis, or a vector, along each. A negative scale mirrors it. |
+| `axes` | Instead of `yaw`, `pitch`, `roll` and `scale`, which it can't be given with: the three vectors its `x`, `y` and `z` axes go to, as [`pose:placed`](#posing-a-node) and `model:node` give them, to draw it where a node is, turned as the node is. |
 | `sprite` | The sprite it shows. A mesh's corners show points of the sprite from 0 to 1 across it, so each side of a [cube](#graphicsnew_cube) shows the whole sprite. By default, none: the mesh is white. |
 | `tint` | A color its colors are multiplied by. By default, white. |
 | `casts_shadow` | Whether it shades what's behind it from [lights with `shadows`](#shadows). By default, `true`. |
@@ -1882,24 +1883,63 @@ For picking, `part:hit_posed(pose, origin, direction)` returns the nearest
 intersection with its posed boxes, or nil. Supply the ray in model space.
 Use the wearer's pose for a garment, just as when drawing it.
 
-`model:new_pose()` makes a pose at rest for a file with a skin or animation. It returns
-nil for a static model. `model:clips()` lists its animation clips and `model:clip(name)`
-looks one up, returning nil if absent. Each clip has a `name()` and a `duration()` in
-seconds. Sample a clip at a finite time with `pose:sample(clip, seconds)`. Time clamps
-to the clip's ends. To loop, the game wraps its own clock by the clip's duration if
-positive. `pose:reset()` restores the rest pose. `pose:mix(other, amount)` changes
-the receiving pose towards the other, from 0 (unchanged) to 1.
+`model:new_pose()` makes a pose at rest of the file's nodes, which every file has, skinned or
+not: a part placed by a node moves whole with it, so a turret's barrel or a door of parts is
+posed as a figure is. It returns nil only for a model of no file. `model:clips()` lists its
+animation clips and `model:clip(name)` looks one up, returning nil if absent. Each clip has a
+`name()` and a `duration()` in seconds. Sample a clip at a finite time with
+`pose:sample(clip, seconds)`. Time clamps to the clip's ends. To loop, the game wraps its own
+clock by the clip's duration if positive. `pose:reset()` restores the rest pose.
+`pose:mix(other, amount)` changes the receiving pose towards the other, from 0 (unchanged) to 1.
+`pose:copy()` returns a pose apart from it, as it is now.
+
+```lua
+-- A walk that takes over from standing as the figure speeds up, and a cheer that takes over
+-- from whatever it was doing, over a quarter of a second.
+pose:sample(idle, clock % idle:duration())
+walking:sample(walk, clock % walk:duration())
+pose:mix(walking, speed / TOP_SPEED)
+if cheered_at then
+    cheering:sample(cheer, clock - cheered_at)
+    pose:mix(cheering, math.min((clock - cheered_at) / 0.25, 1))
+end
+```
+
+To cross-fade from what a pose was doing when a clip started, `copy` it then, and mix from
+the copy to the clip's pose as it plays, instead of from the pose sampled each frame.
+
+`pose:mix(other, amount, from)` mixes only the node named `from` and the nodes in it, leaving
+the rest as they were: an action of one part over the rest, such as holding something in one
+hand while walking. It fails for a name the skeleton lacks.
+
+```lua
+-- Walking, with the right arm holding what it carries the whole time.
+pose:sample(walk, clock % walk:duration())
+holding:sample(hold, 0)
+pose:mix(holding, 1, "arm-right")
+```
+
+A clip from another model's file poses this one by its nodes' names, as a garment is worn
+(below): it turns each node as it turns its own, but moves and stretches each only by how far
+it moves and stretches its own from where its file has it at rest, so a walk made for a tall
+figure doesn't pull a short one's legs long. Nodes it doesn't name stay as they were.
+
+### Posing a node
 
 A pose can be bent a node at a time after a clip sets it, as to aim a head, twist a waist or
 bend a leg to reach the ground. Nodes go by the file's names, the first of each name, in the
 model's own space (before the draw's position, scale and turns). `pose:placed(name)` returns
 where the node stands in this pose: its origin, then its `x`, `y` and `z` axes, scaled as it
-is, or nothing if the skeleton has no node of that name. `pose:turn(name, axis, angle)` turns
-the node by `angle` radians about the direction `axis`, counter-clockwise seen from where
-`axis` points, about the node's origin, and `pose:shift(name, offset)` moves it by `offset`.
-The nodes inside it move with it. Both fail for a name the skeleton lacks, and for an axis
-with no direction or a value that isn't finite. Sampling, mixing or resetting the pose sets
-those nodes again, so turn and shift after them, each frame.
+is, or nothing if the skeleton has no node of that name. Given where the model is drawn and
+how, `pose:placed(name, position, options)` returns where that puts the node in the world,
+taking `position` and the `yaw`, `pitch`, `roll`, `scale` or `axes` of `options` as
+[`draw_model`](#graphicsdraw_model) does. `model:node(name, position, options)` is the same of
+the model as modelled. `pose:turn(name, axis, angle)` turns the node by `angle` radians about
+the direction `axis`, counter-clockwise seen from where `axis` points, about the node's
+origin, and `pose:shift(name, offset)` moves it by `offset`. The nodes inside it move with
+it. Both fail for a name the skeleton lacks, and for an axis with no direction or a value
+that isn't finite. Sampling, mixing or resetting the pose sets those nodes again, so turn and
+shift after them, each frame.
 
 ```lua
 -- The scarecrow above, swaying, with its chest lifted and its left forearm bent up about
@@ -1910,11 +1950,24 @@ local _, across = pose:placed("forearm.L")
 pose:turn("forearm.L", across, math.pi / 2)
 ```
 
-A garment in a separate file can use its wearer's pose. The engine matches joints by
-name and keeps unmatched joints at rest. To check the fit before drawing a garment,
-look up each name from `garment:joints()` with `body:has_node(name)`. An unnamed joint, which
-no other file could name, isn't among them, and stays at rest on any other model's pose. A skinned mesh bends with the joints its
-vertices are weighted to. Other meshes move with their placing node.
+To draw something where a node is, such as a tool in a hand, take where the node is in the
+world and draw it there with `axes`:
+
+```lua
+local hand, x, y, z = pose:placed("hand.R", feet, { yaw = facing })
+if hand then
+    g.draw_model(torch, hand, { axes = { x, y, z } })
+end
+```
+
+A garment in a separate file can use its wearer's pose. The engine matches joints by name. A
+joint of the garment's own that the wearer lacks, such as a cape's or a sleeve's cuff, follows
+the nearest joint above it that the wearer has, standing from it as the garment's file has
+it; one with none above it stays at rest. To check the fit before drawing a garment, look up
+each name from `garment:joints()` with `body:has_node(name)`. An unnamed joint, which no other
+file could name, isn't among them, and follows its nearest named joint above it as any
+unmatched joint does. A skinned mesh bends with the joints its vertices are weighted to. Other
+meshes move with their placing node.
 
 ```lua
 local g = require("@wingine").graphics

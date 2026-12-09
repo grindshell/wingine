@@ -229,6 +229,146 @@ fn finding_every_coin_finishes_the_course() {
     assert!(simulation.eval::<bool>("course.done"));
 }
 
+/// Where the figure's node `node`'s `axis` (1 for `x`, 2 for `y`, 3 for `z`) points in the
+/// model, as it's posed.
+fn axis(simulation: &mut Simulation<LuauGame>, node: &str, axis: usize) -> [f32; 3] {
+    let (x, y, z) = simulation.eval(&format!(
+        "(function()
+            local axis = ({{ course.pose:placed('{node}') }})[{}]
+            return axis.x, axis.y, axis.z
+        end)()",
+        axis + 1
+    ));
+    [x, y, z]
+}
+
+#[test]
+fn the_figure_walks_as_it_moves_and_stands_as_it_stops() {
+    let mut simulation = simulation();
+    simulation.run_for(0.5);
+    assert_eq!(simulation.eval::<f32>("course.stride"), 0.0);
+    // Its legs swing as it walks, in time with its stride.
+    simulation.key_down(Key::Right);
+    simulation.run_for(0.5);
+    let mut swing = [f32::MAX, f32::MIN];
+    for _ in 0..40 {
+        simulation.step();
+        let [_, _, forward] = axis(&mut simulation, "leg-left", 2);
+        swing = [swing[0].min(forward), swing[1].max(forward)];
+    }
+    simulation.key_up(Key::Right);
+    check(&simulation);
+    assert!(simulation.eval::<f32>("course.stride") > 0.99);
+    assert!(swing[1] - swing[0] > 0.3, "{swing:?}");
+    // And stops a moment after it does.
+    simulation.run_for(1.0);
+    assert!(simulation.eval::<f32>("course.stride") < 0.01);
+    let [_, up, _] = axis(&mut simulation, "leg-left", 2);
+    assert!(up > 0.999, "{up}");
+}
+
+#[test]
+fn the_figure_holds_up_the_coins_it_finds() {
+    let mut simulation = simulation();
+    // Its right arm hangs down at first, as its left does.
+    let [_, down, _] = axis(&mut simulation, "arm-right", 2);
+    assert!(down > 0.95, "{down}");
+    // Down the slope, picking up its coin.
+    place(&mut simulation, [-5.0, 1.002, -2.5]);
+    hold(&mut simulation, &[Key::Down], 1.5);
+    assert_eq!(simulation.eval::<u32>("course.found"), 1);
+    // Walking on, its left arm swings, and its right holds the coin out ahead (its `y` back up
+    // the arm), as it does once it stops, its left hanging.
+    simulation.key_down(Key::Right);
+    let mut swing = [f32::MAX, f32::MIN];
+    for _ in 0..40 {
+        simulation.step();
+        let [_, along, ahead] = axis(&mut simulation, "arm-right", 2);
+        assert!(along.abs() < 0.2 && ahead < -0.9, "{along}, {ahead}");
+        let [_, _, forward] = axis(&mut simulation, "arm-left", 2);
+        swing = [swing[0].min(forward), swing[1].max(forward)];
+    }
+    simulation.key_up(Key::Right);
+    assert!(swing[1] - swing[0] > 0.5, "{swing:?}");
+    simulation.run_for(1.0);
+    check(&simulation);
+    let [_, along, ahead] = axis(&mut simulation, "arm-right", 2);
+    assert!(along.abs() < 0.2 && ahead < -0.9, "{along}, {ahead}");
+    let [_, hanging, _] = axis(&mut simulation, "arm-left", 2);
+    assert!(hanging > 0.9, "{hanging}");
+    // Drawn with the coin in its hand.
+    simulation.screenshot().unwrap();
+    check(&simulation);
+}
+
+#[test]
+fn the_figures_head_turns_toward_the_nearest_coin() {
+    let mut simulation = simulation();
+    // Facing the camera, along `+z`, with the corner's coin a unit to its side, along `+x`.
+    place(&mut simulation, [2.0, 0.002, -4.0]);
+    simulation.run_for(1.5);
+    check(&simulation);
+    assert_eq!(simulation.eval::<f32>("course.facing"), 0.0);
+    // As far round as it turns, from looking ahead, give or take its idling.
+    let look: f32 = simulation.eval("course.look");
+    assert!(near(look, 1.1, 0.01), "{look}");
+    let [toward, _, ahead] = axis(&mut simulation, "head", 3);
+    assert!(toward > 0.7 && ahead < 0.7, "{toward}, {ahead}");
+    // Facing away from the camera, the coin's on its other side.
+    hold(&mut simulation, &[Key::Up], 0.1);
+    place(&mut simulation, [2.0, 0.002, -4.0]);
+    simulation.run_for(1.5);
+    let look: f32 = simulation.eval("course.look");
+    assert!(near(look, -1.1, 0.01), "{look}");
+}
+
+/// How far the figure's head is tipped forward or back: its `z`'s height.
+fn nod(simulation: &mut Simulation<LuauGame>) -> f32 {
+    axis(simulation, "head", 3)[1].abs()
+}
+
+#[test]
+fn the_figure_nods_when_every_coin_is_found() {
+    let mut simulation = simulation();
+    simulation.exec(
+        "for _, coin in course.coins do
+            if coin.node:name() ~= 'middle' then
+                coin.found = true
+                course.found += 1
+            end
+        end",
+    );
+    simulation.key_down(Key::Up);
+    for _ in 0..120 {
+        simulation.step();
+        if simulation.eval::<bool>("course.done") {
+            break;
+        }
+    }
+    simulation.key_up(Key::Up);
+    assert!(simulation.eval::<bool>("course.done"));
+    // Nodding from the pose it found the last coin in, kept apart from the one drawn.
+    let kept = "course.finished_in ~= nil and course.finished_in ~= course.pose";
+    assert!(simulation.eval::<bool>(kept));
+    let mut deepest: f32 = 0.0;
+    for _ in 0..80 {
+        simulation.step();
+        deepest = deepest.max(nod(&mut simulation));
+    }
+    check(&simulation);
+    assert!(deepest > 0.2, "{deepest}");
+    // Then standing, looking ahead.
+    let mut after: f32 = 0.0;
+    for _ in 0..60 {
+        simulation.step();
+        after = after.max(nod(&mut simulation));
+    }
+    assert!(after < 0.12, "{after}");
+    // The message is drawn over its head.
+    simulation.screenshot().unwrap();
+    check(&simulation);
+}
+
 /// Where the player's shadow is, how it's pitched and rolled, and whether it shows.
 fn shadow(simulation: &mut Simulation<LuauGame>) -> ([f32; 3], [f32; 2], bool) {
     let (x, y, z, pitch, roll, shown) = simulation.eval(

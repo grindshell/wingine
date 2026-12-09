@@ -459,12 +459,12 @@ impl Context {
     /// `KHR_lights_punctual`, which a file with a lamp in it says it needs: its lights are left
     /// out all the same.
     ///
-    /// A file with a skin or an animation gives the model its
-    /// [skeleton](Model::skeleton), every node its scene reaches, and its
-    /// [clips](Model::clips), each animation's tracks of translation, rotation and scale,
+    /// The model has the file's [skeleton](Model::skeleton), every node its scene reaches, and
+    /// its [clips](Model::clips), each animation's tracks of translation, rotation and scale,
     /// stepped, linear or cubic splines. Its skinned meshes follow the first four joints each
     /// vertex is weighted to, of 256 a skin's vertices follow at most, and every
-    /// [part](Model::parts) says how a pose moves it ([`ModelPart::binding`]), drawn with
+    /// [part](Model::parts) says how a pose moves it ([`ModelPart::binding`]), a skinned mesh by
+    /// its joints and another whole, by the node that places it, drawn with
     /// [`Canvas3d::draw_model_posed`](crate::graphics::Canvas3d::draw_model_posed).
     /// [`Canvas3d::draw_model`](crate::graphics::Canvas3d::draw_model) still draws it as
     /// modelled.
@@ -563,8 +563,9 @@ impl Context {
             names.entry(name).or_insert_with(|| name.into()).clone()
         }
         let mut names = HashMap::new();
-        // The file's nodes, for one that moves: with a skin, or an animation.
-        let skeleton = (!data.skins.is_empty() || !data.clips.is_empty()).then(|| {
+        // The file's nodes, which a pose moves, whether or not the file has a skin or an
+        // animation: a turret or a door of parts is posed a node at a time.
+        let skeleton = (!data.skeleton.is_empty()).then(|| {
             let nodes = data.skeleton.iter().map(|node| SkeletonNode {
                 name: shared(&mut names, node.name.as_deref().unwrap_or_default()),
                 parent: node.parent.unwrap_or(pose::NO_NODE),
@@ -760,14 +761,27 @@ mod tests {
         assert!(near(worn.min, hat.bounds().unwrap().min));
         assert!((nodding.max[2] - worn.max[2]).abs() > 0.02, "{nodding:?}");
 
-        // A file with neither a skin nor an animation has no skeleton, and a pose moves none
-        // of it.
+        // A file of parts with neither a skin nor an animation has a skeleton all the same, of
+        // its nodes, each placing a part whole: a pose turns its top, and its legs with it.
+        let near = |a: [f32; 3], b: [f32; 3]| (0..3).all(|i| (a[i] - b[i]).abs() < 1e-5);
         let table = load(ctx, "table");
-        assert!(table.skeleton().is_none() && table.clips().is_empty());
-        assert!(table.joints().is_empty());
-        let unbound = |part: &ModelPart| part.binding.is_none() && part.mesh.joints_needed() == 0;
-        assert!(table.parts().iter().all(unbound));
-        assert_eq!(table.posed_bounds(&drooping), table.bounds());
+        let nodes = table.skeleton().expect("a file with nodes has a skeleton");
+        assert_eq!(nodes.node_count(), 5);
+        assert!(table.clips().is_empty() && table.joints().is_empty());
+        let whole = |part: &ModelPart| part.binding.is_some() && part.mesh.joints_needed() == 0;
+        assert!(table.parts().iter().all(whole));
+        let modelled = table.bounds().unwrap();
+        let mut tipped = nodes.rest();
+        let at_rest = table.posed_bounds(&tipped).unwrap();
+        assert!(near(at_rest.min, modelled.min) && near(at_rest.max, modelled.max));
+        let top = nodes.find("Table").unwrap();
+        tipped.turn(top, [0.0, 0.0, 1.0], std::f32::consts::FRAC_PI_2);
+        let on_its_side = table.posed_bounds(&tipped).unwrap();
+        let [tall, wide] = [(on_its_side, 1), (modelled, 0)].map(|(b, i)| b.max[i] - b.min[i]);
+        assert!((tall - wide).abs() < 1e-4, "{tall} tall, {wide} wide");
+        // A pose of a skeleton with none of its names leaves it as modelled.
+        let worn = table.posed_bounds(&drooping).unwrap();
+        assert!(near(worn.min, modelled.min) && near(worn.max, modelled.max));
     }
 
     #[cfg(feature = "models")]

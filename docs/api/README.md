@@ -215,11 +215,17 @@ any of `color`, `range`, `energy`, `shadows`, `bounds`, and for a spot light, `c
 node's, and with its `bounds` in its parent's coordinates. See [`node:light`](scene.md#nodelight)
 and [`node:set_light`](scene.md#nodeset_light).
 
+### `Orientation3d`
+
+How something placed in 3D is turned and stretched about its origin: `yaw`, `pitch`, `roll` and
+`scale`, or instead `axes`, the three vectors its `x`, `y` and `z` go to, as
+[`pose:placed`](graphics.md#posing-a-node) gives them.
+
 ### `DrawOptions3d`
 
 How [`graphics.draw_mesh`](graphics.md#graphicsdraw_mesh) and
 [`graphics.draw_model`](graphics.md#graphicsdraw_model) place, color and light what they draw:
-`yaw`, `pitch`, `roll`, `scale`, `tint`, `casts_shadow`, `glow` and `blend`.
+the `Orientation3d`, and `tint`, `casts_shadow`, `glow` and `blend`.
 
 ### `MeshOptions`
 

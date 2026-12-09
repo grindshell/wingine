@@ -1380,6 +1380,11 @@ impl mlua::UserData for Model {
         methods.add_method("has_node", |_, model, name: String| {
             Ok(model.node(&name).is_some())
         });
+        methods.add_method("node", |_, model, (name, position, options): NodeArgs| {
+            let placed = model.node(&name.to_str()?);
+            let placed = placed.map(|at| placed_by(at, position, options.as_ref()));
+            Ok(axes(placed.transpose()?))
+        });
         methods.add_method("clips", |_, model, ()| Ok(model.clips().to_vec()));
         methods.add_method("clip", |_, model, name: String| {
             Ok(model.clip(&name).cloned())
@@ -1444,39 +1449,38 @@ impl mlua::UserData for Pose {
                 Ok(())
             },
         );
-        methods.add_function(
-            "mix",
-            |_, (this, other, amount): (mlua::AnyUserData, mlua::AnyUserData, f32)| {
-                if !(0.0..=1.0).contains(&amount) {
-                    return Err(mlua::Error::runtime(
-                        "a pose's mix amount must be from 0 to 1",
-                    ));
-                }
-                let mut pose = this.borrow_mut::<Pose>()?;
-                if this != other {
-                    let other = other.borrow::<Pose>()?;
-                    pose.mix(&other, amount);
-                }
-                Ok(())
-            },
+        type MixArgs = (
+            mlua::AnyUserData,
+            mlua::AnyUserData,
+            f32,
+            Option<mlua::LuaString>,
         );
-        methods.add_method("placed", |_, pose, name: mlua::LuaString| {
-            let Some(placed) = pose.node(&name.to_str()?) else {
-                return Ok((None, None, None, None));
+        methods.add_function("mix", |_, (this, other, amount, from): MixArgs| {
+            if !(0.0..=1.0).contains(&amount) {
+                return Err(mlua::Error::runtime(
+                    "a pose's mix amount must be from 0 to 1",
+                ));
+            }
+            let mut pose = this.borrow_mut::<Pose>()?;
+            let from = match from {
+                Some(name) => Some(node_named(&pose, &name.to_str()?)?),
+                None => None,
             };
-            let Affine3 {
-                x_axis,
-                y_axis,
-                z_axis,
-                translation,
-            } = placed;
-            Ok((
-                Some(vector(translation)),
-                Some(vector(x_axis)),
-                Some(vector(y_axis)),
-                Some(vector(z_axis)),
-            ))
+            if this != other {
+                let other = other.borrow::<Pose>()?;
+                match from {
+                    Some(node) => pose.mix_from(&other, amount, node),
+                    None => pose.mix(&other, amount),
+                }
+            }
+            Ok(())
         });
+        methods.add_method("placed", |_, pose, (name, position, options): NodeArgs| {
+            let placed = pose.node(&name.to_str()?);
+            let placed = placed.map(|at| placed_by(at, position, options.as_ref()));
+            Ok(axes(placed.transpose()?))
+        });
+        methods.add_method("copy", |_, pose, ()| Ok(pose.clone()));
         methods.add_method_mut(
             "turn",
             |_, pose, (name, axis, angle): (mlua::LuaString, mlua::Vector, f32)| {
@@ -1515,6 +1519,101 @@ fn node_named(pose: &Pose, name: &str) -> mlua::Result<usize> {
         mlua::Error::runtime(format!("the pose's skeleton has no node named `{name}`"))
     })
 }
+
+/// How a table of options turns and stretches what's placed in 3D about its origin: scaled by
+/// `scale`, a number or a vector of one for each axis, rolled about `z` by `roll`, pitched
+/// about `x` by `pitch` and turned about `y` by `yaw`; or by `axes`, the three vectors its `x`,
+/// `y` and `z` go to, as `pose:placed` gives them, which say all of that. Nothing for none.
+pub(crate) fn orientation(options: Option<&mlua::Table>) -> mlua::Result<Affine3> {
+    let Some(options) = options else {
+        return Ok(Affine3::IDENTITY);
+    };
+    let angle = |name: &str| options.get::<Option<f32>>(name);
+    let [yaw, pitch, roll] = [angle("yaw")?, angle("pitch")?, angle("roll")?];
+    let scale = match options.get::<mlua::Value>("scale")? {
+        mlua::Value::Nil => None,
+        mlua::Value::Vector(scale) => Some(vector3(scale)),
+        mlua::Value::Number(scale) => Some([scale as f32; 3]),
+        mlua::Value::Integer(scale) => Some([scale as f32; 3]),
+        _ => {
+            let message = "a scale is a number, or a vector to scale each axis";
+            return Err(mlua::Error::runtime(message));
+        }
+    };
+    let Some(axes) = options.get::<Option<mlua::Table>>("axes")? else {
+        return Ok(Affine3::from_rotation_y(yaw.unwrap_or(0.0))
+            * Affine3::from_rotation_x(pitch.unwrap_or(0.0))
+            * Affine3::from_rotation_z(roll.unwrap_or(0.0))
+            * Affine3::from_scale(scale.unwrap_or([1.0; 3])));
+    };
+    if yaw.is_some() || pitch.is_some() || roll.is_some() || scale.is_some() {
+        return Err(mlua::Error::runtime(
+            "axes say how it's turned and stretched: give them, or yaw, pitch, roll and scale, \
+             not both",
+        ));
+    }
+    let three = "axes are three vectors, where its x, y and z go";
+    if axes.raw_len() != 3 {
+        return Err(mlua::Error::runtime(three));
+    }
+    let axis = |i: usize| -> mlua::Result<[f32; 3]> {
+        let axis = axes.get::<mlua::Value>(i)?;
+        match axis {
+            mlua::Value::Vector(axis) if vector3(axis).iter().all(|v| v.is_finite()) => {
+                Ok(vector3(axis))
+            }
+            _ => Err(mlua::Error::runtime(three)),
+        }
+    };
+    Ok(Affine3 {
+        x_axis: axis(1)?,
+        y_axis: axis(2)?,
+        z_axis: axis(3)?,
+        translation: [0.0; 3],
+    })
+}
+
+/// Where what `options` places at `position` puts what's at `at` in it, as a model drawn there
+/// with those options puts a node of it.
+fn placed_by(
+    at: Affine3,
+    position: Option<mlua::Vector>,
+    options: Option<&mlua::Table>,
+) -> mlua::Result<Affine3> {
+    if position.is_none() && options.is_none() {
+        return Ok(at);
+    }
+    let position = position.map_or([0.0; 3], vector3);
+    Ok(Affine3::from_translation(position) * orientation(options)? * at)
+}
+
+/// A node's origin, then its `x`, `y` and `z` axes, or nothing for none.
+type Axes = (
+    Option<mlua::Vector>,
+    Option<mlua::Vector>,
+    Option<mlua::Vector>,
+    Option<mlua::Vector>,
+);
+
+fn axes(placed: Option<Affine3>) -> Axes {
+    match placed {
+        Some(Affine3 {
+            x_axis,
+            y_axis,
+            z_axis,
+            translation,
+        }) => (
+            Some(vector(translation)),
+            Some(vector(x_axis)),
+            Some(vector(y_axis)),
+            Some(vector(z_axis)),
+        ),
+        None => (None, None, None, None),
+    }
+}
+
+/// A node's name, then where the model it's in is placed, and how, as a draw takes them.
+type NodeArgs = (mlua::LuaString, Option<mlua::Vector>, Option<mlua::Table>);
 
 /// A box's least and greatest corners, as vectors, or nothing for none.
 fn corners(bounds: Option<Bounds3>) -> (Option<mlua::Vector>, Option<mlua::Vector>) {

@@ -10,8 +10,8 @@ use crate::math::{Affine3, Bounds3};
 /// [`Context::load_model`](crate::Context::load_model), or made of meshes with [`Model::new`], and
 /// drawn with [`Canvas3d::draw_model`](super::Canvas3d::draw_model).
 ///
-/// One loaded from a file with a skin or an animation has the file's
-/// [skeleton](Model::skeleton) and [clips](Model::clips), and is drawn bent by a [`Pose`] with
+/// One loaded from a file has the file's [skeleton](Model::skeleton) and [clips](Model::clips),
+/// and is drawn bent by a [`Pose`] with
 /// [`Canvas3d::draw_model_posed`](super::Canvas3d::draw_model_posed).
 ///
 /// Cloning is cheap; clones share the same meshes and textures.
@@ -28,7 +28,7 @@ struct ModelInner {
     bounds: Option<Bounds3>,
     triangles: u32,
     files: Vec<PathBuf>,
-    /// The nodes of the file it was read from, if the file has a skin or an animation.
+    /// The nodes of the file it was read from, if it was read from one with any.
     skeleton: Option<Skeleton>,
     /// The file's animations, in its order.
     clips: Vec<ModelClip>,
@@ -64,7 +64,7 @@ pub struct ModelPart {
     pub color: Color,
     /// How a [`Pose`] moves it, as [`Canvas3d::draw_part_posed`](super::Canvas3d::draw_part_posed)
     /// draws it: a skinned mesh by its joints, and another whole, by the node that places it.
-    /// `None`, as for every part of a model whose file has no skeleton, stays where `transform`
+    /// `None`, as for every part of a model made with [`Model::new`], stays where `transform`
     /// puts it whatever the pose.
     pub binding: Option<Binding>,
 }
@@ -140,8 +140,7 @@ impl Model {
     }
 
     /// A model of `parts`, read from a model file with the named `nodes` its scene reaches, in
-    /// that order, the `files` beside it, and its `skeleton` and `clips`, if it has a skin or
-    /// an animation.
+    /// that order, the `files` beside it, its `skeleton`, and its `clips`.
     pub(crate) fn read_from(
         parts: Vec<ModelPart>,
         nodes: Vec<(Arc<str>, Affine3)>,
@@ -167,9 +166,10 @@ impl Model {
         }
     }
 
-    /// The nodes of the file it was read from, each in its parent, if the file has a skin or
-    /// an animation: what a [`Pose`] it's drawn by is a pose of. [`Skeleton::rest`] makes one.
-    /// `None` for a file with neither, and for a model made with [`Model::new`].
+    /// The nodes of the file it was read from, each in its parent: what a [`Pose`] it's drawn
+    /// by is a pose of, whether its parts are skinned or each placed whole by a node, as a
+    /// turret's or a door's are. [`Skeleton::rest`] makes one. `None` for a model made with
+    /// [`Model::new`].
     pub fn skeleton(&self) -> Option<&Skeleton> {
         self.inner.skeleton.as_ref()
     }
@@ -186,10 +186,11 @@ impl Model {
 
     /// The names of the nodes its skinned parts' joints are, each once, in the order its parts
     /// come to them. A pose of another model's skeleton moves the joints that skeleton has
-    /// nodes named as, and leaves the rest where this model's file has them: so a game that
-    /// draws it on another's pose, a garment on its wearer, checks the wearer's
-    /// [skeleton](Model::skeleton) [has](Skeleton::find) them all. An unnamed joint isn't
-    /// among them, as no other skeleton could name it.
+    /// nodes named as, and each of the rest from the nearest above it that it has, as this
+    /// model's file has them: so a game that draws it on another's pose, a garment on its
+    /// wearer, checks the wearer's [skeleton](Model::skeleton) [has](Skeleton::find) those it
+    /// means to follow the wearer's own. An unnamed joint isn't among them, as no other
+    /// skeleton could name it.
     pub fn joints(&self) -> Vec<&str> {
         let mut names = Vec::new();
         let bindings = self

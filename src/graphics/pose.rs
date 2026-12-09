@@ -9,8 +9,11 @@
 //!
 //! Everything that reaches from one file to another goes by the nodes' names: a pose of one
 //! skeleton draws a model of another, a garment on its wearer, each of the garment's joints
-//! where the wearer's node of that name is, and a clip of one file moves a pose of another the
-//! same way. Skeletons remember how they match ([`Skeleton::onto`]), so names are compared once.
+//! where the wearer's node of that name is, and one the wearer lacks hanging from the nearest
+//! above it that the wearer has; and a clip of one file moves a pose of another the same way,
+//! turning each node as it turns its own, but moving and stretching it only by how far it moves
+//! and stretches its own from rest, so the other keeps its proportions. Skeletons remember how
+//! they match ([`Skeleton::onto`]), so names are compared once.
 
 // Without model files nothing makes a skeleton, so only tests use what's here.
 #![cfg_attr(not(feature = "models"), allow(dead_code))]
@@ -151,9 +154,29 @@ struct SkeletonInner {
     matches: Mutex<Vec<Match>>,
 }
 
-/// How a skeleton's nodes match another's, by name: the other, and for each of its own nodes,
-/// the other's of that name, or [`NO_NODE`].
-type Match = (Weak<SkeletonInner>, Arc<[u32]>);
+/// How a skeleton's nodes match another's, by name: the other, and how they match.
+type Match = (Weak<SkeletonInner>, Arc<Onto>);
+
+/// How the nodes of one skeleton match those of another, by name ([`Skeleton::onto`]).
+pub(crate) struct Onto {
+    /// For each node, the other's node of its name, the first of the name, or [`NO_NODE`] if the
+    /// other has none, or the node has no name: what a track of it moves, and where a garment's
+    /// node stands on a wearer.
+    named: Box<[u32]>,
+    /// For each node the other has none of its name for, the other's node of the nearest node
+    /// above it that it has, and where the node stands from that one at rest, so a garment's
+    /// node its wearer lacks, such as a cape's own bone or a helmet's under the head, follows
+    /// the wearer's node it hangs from. [`NO_NODE`] for one with none above it, and for one the
+    /// other has.
+    below: Box<[(u32, Affine3)]>,
+}
+
+impl Onto {
+    /// The other's node of the name of node `node`, or [`NO_NODE`].
+    fn named(&self, node: u32) -> u32 {
+        self.named.get(node as usize).copied().unwrap_or(NO_NODE)
+    }
+}
 
 /// A node of a model file, as its skeleton keeps it.
 pub(crate) struct SkeletonNode {
@@ -239,10 +262,9 @@ impl Skeleton {
         Arc::as_ptr(&self.inner).addr()
     }
 
-    /// For each of its nodes, the node of `other` with its name, the first of the name, or
-    /// [`NO_NODE`] if `other` has none, or the node has no name. Worked out once for each pair
-    /// while both are kept.
-    pub(crate) fn onto(&self, other: &Skeleton) -> Arc<[u32]> {
+    /// How its nodes match those of `other`, by name. Worked out once for each pair while both
+    /// are kept.
+    pub(crate) fn onto(&self, other: &Skeleton) -> Arc<Onto> {
         let mut matches = self
             .inner
             .matches
@@ -252,10 +274,35 @@ impl Skeleton {
         if let Some((_, found)) = matches.iter().find(|(to, _)| to.as_ptr() == wanted) {
             return found.clone();
         }
-        let nodes = self.inner.nodes.iter();
-        let found: Arc<[u32]> = nodes
+        let nodes = &self.inner.nodes;
+        let named: Box<[u32]> = (nodes.iter())
             .map(|node| other.find(&node.name).map_or(NO_NODE, |at| at as u32))
             .collect();
+        // Each node's nearest of itself and the nodes above it that `other` has, parents first.
+        let mut nearest: Vec<u32> = Vec::with_capacity(nodes.len());
+        for (node, data) in nodes.iter().enumerate() {
+            let above = nearest.get(data.parent as usize).copied();
+            let matched = named[node] != NO_NODE;
+            nearest.push(if matched {
+                node as u32
+            } else {
+                above.unwrap_or(NO_NODE)
+            });
+        }
+        let rest = &self.inner.rest_placed;
+        let below = (nearest.iter().enumerate())
+            .map(|(node, &above)| {
+                let above = above as usize;
+                if above == node || above >= nodes.len() {
+                    return (NO_NODE, Affine3::IDENTITY);
+                }
+                match rest[above].inverse() {
+                    Some(inverse) => (named[above], inverse * rest[node]),
+                    None => (NO_NODE, Affine3::IDENTITY),
+                }
+            })
+            .collect();
+        let found = Arc::new(Onto { named, below });
         // Those of skeletons gone are let go, so it holds only those of skeletons kept, however
         // many kinds of wearer a garment is drawn on. (A skeleton gone can't give its address to
         // another while a match holds it, so one found above is the skeleton asked for.)
@@ -320,24 +367,60 @@ impl Pose {
     /// clip's [`duration`](ModelClip::duration).
     ///
     /// A clip of another model's file moves the nodes named as its own are, and leaves the rest
-    /// at rest.
+    /// at rest. It turns each as it turns its own, but moves and stretches each only by how far
+    /// it moves and stretches its own from where its own file has it at rest, so a body of other
+    /// proportions keeps them: a walk made for a tall figure doesn't pull a short one's legs
+    /// long.
     pub fn sample(&mut self, clip: &ModelClip, time: f32) {
         self.reset();
+        let clip_nodes = &clip.inner.skeleton.inner.nodes;
         let own = clip.inner.skeleton.is(&self.skeleton);
         let onto = (!own).then(|| clip.inner.skeleton.onto(&self.skeleton));
         for track in &clip.inner.tracks {
-            let node = match &onto {
-                Some(onto) => onto[track.node as usize],
+            let at = match &onto {
+                Some(onto) => onto.named(track.node),
                 None => track.node,
             };
-            let Some(node) = self.nodes.get_mut(node as usize) else {
+            let Some(rest) = self
+                .skeleton
+                .inner
+                .nodes
+                .get(at as usize)
+                .map(|node| node.rest)
+            else {
                 continue;
             };
-            let value = track.at(time);
+            // Where the node is at rest in the clip's own file, if that's another.
+            let from = onto
+                .as_ref()
+                .and(clip_nodes.get(track.node as usize))
+                .map_or(rest, |node| node.rest);
+            let node = &mut self.nodes[at as usize];
+            let [x, y, z, w] = track.at(time);
             match track.path {
-                Path::Translation => node.translation = [value[0], value[1], value[2]],
-                Path::Rotation => node.rotation = value,
-                Path::Scale => node.scale = [value[0], value[1], value[2]],
+                // Kept to the bit where the files have it at rest alike.
+                Path::Translation if from.translation == rest.translation => {
+                    node.translation = [x, y, z];
+                }
+                Path::Translation => {
+                    let moved = [x, y, z];
+                    node.translation = std::array::from_fn(|i| {
+                        rest.translation[i] + (moved[i] - from.translation[i])
+                    });
+                }
+                Path::Rotation => node.rotation = [x, y, z, w],
+                Path::Scale if from.scale == rest.scale => node.scale = [x, y, z],
+                Path::Scale => {
+                    let stretched = [x, y, z];
+                    node.scale = std::array::from_fn(|i| {
+                        // Stretched from nothing, it's as stretched as the clip has it.
+                        if from.scale[i] == 0.0 {
+                            stretched[i]
+                        } else {
+                            rest.scale[i] * (stretched[i] / from.scale[i])
+                        }
+                    });
+                }
             }
         }
     }
@@ -346,13 +429,38 @@ impl Pose {
     /// leaves it and 1 makes it `other`. For fading from one clip to the next. A pose of
     /// another skeleton moves the nodes named as its own are.
     pub fn mix(&mut self, other: &Pose, amount: f32) {
+        self.mix_nodes(other, amount, |_| true);
+    }
+
+    /// Moves node `node` of its skeleton, and the nodes in it, `amount` of the way to `other`,
+    /// as [`mix`](Self::mix) moves them all, and leaves the rest: an action of the upper body,
+    /// such as a wave or holding something, over a walk, mixed from the waist up.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the skeleton has no such node.
+    pub fn mix_from(&mut self, other: &Pose, amount: f32, node: usize) {
+        let nodes = &self.skeleton.inner.nodes;
+        assert!(node < nodes.len(), "the skeleton has no node {node}");
+        // Parents come before their children, so whether each is in the node is known by then.
+        let mut inside = vec![false; nodes.len()];
+        for (at, data) in nodes.iter().enumerate() {
+            inside[at] = at == node || inside.get(data.parent as usize).copied().unwrap_or(false);
+        }
+        self.mix_nodes(other, amount, |at| inside[at]);
+    }
+
+    /// Mixes the nodes `mixed` says toward `other`.
+    fn mix_nodes(&mut self, other: &Pose, amount: f32, mixed: impl Fn(usize) -> bool) {
         if other.skeleton.is(&self.skeleton) {
-            for (node, to) in self.nodes.iter_mut().zip(&other.nodes) {
+            let pairs = self.nodes.iter_mut().zip(&other.nodes).enumerate();
+            for (_, (node, to)) in pairs.filter(|(at, _)| mixed(*at)) {
                 *node = node.mix(to, amount);
             }
         } else {
             let onto = self.skeleton.onto(&other.skeleton);
-            for (node, &to) in self.nodes.iter_mut().zip(onto.iter()) {
+            let pairs = self.nodes.iter_mut().zip(onto.named.iter()).enumerate();
+            for (_, (node, &to)) in pairs.filter(|(at, _)| mixed(*at)) {
                 if let Some(to) = other.nodes.get(to as usize) {
                     *node = node.mix(to, amount);
                 }
@@ -735,24 +843,30 @@ impl Binding {
     }
 
     /// Where the node `node` of its own skeleton stands in the model in `pose`, whose nodes
-    /// stand where `placed` says: the pose's node of its name, or as its own file has it at
-    /// rest if the pose's skeleton has none.
+    /// stand where `placed` says: the pose's node of its name; or if the pose's skeleton has
+    /// none, as its own file has it from the nearest node above it that the pose's has; or as
+    /// its own file has it at rest, with none above it.
     fn stands(
         &self,
-        onto: Option<&[u32]>,
+        onto: Option<&Onto>,
         placed: &impl Fn(usize) -> Affine3,
         node: u32,
     ) -> Affine3 {
-        let at = onto.map_or(node, |onto| onto[node as usize]);
-        if at == NO_NODE {
-            self.skeleton.inner.rest_placed[node as usize]
-        } else {
-            placed(at as usize)
+        let Some(onto) = onto else {
+            return placed(node as usize);
+        };
+        let at = onto.named(node);
+        if at != NO_NODE {
+            return placed(at as usize);
+        }
+        match onto.below.get(node as usize) {
+            Some(&(above, from)) if above != NO_NODE => placed(above as usize) * from,
+            _ => self.skeleton.inner.rest_placed[node as usize],
         }
     }
 
     /// How its skeleton's nodes match those of `pose`'s, unless they're the same skeleton's.
-    fn onto(&self, pose: &Pose) -> Option<Arc<[u32]>> {
+    fn onto(&self, pose: &Pose) -> Option<Arc<Onto>> {
         (!self.skeleton.is(&pose.skeleton)).then(|| self.skeleton.onto(&pose.skeleton))
     }
 
@@ -930,6 +1044,42 @@ mod tests {
             values: keys.iter().map(|key| key.1).collect(),
             tangents: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_pose_mixes_from_a_node_down_leaving_the_rest() {
+        let arm = arm();
+        let mut stretched = arm.rest();
+        for node in 0..4 {
+            stretched.set_local(
+                node,
+                NodePose {
+                    scale: [3.0; 3],
+                    ..stretched.local(node)
+                },
+            );
+        }
+        // From the elbow: the elbow, the hand and what's in it, but not the shoulder.
+        let mut pose = arm.rest();
+        let before = pose.stamp();
+        pose.mix_from(&stretched, 0.5, 1);
+        let scales: Vec<f32> = (0..4).map(|node| pose.local(node).scale[0]).collect();
+        assert_eq!(scales, [1.0, 2.0, 2.0, 2.0]);
+        assert_ne!(pose.stamp(), before);
+        // From the hand, of another skeleton's pose, by name.
+        let other = Skeleton::new(vec![node("hand", NO_NODE, [0.0; 3])]);
+        let mut big = other.rest();
+        big.set_local(
+            0,
+            NodePose {
+                scale: [5.0; 3],
+                ..big.local(0)
+            },
+        );
+        let mut pose = arm.rest();
+        pose.mix_from(&big, 1.0, 1);
+        let scales: Vec<f32> = (0..4).map(|node| pose.local(node).scale[0]).collect();
+        assert_eq!(scales, [1.0, 1.0, 5.0, 1.0]);
     }
 
     #[test]
@@ -1185,7 +1335,7 @@ mod tests {
             node("hand", 0, [0.0; 3]),
         ]);
         // The first of a name, and none for a node with no name or one the other lacks.
-        assert_eq!(&*arm.onto(&other), [2, NO_NODE, 0, NO_NODE]);
+        assert_eq!(&*arm.onto(&other).named, [2, NO_NODE, 0, NO_NODE]);
         assert!(Arc::ptr_eq(&arm.onto(&other), &arm.onto(&other)), "kept");
         // However many others it's matched with.
         let many: Vec<Skeleton> = (0..20).map(|_| self::arm()).collect();
@@ -1205,10 +1355,34 @@ mod tests {
                 track(1, Path::Translation, true, &up),
             ],
         );
+        // By how far it moves the arm's own from where it's at rest, a unit up, so six more: the
+        // other's shoulder stays five along, as its file has it.
         let mut pose = other.rest();
         pose.sample(&clip, 0.0);
-        assert_eq!(pose.local(2).translation, [0.0, 7.0, 0.0]);
+        assert_eq!(pose.local(2).translation, [5.0, 6.0, 0.0]);
         assert_eq!(pose.local(0), NodePose::IDENTITY);
+        // Its turns are the clip's, and its scales by how far it stretches from rest.
+        let grow = [(0.0, [2.0, 3.0, 1.0, 0.0])];
+        let turn = [(0.0, QUARTER_Z)];
+        let clip = ModelClip::new(
+            "".into(),
+            arm.clone(),
+            vec![
+                track(0, Path::Rotation, true, &turn),
+                track(0, Path::Scale, true, &grow),
+            ],
+        );
+        // A shoulder twice the arm's at rest is stretched twice as far.
+        let mut shoulder = node("shoulder", NO_NODE, [5.0, 0.0, 0.0]);
+        shoulder.rest.scale = [2.0; 3];
+        let mut stretched = Skeleton::new(vec![shoulder]).rest();
+        stretched.sample(&clip, 0.0);
+        assert_eq!(stretched.local(0).rotation, QUARTER_Z);
+        assert_eq!(stretched.local(0).scale, [4.0, 6.0, 2.0]);
+        // A clip of its own sets what it has to the bit.
+        let mut arm_pose = arm.rest();
+        arm_pose.sample(&clip, 0.0);
+        assert_eq!(arm_pose.local(0).scale, [2.0, 3.0, 1.0]);
         // And a pose of the arm moves the other's nodes it has names for.
         let mut bent = arm.rest();
         bent.set_local(
@@ -1289,9 +1463,10 @@ mod tests {
         assert_eq!(boxes, [bent]);
 
         // On a wearer with an elbow and no hand, the elbow goes where the wearer's is, and
-        // the hand stays where its own file has it.
+        // the hand, which the wearer lacks, hangs from it as it does in its own file, a unit
+        // along.
         let wearer = Skeleton::new(vec![node("elbow", NO_NODE, [10.0, 0.0, 0.0])]);
-        let worn = wearer.rest();
+        let mut worn = wearer.rest();
         posing.set(&worn);
         let (first, count) = posing.joints_of(&binding, &worn, &mut joints).unwrap();
         let worn_joints = &joints[first as usize..][..count];
@@ -1301,7 +1476,29 @@ mod tests {
         ));
         assert!(near(
             transform_of(&worn_joints[1]).apply([2.0, 1.0, 0.0]),
-            [2.0, 1.0, 0.0]
+            [11.0, 0.0, 0.0]
+        ));
+        // And turns with it.
+        worn.set_local(
+            0,
+            NodePose {
+                rotation: QUARTER_Z,
+                ..worn.local(0)
+            },
+        );
+        posing.set(&worn);
+        let (first, count) = posing.joints_of(&binding, &worn, &mut joints).unwrap();
+        let worn_joints = &joints[first as usize..][..count];
+        assert!(near(
+            transform_of(&worn_joints[1]).apply([2.0, 1.0, 0.0]),
+            [10.0, 1.0, 0.0]
+        ));
+        // The shoulder, which the wearer lacks, with nothing above it that it has, stays where
+        // its own file has it.
+        let (first, _) = posing.joints_of(&sleeve, &worn, &mut joints).unwrap();
+        assert!(near(
+            transform_of(&joints[first as usize]).apply([0.0; 3]),
+            [0.0, 1.0, 0.0]
         ));
 
         // A mesh with no skin goes with the node that places it.

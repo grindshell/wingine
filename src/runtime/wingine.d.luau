@@ -448,9 +448,9 @@ export type Text3dOptions = {
     glow: Color?,
 }
 
---- How `graphics.draw_mesh` and `graphics.draw_model` place, color and light what they draw:
---- scaled, rolled, pitched and turned, in that order, about its origin.
-export type DrawOptions3d = {
+--- How something placed in 3D is turned and stretched about its origin: scaled, rolled,
+--- pitched and turned, in that order, or by `axes`, which say all of that at once.
+export type Orientation3d = {
     --- Radians to turn about `y`, counter-clockwise seen from above.
     yaw: number?,
     --- Radians to turn about `x`, counter-clockwise seen from `+x`.
@@ -459,6 +459,15 @@ export type DrawOptions3d = {
     roll: number?,
     --- A scale along every axis, or a vector of one for each.
     scale: (number | vector)?,
+    --- Where its `x`, `y` and `z` axes go, as `pose:placed` and `model:node` give them, to put
+    --- it where a node is: in its place of `yaw`, `pitch`, `roll` and `scale`, which it can't
+    --- be given with.
+    axes: { vector }?,
+}
+
+--- How `graphics.draw_mesh` and `graphics.draw_model` place, color and light what they draw:
+--- scaled, rolled, pitched and turned, in that order, about its origin, or by `axes`.
+export type DrawOptions3d = Orientation3d & {
     --- A color its colors are multiplied by. By default, white.
     tint: Color?,
     --- Whether it shades what's behind it from lights with `shadows`. By default, `true`.
@@ -973,11 +982,23 @@ declare extern type Model with
     function joints(self): { string }
     --- Whether the scene contains a node with this name, including nodes without meshes.
     function has_node(self, name: string): boolean
+    --- Where the node named `name` is in the model as modelled, with every node above it
+    --- applied, though it places no mesh: its origin, then its `x`, `y` and `z` axes, scaled as
+    --- it is. A marker a modeller left, such as where smoke rises or a hand holds a tool. Given
+    --- where the model is drawn and how, as `graphics.draw_model` takes them, where that puts
+    --- the node. Nothing if the scene has no node of the name.
+    function node(
+        self,
+        name: string,
+        position: vector?,
+        options: Orientation3d?
+    ): (vector?, vector?, vector?, vector?)
     --- Returns the animations in file order.
     function clips(self): { ModelClip }
     --- Returns the first clip with this name, or nil if there is none.
     function clip(self, name: string): ModelClip?
-    --- Creates an independent rest pose, or nil for a model with no skeleton.
+    --- Creates an independent rest pose of the file's nodes, or nil for a model the file of
+    --- which has none.
     function new_pose(self): Pose?
 end
 
@@ -1003,13 +1024,27 @@ end
 declare extern type Pose with
     --- Returns this pose to rest.
     function reset(self): ()
-    --- Samples at time in seconds, holding the end keys outside the clip.
+    --- Samples at time in seconds, holding the end keys outside the clip. A clip of another
+    --- model's file moves the nodes named as its own: it turns them as it turns its own, but
+    --- moves and stretches them only as far as it moves and stretches its own from rest.
     function sample(self, clip: ModelClip, time: number): ()
-    --- Blends toward another pose by an amount from 0 to 1.
-    function mix(self, other: Pose, amount: number): ()
+    --- Blends toward another pose by an amount from 0 to 1: all of it, or only the node named
+    --- `from` and the nodes in it, such as an arm's action over a walk. Errors if the skeleton
+    --- has no node named `from`.
+    function mix(self, other: Pose, amount: number, from: string?): ()
+    --- Returns a pose of the same skeleton as this one is now, which changes apart from it: what
+    --- to cross-fade from when one clip takes over from another.
+    function copy(self): Pose
     --- Where the node named `name` stands in the model in this pose: its origin, then its `x`,
-    --- `y` and `z` axes, scaled as it is. Nothing if the skeleton has no node of the name.
-    function placed(self, name: string): (vector?, vector?, vector?, vector?)
+    --- `y` and `z` axes, scaled as it is. Given where the model is drawn and how, as
+    --- `graphics.draw_model` takes them, where that puts the node, to draw something there with
+    --- `axes`. Nothing if the skeleton has no node of the name.
+    function placed(
+        self,
+        name: string,
+        position: vector?,
+        options: Orientation3d?
+    ): (vector?, vector?, vector?, vector?)
     --- Turns the node named `name` by `angle` radians about `axis`, a direction in the model,
     --- counter-clockwise seen from where `axis` points, about the node's origin. The nodes in
     --- it turn with it. Errors if the skeleton has no node of the name.

@@ -5428,8 +5428,9 @@ fn luau_games_load_and_draw_models() {
 
     // A top and four legs, each a box.
     assert_eq!(simulation.eval::<u32>("desk:triangle_count()"), 60);
-    assert!(simulation.eval::<bool>("desk:new_pose() == nil and #desk:clips() == 0"));
-    assert!(simulation.eval::<bool>("#desk:joints() == 0 and not desk:parts()[1]:has_binding()"));
+    // Its parts are each placed whole by a node, which a pose moves, though it has no skin.
+    assert!(simulation.eval::<bool>("desk:new_pose() ~= nil and #desk:clips() == 0"));
+    assert!(simulation.eval::<bool>("#desk:joints() == 0 and desk:parts()[1]:has_binding()"));
     let bounds: [f32; 6] = simulation
         .eval::<(f32, f32, f32, f32, f32, f32)>("low.x, low.y, low.z, high.x, high.y, high.z")
         .into();
@@ -5606,6 +5607,81 @@ fn luau_poses_place_turn_and_shift_nodes() {
             local _, across = pose:placed('forearm.L')
             pose:turn('forearm.L', across, math.pi / 2)
             assert(near(pose:placed('forearm.L'), swaying + v(0, 0.1, 0)))
+            checked = true",
+        )],
+    );
+    let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/models");
+    fs::copy(models.join("scarecrow.glb"), folder.join("scarecrow.glb")).unwrap();
+    let mut simulation = simulation(&folder);
+    simulation.step();
+    assert_eq!(simulation.game().error().map(ToString::to_string), None);
+    assert!(simulation.eval::<bool>("checked"));
+}
+
+/// A model's nodes as modelled, placed in the world as a draw places the model; a pose's copy;
+/// a mix of one node and those in it; and placing by axes.
+#[test]
+#[cfg(feature = "models")]
+fn luau_poses_copy_mix_in_part_and_place_in_the_world() {
+    let folder = game(
+        "placed_poses",
+        &[(
+            "main.luau",
+            "local g = require('@wingine').graphics
+            local v = vector.create
+            local function near(a, b) return vector.magnitude(a - b) < 1e-4 end
+            local function fails(f, expected)
+                local ok, err = pcall(f)
+                assert(not ok and string.find(tostring(err), expected, 1, true), tostring(err))
+            end
+            local body = g.load_model('scarecrow.glb')
+            local sway = assert(body:clip('Sway'))
+            local rest = assert(body:new_pose())
+
+            -- As modelled, where a pose at rest has it.
+            local at, x, y, z = body:node('forearm.L')
+            local posed, px, py, pz = rest:placed('forearm.L')
+            assert(near(at, posed) and near(x, px) and near(y, py) and near(z, pz))
+            assert(body:node('absent') == nil)
+
+            -- In the world, as draw_model places the model: scaled, turned, then moved.
+            local function yawed(a) return v(a.z, a.y, -a.x) end
+            local options = { yaw = math.pi / 2, scale = 2 }
+            local placed, placed_x = body:node('forearm.L', v(1, 2, 3), options)
+            assert(near(placed, v(1, 2, 3) + yawed(at) * 2))
+            assert(near(placed_x, yawed(x) * 2))
+            assert(near(body:node('forearm.L', v(1, 2, 3)), at + v(1, 2, 3)))
+            assert(near(rest:placed('forearm.L', v(1, 2, 3), options), placed))
+            -- Axes say the same as that yaw and scale.
+            local axes = { v(0, 0, -2), v(0, 2, 0), v(2, 0, 0) }
+            assert(near(body:node('forearm.L', v(1, 2, 3), { axes = axes }), placed))
+            fails(function() body:node('arm.L', vector.zero, { axes = { v(1, 0, 0) } }) end,
+                'three vectors')
+            fails(function() body:node('arm.L', vector.zero, { axes = axes, yaw = 1 }) end,
+                'not both')
+            fails(function() body:node('arm.L', vector.zero, { axes = { 1, 2, 3 } }) end,
+                'three vectors')
+
+            -- A copy stays as the pose was.
+            local pose = body:new_pose()
+            pose:sample(sway, 0.5)
+            local swaying = pose:placed('forearm.L')
+            assert(not near(swaying, at))
+            local copy = pose:copy()
+            pose:reset()
+            assert(near(copy:placed('forearm.L'), swaying))
+            assert(near(pose:placed('forearm.L'), at))
+
+            -- Mixed from the left arm down, the right stays as it was.
+            local bent = body:new_pose()
+            bent:turn('arm.L', v(0, 1, 0), 1)
+            bent:turn('arm.R', v(0, 1, 0), 1)
+            assert(not near((bent:placed('forearm.R')), (rest:placed('forearm.R'))))
+            local mixed = body:new_pose()
+            mixed:mix(bent, 1, 'arm.L')
+            assert(near((mixed:placed('forearm.L')), (bent:placed('forearm.L'))))
+            assert(near((mixed:placed('forearm.R')), (rest:placed('forearm.R'))))
+            fails(function() mixed:mix(bent, 1, 'absent') end, 'no node named `absent`')
             checked = true",
         )],
     );

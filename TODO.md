@@ -32,14 +32,18 @@ The editor's plugins were left out. Items marked (checked) were confirmed by rea
 
 ## Shaped round one game
 
-- [ ] **A garment follows only a wearer with every one of its nodes** (checked).
+- [x] **A garment follows only a wearer with every one of its nodes** (checked).
   `Binding::stands` (`pose.rs`) places a node the wearer's skeleton has no node of its name for
   where its own file has it at rest, in the model: a cape's own bones, or a helmet parented to
   `head` in its file, stay standing as the wearer moves. Wastrone puts every garment's joint on
   its rig. Place such a node by its nearest matched ancestor, worked out once for each `onto`.
-- [ ] **Only a file with a skin or an animation has a skeleton** (checked).
+  Fixed: `Skeleton::onto` keeps, for each node the other lacks, the other's node of its nearest
+  matched ancestor and where it stands from that at rest (`Onto::below`), and `stands` places it
+  from there; one with none above it stays at rest.
+- [x] **Only a file with a skin or an animation has a skeleton** (checked).
   `Context::load_model` makes none for a file of rigid nodes, so a turret, a door or Qwine's
   rigid rigs can't be posed, and Luau's `model:new_pose()` is nil. Give any file with nodes one.
+  Fixed: every file with nodes has one, and each part a `Binding` by its node.
 - [ ] **Shortcut keys are read in the interface's pass.** `ui:key_presses` and `ui:key_name`
   hang off `Ui`, so a game reads presses in `gui` that it acts on in `update`, and parses saved
   bindings only in a pass: Wastrone works round it (`shortcuts.luau`). Tab now comes, since the
@@ -76,20 +80,25 @@ The editor's plugins were left out. Items marked (checked) were confirmed by rea
   and the fallen of a crowd" in `native.md`; "a city's floor" in the README and `nav.md`.
 - [ ] **What no example uses.** wingine-nav (its one user is Man Versus Mech), and the Luau
   features from Wastrone's patches: `set_spawn_size`, `emission`, `gui_covers`, `ui:area`,
-  `selected`, `ui:key_presses`, secondary clicks and a pose's `turn` and `shift`. AGENTS.md has
+  `selected`, `ui:key_presses`, secondary clicks and a pose's `turn` and `shift` (the course's
+  figure now turns its head with `turn`; `shift` is still unused). AGENTS.md has
   each finished with a game or example that uses it. A second game would also want of
   wingine-nav boxes at an angle, a radius for each search and costs; Qwine's "Finding a way"
   needs storeys and Luau.
 - [ ] **A texture made of pixels can't be written again.** `create_texture` has no
   `write_texture`, as `write_mesh` is to meshes, so a minimap or fog of war redrawn each frame
   makes a texture and a bind group each frame.
-- [ ] **Luau lacks a model's nodes and poses' copies.** `pose:placed` gives axes but draws take
+- [x] **Luau lacks a model's nodes and poses' copies.** `pose:placed` gives axes but draws take
   yaw, pitch and roll, so a gun in a hand is worked out by hand; there's no `model:node(name)`
   for a marker on a still model, no `pose:copy` (Wastrone mixes by 1) and no mask for `mix`, so
-  an upper body's action can't lie over a walk.
-- [ ] **A clip from another file copies its translations and scales**, so it stretches a body of
+  an upper body's action can't lie over a walk. Fixed: draws take `axes`; `model:node` and
+  `pose:placed` take where the model is drawn and how, and give the node there; `pose:copy`;
+  and `pose:mix(other, amount, from)` mixes a node and those in it (`Pose::mix_from`). The
+  course's figure uses each.
+- [x] **A clip from another file copies its translations and scales**, so it stretches a body of
   other proportions to its own (`ModelClip` onto another skeleton, `pose.rs`). Move only by how
-  far each is from the clip's skeleton at rest.
+  far each is from the clip's skeleton at rest. Fixed in `Pose::sample`, which still copies a
+  clip's values to the bit where the files have a node at rest alike.
 
 ## Correctness
 

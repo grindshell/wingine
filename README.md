@@ -219,9 +219,11 @@ Walk with the arrow keys, and point at a prop to name it.
 from Kenney's [Prototype Kit](https://kenney.nl/assets/prototype-kit) and made solid by a
 [physics world](docs/api/physics.md#in-3d). Its far side fades into the view's sky, a pale
 haze toward the horizon, by the view's fog, and everything in it casts a shadow from the view's
-sun.
+sun. The player is a figurine posed by its own animations: it walks as it moves and idles as it
+stands, holds up a coin once it has one, turns its head toward the nearest coin left, and nods
+once it has them all.
 
-![The figurine jumping, its shadow on the ground below, the course's far side fading into a pale sky](docs/screenshots/course.png)
+![The figurine jumping, holding out the coin it found and looking toward the next, its shadow on the ground below, the course's far side fading into a pale sky](docs/screenshots/course.png)
 
 Walk with the arrow keys or a stick, jump with Space, and zoom with the mouse wheel. The player
 climbs the stairs, pushes crates over, and has a shadow straight below it, where a jump will land.

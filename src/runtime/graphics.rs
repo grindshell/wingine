@@ -12,7 +12,7 @@ use crate::{
         Light, Lighting, Mesh, MeshData, MeshVertex, Model, ModelPart, Pose, Ray, Sprite,
         SpriteSheet, TextLayout, View3d,
     },
-    lua::{SceneNode, check_layer, packed_color, vector3},
+    lua::{SceneNode, check_layer, orientation, packed_color, vector3},
     math::{Affine3, Bounds3, Rect},
     particles::{ParticleSettings, ParticleSettings3d, Particles, Particles3d, seed_for},
     scene::{is_3d_settings, particle_settings, particle_settings_3d, plain},
@@ -848,10 +848,8 @@ fn no_view(function: &str) -> mlua::Error {
 
 /// How `graphics.draw_mesh` places and colors a mesh.
 struct MeshOptions {
-    yaw: f32,
-    pitch: f32,
-    roll: f32,
-    scale: [f32; 3],
+    /// How it's turned and stretched about its origin.
+    orientation: Affine3,
     sprite: Option<UserDataRef<Sprite>>,
     tint: Color,
     casts_shadow: bool,
@@ -864,10 +862,7 @@ impl MeshOptions {
     fn read(options: Option<&Table>) -> mlua::Result<Self> {
         let Some(options) = options else {
             return Ok(Self {
-                yaw: 0.0,
-                pitch: 0.0,
-                roll: 0.0,
-                scale: [1.0; 3],
+                orientation: Affine3::IDENTITY,
                 sprite: None,
                 tint: Color::WHITE,
                 casts_shadow: true,
@@ -875,24 +870,8 @@ impl MeshOptions {
                 blend: None,
             });
         };
-        let angle = |name: &str| -> mlua::Result<f32> {
-            Ok(options.get::<Option<f32>>(name)?.unwrap_or(0.0))
-        };
-        let scale = match options.get::<mlua::Value>("scale")? {
-            mlua::Value::Nil => [1.0; 3],
-            mlua::Value::Vector(scale) => vector3(scale),
-            mlua::Value::Number(scale) => [scale as f32; 3],
-            mlua::Value::Integer(scale) => [scale as f32; 3],
-            _ => {
-                let message = "a mesh's scale is a number, or a vector to scale each axis";
-                return Err(mlua::Error::runtime(message));
-            }
-        };
         Ok(Self {
-            yaw: angle("yaw")?,
-            pitch: angle("pitch")?,
-            roll: angle("roll")?,
-            scale,
+            orientation: orientation(Some(options))?,
             sprite: options.get("sprite")?,
             tint: options
                 .get::<Option<Color>>("tint")?
@@ -942,13 +921,9 @@ impl MeshOptions {
         .ok_or_else(|| no_view(name))
     }
 
-    /// Scales, rolls about `z`, pitches about `x` and turns about `y`, then moves to `position`.
+    /// Turns and stretches as its options say, then moves to `position`.
     fn transform(&self, position: [f32; 3]) -> Affine3 {
-        Affine3::from_translation(position)
-            * Affine3::from_rotation_y(self.yaw)
-            * Affine3::from_rotation_x(self.pitch)
-            * Affine3::from_rotation_z(self.roll)
-            * Affine3::from_scale(self.scale)
+        Affine3::from_translation(position) * self.orientation
     }
 }
 

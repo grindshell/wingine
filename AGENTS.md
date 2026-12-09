@@ -162,12 +162,16 @@ references in their own right.
   `Canvas3d::draw_part` draws one part in a color it's handed, which is how a Rust game leaves
   a part out or recolors one. Luau draws a part from `model:parts()` with `graphics.draw_model_part`.
   A file's skins and
-  animations are read too (`pose.rs`): a `Skeleton` is every node its scene reaches, a `Pose`
-  where each is in its parent (`Pose::sample` from a `ModelClip` at a time, `Pose::mix`, its
-  turns by `libm`), and a part's `Binding` how a pose moves it, a skinned mesh by its joints and
-  another whole by its node. `Canvas3d::draw_model_posed` and `draw_part_posed` draw by one,
-  and files meet by their nodes' names (`Skeleton::onto`, kept for each pair): a garment on its
-  wearer's pose, a clip on another file's. A skinned mesh is read where its joints have it at
+  animations are read too (`pose.rs`): a `Skeleton` is every node its scene reaches, which
+  every file with nodes has, skinned, animated or neither, a `Pose`
+  where each is in its parent (`Pose::sample` from a `ModelClip` at a time, `Pose::mix`, and
+  `mix_from` a node down, its turns by `libm`), and a part's `Binding` how a pose moves it, a
+  skinned mesh by its joints and another whole by its node. `Canvas3d::draw_model_posed` and
+  `draw_part_posed` draw by one, and files meet by their nodes' names (`Skeleton::onto`, an
+  `Onto` kept for each pair): a garment on its wearer's pose, its nodes the wearer lacks
+  following the nearest one above that it has (`Onto::below`), and a clip on another file's,
+  turning nodes as its own and moving and stretching them by how far it moves its own from rest,
+  so proportions keep. A skinned mesh is read where its joints have it at
   rest (`model_file::rest_move`), which Blender stores apart from them for an armature off the
   file's origin, so posed at rest and as modelled it's in one place; a part placing the same
   mesh without a skin is moved back (`PartData::moved_back`), posed or not. A skin of more
@@ -182,9 +186,12 @@ references in their own right.
   one's box (`Casters`). A view works a pose out once for the parts drawn by it one after
   another (`Posing`, by the pose's stamp, which every change to it renews). The pipelines for
   posed meshes, their bind group and the joints' buffer are made when one is first drawn
-  (`Posed`), so a game with none makes none. Luau samples and mixes poses from `model:new_pose()`,
-  bends them a node at a time by name, in the model (`placed`, `turn`, `shift`: `Pose::node`,
-  `turn`, `shift`), and supplies them to whole-model or part draws. Picking is by boxes
+  (`Posed`), so a game with none makes none. Luau samples, mixes (whole, or a node down) and
+  copies poses from `model:new_pose()`, bends them a node at a time by name, in the model
+  (`placed`, `turn`, `shift`: `Pose::node`, `turn`, `shift`), and supplies them to whole-model
+  or part draws. `placed` and `model:node` take a draw's position and turns, and draws take
+  `axes` (`lua::orientation`, which reads every draw's turns), to draw something where a node
+  is: the course's figure holds a coin so. Picking is by boxes
   (`Bounds3`, `Ray::hit_box`), and in Rust by triangles a game holds itself (`Ray::hit_triangle`):
   no mesh keeps its own where games read them, so a model file's are read again, without a GPU
   or its textures (`Model::read_triangles`). A mesh's vertices can be written again
@@ -474,7 +481,8 @@ game's tests check: after editing one, write it again with `SceneFile::write`.
 - `pong/`: Pong in Luau, with Luau tests and an icon; its match hash is pinned in `tests/pong.rs`.
 - `garden/`, `orchard/`, `cellar/`, `course/`, `quarry/`, `bonfire/`, `lettering/`: a scene with
   2D physics seen from above, a rigged character, a 2.5D cellar whose candles smoke in 3D, a 3D
-  course with physics, a level seen from the side with 2D bodies (both with their run's hash
+  course with physics and a figure the game poses by its clips, mixed, masked and bent, over a
+  hidden node the world walks, a level seen from the side with 2D bodies (both with their run's hash
   pinned), a night of particles and blend modes with fireworks, and a type specimen of the
   engine's fonts.
 - `bandstand/`: a rhythm game played to a song played live: layers faded in as the player keeps

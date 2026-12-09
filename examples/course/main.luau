@@ -28,6 +28,20 @@
 -- sun, out to 16 units from what the camera looks at, which is all of it. The shadow under the
 -- player isn't the sun's: it's a mesh, drawn straight below, which casts none.
 --
+-- The player's node is where the player is, for the world, but the figure the game draws there
+-- is posed by the figurine's own animations, which a scene's model doesn't play. Each part of
+-- the figurine is placed by a node, which its clips turn:
+--
+-- - It stands idly, and walks as it moves, mixing one into the other as it starts and stops.
+-- - Once it has a coin, it holds it up in its right hand: the clip that holds something out is
+--   mixed in from the right arm down (`pose:mix(holding, 1, "arm-right")`), so the rest of it
+--   still walks, and the coin is drawn where the hand is (`pose:placed`), turned as the arm is
+--   (`axes`).
+-- - Its head turns toward the nearest coin it hasn't found, as far as a neck turns
+--   (`pose:turn`).
+-- - With every coin found, it nods yes, twice, fading in from the pose it found the last one in,
+--   a copy kept then (`pose:copy()`), and back out to what it's doing.
+--
 -- Run with `cargo run -- examples/course`. The models are Kenney's Prototype Kit
 -- (<https://kenney.nl/assets/prototype-kit>, CC0). The game's state is in the global table
 -- `course`, where tests can see it.
@@ -70,9 +84,21 @@ local LOOK_ABOVE = vector.create(0, 0.4, 0)
 local ZOOM_STEP = 0.85
 local NEAREST = 0.4
 local FARTHEST = 2
--- How far the player waddles each way as it walks, in radians, and how quickly.
-local WADDLE = 0.15
-local WADDLE_SPEED = 14
+-- How quickly the figure takes up walking as it starts and leaves off as it stops: the part of
+-- the rest of the way it goes in a second, were it to keep going at that rate.
+local STRIDE_EASE = 10
+-- How far the figure's head turns toward a coin each way, in radians, and how quickly.
+local LOOK_MAX = 1.1
+local LOOK_EASE = 6
+local UP = vector.create(0, 1, 0)
+-- How far down its arm, from the shoulder, its hand holds a coin, and how big a coin it holds,
+-- as a part of the coins' own size.
+local HAND = 0.28
+local HELD = 0.6
+-- How many times the figure nods at the end, and over how many seconds it fades into and out of
+-- nodding.
+local NODS = 2
+local NOD_FADE = 0.25
 
 local world = wg.physics.world_3d()
 for _, node in view:tagged("solid") do
@@ -88,6 +114,20 @@ world:add(player, {
 world:add(fall, { sensor = true, shape = "box" })
 -- The shadow's ray goes through the player.
 local SHADOW_RAY = { except = player }
+-- The game draws the figure itself, posed.
+player:set_visible(false)
+
+local figurine = wg.graphics.load_model("models/figurine.glb")
+local coin_model = wg.graphics.load_model("models/coin.glb")
+local IDLE = assert(figurine:clip("idle"))
+local WALK = assert(figurine:clip("walk"))
+local HOLD = assert(figurine:clip("holding-right"))
+local NOD = assert(figurine:clip("emote-yes"))
+-- Poses of a clip each, mixed into the one drawn.
+local walking = assert(figurine:new_pose())
+local holding = assert(figurine:new_pose())
+local nodding = assert(figurine:new_pose())
+holding:sample(HOLD, 0)
 
 type Coin = { node: SceneNode, home: vector, found: boolean }
 local coins: { Coin } = {}
@@ -111,7 +151,7 @@ course = {
     facing = 0,
     -- How far the camera is from the player, as a fraction of `CAMERA_OFFSET`.
     zoom = 1,
-    -- Seconds the player has been walking without stopping, for its waddle.
+    -- Seconds the player has been walking without stopping, for its stride.
     walk_time = 0,
     crates = crates,
     coins = coins,
@@ -119,6 +159,16 @@ course = {
     -- Whether every coin has been found.
     done = false,
     time = 0,
+    figurine = figurine,
+    -- The pose the figure is drawn in, worked out each update.
+    pose = assert(figurine:new_pose()),
+    -- How far it walks rather than stands, from 0 to 1.
+    stride = 0,
+    -- How far its head is turned toward a coin, in radians about its up, from ahead.
+    look = 0,
+    -- When it found the last coin, and the pose it was in then, which its nod fades in from.
+    finished_at = nil :: number?,
+    finished_in = nil :: Pose?,
 }
 
 -- Where the player's feet are.
@@ -167,8 +217,7 @@ local function walk(dt: number)
     else
         course.walk_time = 0
     end
-    local waddle = if grounded then math.sin(course.walk_time * WADDLE_SPEED) * WADDLE else 0
-    player:set_orientation(course.facing, 0, waddle)
+    player:set_orientation(course.facing)
 end
 
 -- Whether `nodes` has the player among them.
@@ -195,6 +244,10 @@ local function collect()
             coin.node:set_visible(false)
             course.found += 1
             course.done = course.found == #coins
+            if course.done then
+                course.finished_at = course.time
+                course.finished_in = course.pose:copy()
+            end
         end
     end
 end
@@ -230,6 +283,63 @@ local function cast_shadow()
     end
 end
 
+-- The nearest coin to `point` that hasn't been found, if any hasn't.
+local function nearest_coin(point: vector): Coin?
+    local nearest: Coin? = nil
+    local distance = math.huge
+    for _, coin in coins do
+        local away = vector.magnitude(coin.node:position_3d() - point)
+        if not coin.found and away < distance then
+            nearest, distance = coin, away
+        end
+    end
+    return nearest
+end
+
+-- Poses the figure for this update.
+local function pose_figure(dt: number)
+    local pose = course.pose
+    -- Standing, and walking as it moves on the ground.
+    local moving = if course.walk_time > 0 and course.grounded then 1 else 0
+    course.stride += (moving - course.stride) * math.min(dt * STRIDE_EASE, 1)
+    pose:sample(IDLE, course.time % IDLE:duration())
+    walking:sample(WALK, course.walk_time % WALK:duration())
+    pose:mix(walking, course.stride)
+
+    -- Holding up what it has found, from its right shoulder down.
+    if course.found > 0 then
+        pose:mix(holding, 1, "arm-right")
+    end
+
+    -- Nodding, fading in from the pose it found the last coin in, and out to what it's doing.
+    local finished_at, finished_in = course.finished_at, course.finished_in
+    if finished_at and finished_in then
+        local into = course.time - finished_at
+        local length = NOD:duration() * NODS
+        if into < length then
+            nodding:sample(NOD, into % NOD:duration())
+            if into < NOD_FADE then
+                nodding:mix(finished_in, 1 - into / NOD_FADE)
+            end
+            pose:mix(nodding, math.min((length - into) / NOD_FADE, 1))
+        end
+    end
+
+    -- Its head turned toward the nearest coin it hasn't found, as far as it turns.
+    local toward = 0
+    local head = pose:placed("head", course.feet(), { yaw = course.facing })
+    local coin = if head then nearest_coin(head) else nil
+    if head and coin then
+        local to = coin.node:position_3d() - head
+        -- From where it faces, the short way round.
+        local turn = math.atan2(to.x, to.z) - course.facing
+        turn = (turn + math.pi) % (2 * math.pi) - math.pi
+        toward = math.clamp(turn, -LOOK_MAX, LOOK_MAX)
+    end
+    course.look += (toward - course.look) * math.min(dt * LOOK_EASE, 1)
+    pose:turn("head", UP, course.look)
+end
+
 function update(dt: number)
     course.time += dt
     zoom()
@@ -238,6 +348,7 @@ function update(dt: number)
     catch_fallen()
     collect()
     cast_shadow()
+    pose_figure(dt)
 end
 
 local font = wg.graphics.default_font()
@@ -248,6 +359,22 @@ function draw()
     view:set_camera(course.camera())
     wg.graphics.draw_scene(level)
 
+    -- The figure where the player is, turned the way it faces, in the view the scene drew last,
+    -- and a coin in its hand once it has one.
+    local feet = course.feet()
+    local facing = { yaw = course.facing }
+    wg.graphics.draw_model(figurine, feet, { yaw = course.facing, pose = course.pose })
+    if course.found > 0 then
+        local shoulder, x, y, z = course.pose:placed("arm-right", feet, facing)
+        if shoulder and x and y and z then
+            -- Down the arm from the shoulder, standing up out of the hand, its face along the
+            -- arm: the coin's `x` along the arm's `y`, its `y` along the arm's `z`, and its `z`
+            -- along the arm's `x`.
+            local axes = { y * HELD, z * HELD, x * HELD }
+            wg.graphics.draw_model(coin_model, shoulder - y * HAND, { axes = axes })
+        end
+    end
+
     -- The HUD, over the view.
     local width = wg.graphics.size()
     wg.graphics.fill_rect(0, 0, width, 14, "#00000080")
@@ -255,8 +382,10 @@ function draw()
     local hint = "Arrows walk, Space jumps"
     wg.graphics.draw_text(font, hint, width - font:measure(hint) - 4, 3, "#ffffff")
     if course.done then
+        -- Over the figure's head, where the figurine has it.
         local message = "Every coin found!"
-        local x, y = view:project(course.feet() + vector.create(0, 1, 0))
+        local head = figurine:node("head", feet, facing) or feet
+        local x, y = view:project(head + vector.create(0, 0.5, 0))
         if x and y then
             wg.graphics.draw_text(font, message, x - font:measure(message) / 2, y - 10, "#ffd870")
         end
