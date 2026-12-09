@@ -256,6 +256,37 @@ impl Obstacles {
         }
     }
 
+    /// Calls `visit` with each box that shares a point with `area`, an edge's included, and its
+    /// id, by id.
+    pub(crate) fn overlapping(&self, area: Area, mut visit: impl FnMut(usize, Area)) {
+        // A box that shares a point with the area, within the cells' reach of the bounds, is
+        // listed in the cell of that point, as the cells are placed.
+        let reached = self.bounds.grown(self.reach);
+        if self.live <= FEW || !reached.contains(area.min) || !reached.contains(area.max) {
+            for (id, other) in self.iter() {
+                if other.overlaps(area) {
+                    visit(id, other);
+                }
+            }
+            return;
+        }
+        let mut ids: Vec<u32> = Vec::new();
+        for row in self.row(area.min.y)..=self.row(area.max.y) {
+            for column in self.column(area.min.x)..=self.column(area.max.x) {
+                let cell = self.cell(row * self.columns + column);
+                ids.extend(
+                    cell.iter()
+                        .filter(|&&id| self.areas[id as usize].overlaps(area)),
+                );
+            }
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        for id in ids {
+            visit(id as usize, self.areas[id as usize]);
+        }
+    }
+
     /// The first box, by id, that `point` is inside, grown by `margin`: where a body reaching
     /// `margin` from its middle can't stand.
     pub fn inside(&self, point: Point, margin: f32) -> Option<usize> {

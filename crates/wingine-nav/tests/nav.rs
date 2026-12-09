@@ -209,18 +209,64 @@ fn length(from: Point, way: &Way) -> f32 {
     length
 }
 
-/// The shortest way by every corner that sees another, turning or not: what the ways' joins
-/// leave out must never make one longer.
-fn shortest_of_all(obstacles: &Obstacles, radius: f32, out: f32, from: Point, to: Point) -> f32 {
+/// The doorways between every two boxes, asked of every pair: where the two, grown by `radius`,
+/// leave a gap no wider than twice `clearance`, a point in its middle at each end of the stretch
+/// they face each other along, `clearance` past it, or one between a corner of each.
+fn doorways_of_all(obstacles: &Obstacles, radius: f32, clearance: f32) -> Vec<Point> {
+    let boxes: Vec<Area> = obstacles
+        .iter()
+        .map(|(_, area)| area.grown(radius))
+        .collect();
+    let mut points = Vec::new();
+    for (i, a) in boxes.iter().enumerate() {
+        for b in &boxes[i + 1..] {
+            // How far apart along an axis, and the middle of the gap.
+            let apart = |a_low: f32, a_high: f32, b_low: f32, b_high: f32| {
+                if b_low >= a_high {
+                    (b_low - a_high, (a_high + b_low) / 2.0)
+                } else {
+                    (a_low - b_high, (b_high + a_low) / 2.0)
+                }
+            };
+            let (x, middle_x) = apart(a.min.x, a.max.x, b.min.x, b.max.x);
+            let (y, middle_y) = apart(a.min.y, a.max.y, b.min.y, b.max.y);
+            let widest = 2.0 * clearance;
+            if x > widest || y > widest || (x <= 0.0 && y <= 0.0) {
+                continue;
+            }
+            if x > 0.0 && y > 0.0 {
+                points.push(Point::new(middle_x, middle_y));
+            } else if y > 0.0 {
+                points.push(Point::new(a.min.x.max(b.min.x) - clearance, middle_y));
+                points.push(Point::new(a.max.x.min(b.max.x) + clearance, middle_y));
+            } else {
+                points.push(Point::new(middle_x, a.min.y.max(b.min.y) - clearance));
+                points.push(Point::new(middle_x, a.max.y.min(b.max.y) + clearance));
+            }
+        }
+    }
+    points
+}
+
+/// The shortest way by every corner and doorway that sees another, turning or not: what the
+/// ways' joins leave out must never make one longer.
+fn shortest_of_all(
+    obstacles: &Obstacles,
+    radius: f32,
+    clearance: f32,
+    from: Point,
+    to: Point,
+) -> f32 {
     if obstacles.first(from, to, radius).is_none() {
         return (to - from).length();
     }
     let mut points = vec![from, to];
-    for (_, area) in obstacles.iter() {
-        for corner in area.corners(out) {
-            if obstacles.bounds().contains(corner) && obstacles.inside(corner, radius).is_none() {
-                points.push(corner);
-            }
+    let corners = obstacles
+        .iter()
+        .flat_map(|(_, area)| area.corners(radius + clearance));
+    for corner in corners.chain(doorways_of_all(obstacles, radius, clearance)) {
+        if obstacles.bounds().contains(corner) && obstacles.inside(corner, radius).is_none() {
+            points.push(corner);
         }
     }
     let mut cost = vec![f32::INFINITY; points.len()];
@@ -263,7 +309,7 @@ fn a_way_found_is_the_shortest_and_walks_into_nothing() {
                     continue;
                 }
                 let found = ways.find(&obstacles, from, to, &mut way);
-                let shortest = shortest_of_all(&obstacles, 0.4, 1.0, from, to);
+                let shortest = shortest_of_all(&obstacles, 0.4, 0.6, from, to);
                 if !found {
                     assert!(
                         shortest.is_infinite() || obstacles.inside(to, 0.4).is_some(),
@@ -394,7 +440,7 @@ fn the_same_fields_give_the_same_ways_on_every_platform() {
             }
         }
     }
-    assert_eq!(hash, 3_183_234_137_555_634_245);
+    assert_eq!(hash, 9_306_444_706_592_794_482);
 }
 
 /// Squares 50 across, four by four over `bounds()`, and doors no more than 16 apart.
@@ -518,6 +564,78 @@ fn a_wall_along_a_side_is_passed_through_its_one_gap() {
     );
 }
 
+/// The ways made whole and by region over `obstacles`, for bodies reaching 0.4 that pass 0.6
+/// further off each corner.
+fn both_ways(obstacles: &Obstacles) -> [Ways; 2] {
+    [
+        Ways::new(obstacles, 0.4, 0.6),
+        Ways::by_region(obstacles, 0.4, 0.6, REGION, DOOR),
+    ]
+}
+
+#[test]
+fn a_doorway_narrower_than_the_clearance_either_side_is_passed_through() {
+    // A wall across the bounds along `x` = 0 but for a doorway 1.2 wide: 0.4 once each side of
+    // it grows by the radius, where a corner either side stands 0.6 off its own.
+    let mut obstacles = Obstacles::new(bounds(), 8.0, 8.0);
+    obstacles.add(Area::from_corners(
+        Point::new(-0.5, -100.0),
+        Point::new(0.5, 20.0),
+    ));
+    obstacles.add(Area::from_corners(
+        Point::new(-0.5, 21.2),
+        Point::new(0.5, 100.0),
+    ));
+    let (from, to) = (Point::new(10.0, 22.0), Point::new(-10.0, 19.0));
+    for mut ways in both_ways(&obstacles) {
+        let mut way = Way::new();
+        assert!(ways.reachable(&obstacles, from, to));
+        assert!(ways.find(&obstacles, from, to, &mut way));
+        clear(&obstacles, from, &way);
+        assert_eq!(way.end(), Some(to));
+        assert!(
+            way.points()
+                .iter()
+                .any(|point| point.y > 20.4 && point.y < 20.8 && point.x.abs() <= 1.5),
+            "through the doorway: {:?}",
+            way.points()
+        );
+    }
+}
+
+#[test]
+fn a_way_passes_between_two_corners_nearer_than_the_clearance() {
+    // Two boxes from opposite corners, past the bounds, nearly meeting at the origin: 0.4 apart
+    // each way once grown by the radius, where each one's corner there would stand in the other.
+    let mut obstacles = Obstacles::new(bounds(), 8.0, 8.0);
+    obstacles.add(Area::from_corners(
+        Point::new(-200.0, -200.0),
+        Point::new(0.0, 0.0),
+    ));
+    obstacles.add(Area::from_corners(
+        Point::new(1.2, 1.2),
+        Point::new(200.0, 200.0),
+    ));
+    let (from, to) = (Point::new(-5.0, 5.0), Point::new(5.0, -5.0));
+    for mut ways in both_ways(&obstacles) {
+        let mut way = Way::new();
+        assert!(ways.reachable(&obstacles, from, to));
+        assert!(ways.find(&obstacles, from, to, &mut way));
+        clear(&obstacles, from, &way);
+        assert_eq!(way.end(), Some(to));
+    }
+    // Made whole, through the doorway midway between the corners, the one point between.
+    let [mut whole, _] = both_ways(&obstacles);
+    let mut way = Way::new();
+    assert!(whole.find(&obstacles, from, to, &mut way));
+    let between = |value: f32| value > 0.4 && value < 0.8;
+    assert!(
+        matches!(way.points(), [door, end] if between(door.x) && between(door.y) && *end == to),
+        "{:?}",
+        way.points()
+    );
+}
+
 #[test]
 fn a_box_where_four_squares_meet_is_walked_round() {
     let mut obstacles = Obstacles::new(bounds(), 8.0, 8.0);
@@ -629,7 +747,7 @@ fn the_same_fields_give_the_same_ways_by_region_on_every_platform() {
             }
         }
     }
-    assert_eq!(hash, 14_422_852_973_397_716_097);
+    assert_eq!(hash, 648_747_944_425_331_067);
 }
 
 /// The index lays out a list as long as its cells at once, so it refuses a field of more than

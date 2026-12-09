@@ -2,7 +2,10 @@
 //! each other, searched for the shortest way between two points.
 //!
 //! Round boxes, no way is shorter than one from corner to corner, so the corners are all a way
-//! needs (a visibility graph). Every two corners that see each other are joined: leaving out the
+//! needs (a visibility graph). A corner stands the clearance off its box, so where two boxes leave
+//! a gap a body fits through but too narrow for the clearance off each, their corners would stand
+//! past each other, and no way between them pass through: **doorways** stand in the middle of it
+//! instead, at each end of it. Every two corners that see each other are joined: leaving out the
 //! joins a way could never turn at would make fewer, but the ways found among the boxes a seed
 //! scatters were then longer, now and then, than the shortest. Corners joined, however far round,
 //! are kept in groups, so a way that doesn't exist can be known without searching for it
@@ -138,7 +141,8 @@ impl Ord for Open {
 impl Ways {
     /// The ways round the boxes of `obstacles` for bodies reaching `radius` from their middle,
     /// passing `clearance` further off each corner, made whole: every two corners that see each
-    /// other joined.
+    /// other joined. Through a gap between two boxes narrower than twice the clearance, as each
+    /// grows by the radius, ways pass along its middle.
     ///
     /// # Panics
     ///
@@ -353,11 +357,23 @@ impl Ways {
         if self.squares.len() != self.regions() {
             self.squares = vec![Square::default(); self.regions()];
         }
-        // The corners in each square made again, by their box's id.
+        // The corners in each square made again, by their box's id, each box's doorways after
+        // its corners.
         let out = self.radius + self.clearance;
         let mut corners: Vec<Vec<Point>> = vec![Vec::new(); self.regions()];
-        for (_, area) in obstacles.iter() {
-            for at in area.corners(out) {
+        let mut doorways = Vec::new();
+        for (id, area) in obstacles.iter() {
+            // A box's doorways are no further off it than its corners.
+            doorways.clear();
+            let reach = area.grown(out);
+            if self.clearance > 0.0 && reach.overlaps(self.bounds) && self.meets(redo, reach) {
+                self.doorways(obstacles, id, area, &mut doorways);
+            }
+            for at in area
+                .corners(out)
+                .into_iter()
+                .chain(doorways.iter().copied())
+            {
                 let square = self.square_of(at);
                 if redo[square]
                     && self.bounds.contains(at)
@@ -373,6 +389,58 @@ impl Ways {
             }
         }
         self.lay_out();
+    }
+
+    /// Whether `area` meets a square `redo` marks.
+    fn meets(&self, redo: &[bool], area: Area) -> bool {
+        let (low_column, low_row) = self.square_at(area.min);
+        let (high_column, high_row) = self.square_at(area.max);
+        (low_row..=high_row)
+            .any(|row| (low_column..=high_column).any(|column| redo[row * self.columns + column]))
+    }
+
+    /// Adds to `points` the doorways between the box `id`, `area`, and each box after it, where
+    /// the two, grown by the radius, have a gap between them no wider than twice the clearance:
+    /// too narrow for the corners either side, the clearance off each box, to stand in it, so
+    /// they'd stand past each other and no way between them would pass through. Doorways stand in
+    /// the middle of it instead, as doors on a stretch too narrow for two do. Across a gap where
+    /// the two face each other along an axis, one at each end of the stretch they face each other
+    /// along, the clearance past it; at one between a corner of each, one between the two.
+    fn doorways(&self, obstacles: &Obstacles, id: usize, area: Area, points: &mut Vec<Point>) {
+        let (radius, clearance) = (self.radius, self.clearance);
+        let widest = 2.0 * clearance;
+        let grown = area.grown(radius);
+        obstacles.overlapping(area.grown(2.0 * (radius + clearance)), |other_id, other| {
+            if other_id <= id {
+                return;
+            }
+            let other = other.grown(radius);
+            // How far apart they are along an axis, less than 0 where they overlap along it, and
+            // where the middle of the gap is.
+            let gap = |low: f32, high: f32, other_low: f32, other_high: f32| {
+                if other_low >= high {
+                    (other_low - high, (high + other_low) / 2.0)
+                } else {
+                    (low - other_high, (other_high + low) / 2.0)
+                }
+            };
+            let (across_x, middle_x) = gap(grown.min.x, grown.max.x, other.min.x, other.max.x);
+            let (across_y, middle_y) = gap(grown.min.y, grown.max.y, other.min.y, other.max.y);
+            if across_x > widest || across_y > widest || (across_x <= 0.0 && across_y <= 0.0) {
+                return;
+            }
+            if across_x > 0.0 && across_y > 0.0 {
+                points.push(Point::new(middle_x, middle_y));
+            } else if across_y > 0.0 {
+                let (low, high) = (grown.min.x.max(other.min.x), grown.max.x.min(other.max.x));
+                points.push(Point::new(low - clearance, middle_y));
+                points.push(Point::new(high + clearance, middle_y));
+            } else {
+                let (low, high) = (grown.min.y.max(other.min.y), grown.max.y.min(other.max.y));
+                points.push(Point::new(middle_x, low - clearance));
+                points.push(Point::new(middle_x, high + clearance));
+            }
+        });
     }
 
     /// The square `index`, holding `corners`: those and the doors on its sides, and every two of

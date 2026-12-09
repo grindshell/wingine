@@ -96,8 +96,11 @@ if ways.find(&obstacles, from, to, &mut way) {
 
 `Ways::new(obstacles, radius, clearance)` is the ways round an index's boxes for bodies reaching
 `radius`, through each box's corners, grown by the radius and the clearance, but for those out of
-the bounds or where a body can't stand. Every two corners that see each other are joined (a
-visibility graph), and round boxes no way is shorter than one along those joins.
+the bounds or where a body can't stand. Where two boxes, grown by the radius, leave a gap no wider
+than twice the clearance, a doorway, say, the corners either side would stand past each other, so
+**doorways** stand in the middle of the gap instead, at each end of it, and ways through it pass
+along its middle. Every two corners that see each other are joined (a visibility graph), and round
+boxes no way is shorter than one along those joins.
 
 - `find(obstacles, from, to, &mut way)` fills `way` with the shortest way, and returns false if
   `to` is inside a box or can't be got to. A way in the clear is just `to`. It searches by A*,

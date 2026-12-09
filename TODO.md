@@ -103,11 +103,13 @@ The editor's plugins were left out. Items marked (checked) were confirmed by rea
   it's called: a field that loses focus to Enter in the same pass, and Escape, which egui takes
   focus away for before any widget runs, are reported as shortcuts, though `input` never saw them.
   Fixed: the presses are those that reached `input`, decided as each arrived.
-- [ ] **A doorway a body fits through is on no whole way** (checked). `Ways::make` puts corners
+- [x] **A doorway a body fits through is on no whole way** (checked). `Ways::make` puts corners
   only the radius and the clearance out, so a gap between two boxes, grown by the radius, no
   wider than about twice the clearance has no corner in line with it: with radius 0.4 and
   clearance 0.6, `Ways::new` finds no way through a 1.2 wide doorway in a wall, which `by_region`
-  finds through a door at its middle, as `nav.md` says they never differ.
+  finds through a door at its middle, as `nav.md` says they never differ. Between two corners
+  nearer than that, neither corner stands at all. Fixed: such a gap has doorways in its middle
+  (`Ways::doorways`), at each end of it, or one between the corners.
 - [ ] **`by_region` finds nothing from inside a box that covers its square.** The square has no
   corners or doors to start from, where `Ways::new`'s `first` passes over a box the start is in.
   The test leaves such starts out.
