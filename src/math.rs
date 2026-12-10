@@ -260,13 +260,29 @@ impl Affine3 {
     }
 
     /// Where `point` goes.
-    pub fn apply(&self, point: [f32; 3]) -> [f32; 3] {
-        add3(self.apply_vector(point), self.translation)
+    ///
+    /// It and `apply_vector` are written out, axis by axis: built with `[0, 1, 2].map`, as they
+    /// were, they took several times as long, and the renderer places a box with them for each
+    /// mesh it tests against a view's sight or a shadow map's.
+    #[inline]
+    pub fn apply(&self, [x, y, z]: [f32; 3]) -> [f32; 3] {
+        let (a, b, c, t) = (self.x_axis, self.y_axis, self.z_axis, self.translation);
+        [
+            a[0] * x + b[0] * y + c[0] * z + t[0],
+            a[1] * x + b[1] * y + c[1] * z + t[1],
+            a[2] * x + b[2] * y + c[2] * z + t[2],
+        ]
     }
 
     /// Where the step `vector` goes, which the translation doesn't move.
+    #[inline]
     pub fn apply_vector(&self, [x, y, z]: [f32; 3]) -> [f32; 3] {
-        [0, 1, 2].map(|i| self.x_axis[i] * x + self.y_axis[i] * y + self.z_axis[i] * z)
+        let (a, b, c) = (self.x_axis, self.y_axis, self.z_axis);
+        [
+            a[0] * x + b[0] * y + c[0] * z,
+            a[1] * x + b[1] * y + c[1] * z,
+            a[2] * x + b[2] * y + c[2] * z,
+        ]
     }
 
     /// How much the transform scales volumes by: negative if it mirrors, 0 if it squashes

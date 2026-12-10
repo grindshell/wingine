@@ -261,7 +261,8 @@ export type FrameStats = {
     --- calls `draw_calls` doesn't count.
     shadow_maps: number,
     --- Meshes and parts of models drawn into those shadow maps, each counted once for each map
-    --- that drew it: a map leaves out those wholly outside what it takes in. 0 for a frame that
+    --- that drew it: a map leaves out those wholly outside what it takes in, but for a native
+    --- library's meshes drawn in sight, all of which a sun's map draws. 0 for a frame that
     --- wasn't rendered.
     shadow_meshes: number,
     --- Lights with `shadows` that lit a 3D view without them, there being more than the 24

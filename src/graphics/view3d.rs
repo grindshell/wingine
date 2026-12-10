@@ -765,17 +765,23 @@ impl Sides {
 /// axis, which is quicker to work out than its corners and to test. It's grown by a little of how
 /// far it is from the world's origin, for the roundoff between its corners worked out here and a
 /// mesh's placed by the GPU. `None` for a box that isn't numbers, of which nothing can be said.
-#[inline]
+///
+/// It's worked out for each mesh tested against a view's sight, and for each that casts into
+/// shadow maps, so it's written out, axis by axis, and always inlined, which took a small box
+/// from 27 ns to under 8: built with `[0, 1, 2].map` and called, it was several times slower.
+#[inline(always)]
 pub(crate) fn placed_box(bounds: &Bounds3, transform: &Affine3) -> Option<([f32; 3], [f32; 3])> {
-    let middle = transform.apply(bounds.center());
-    let half = bounds.size().map(|size| size / 2.0);
-    let axes = [transform.x_axis, transform.y_axis, transform.z_axis];
-    let reach = [0, 1, 2].map(|i| {
-        let reach = (axes[0][i] * half[0]).abs()
-            + (axes[1][i] * half[1]).abs()
-            + (axes[2][i] * half[2]).abs();
+    let (min, max) = (bounds.min, bounds.max);
+    let [(x0, x1), (y0, y1), (z0, z1)] = [(min[0], max[0]), (min[1], max[1]), (min[2], max[2])];
+    let center = [(x0 + x1) / 2.0, (y0 + y1) / 2.0, (z0 + z1) / 2.0];
+    let half = [(x1 - x0) / 2.0, (y1 - y0) / 2.0, (z1 - z0) / 2.0];
+    let middle = transform.apply(center);
+    let (a, b, c) = (transform.x_axis, transform.y_axis, transform.z_axis);
+    let across = |i: usize| {
+        let reach = (a[i] * half[0]).abs() + (b[i] * half[1]).abs() + (c[i] * half[2]).abs();
         reach + (middle[i].abs() + reach) * ROUNDOFF
-    });
+    };
+    let reach = [across(0), across(1), across(2)];
     let numbers = middle.iter().chain(&reach).all(|v| v.is_finite());
     numbers.then_some((middle, reach))
 }
@@ -1122,6 +1128,10 @@ impl Canvas3d<'_> {
     /// the view's sight: for a caller that has left out those wholly out of it already, as a
     /// native library can with the sight the view hands it. It shows the same either way, since
     /// one out of sight would show nothing, but each drawn out of sight costs the GPU.
+    ///
+    /// Casting shadows, they go into the sun's shadow map untested too, all of them, and the GPU
+    /// leaves out those outside it, which costs it less than working out and testing each one's
+    /// box costs the CPU. A light's shadow maps still take in only those it reaches and sees.
     pub fn draw_meshes_in_sight(
         &mut self,
         mesh: &Mesh,
@@ -1204,6 +1214,7 @@ impl Canvas3d<'_> {
             blend: None,
             depth: 0.0,
             posed: false,
+            untested: !test,
             first: first as u32,
             count: count as u32,
         };
@@ -1811,6 +1822,7 @@ impl Canvas3d<'_> {
             blend: how.blend,
             depth: how.depth,
             posed: how.posed,
+            untested: false,
             first,
             count: 1,
         });
@@ -1969,6 +1981,10 @@ pub(crate) struct MeshDraw {
     /// Whether it's a skinned mesh bent by a pose, whose instance says where its joints are
     /// ([`Instance::posed`]).
     pub posed: bool,
+    /// Whether it was drawn in sight untested ([`Canvas3d::draw_meshes_in_sight`]): its caller
+    /// has left out what the view's sight hides, and a sun's shadow map draws it whole, untested
+    /// too, for the GPU to leave out what's outside the map.
+    pub untested: bool,
     /// Where its instances begin: in the canvas's `instances`, or its `shadow_instances` for one
     /// of its `shadow_draws`.
     pub first: u32,
@@ -1996,6 +2012,7 @@ impl MeshDraw {
             casts_shadow: self.casts_shadow,
             blend: self.blend,
             posed: self.posed,
+            untested: self.untested,
         }
     }
 
@@ -2009,7 +2026,10 @@ impl MeshDraw {
 }
 
 /// The kind of a [`MeshDraw`]: its mesh's and textures' IDs, 0 for none, which way round it's
-/// drawn, whether it casts shadows, how it blends, and whether a pose bends it.
+/// drawn, whether it casts shadows, how it blends, whether a pose bends it, and whether it was
+/// drawn in sight untested, which a sun's shadow map draws whole, so a draw call's draws all were
+/// or all weren't. That's no part of how it looks: kinds that differ in it alone bind nothing
+/// between them.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct DrawKind {
     mesh: usize,
@@ -2020,6 +2040,7 @@ struct DrawKind {
     casts_shadow: bool,
     blend: Option<Blend>,
     posed: bool,
+    untested: bool,
 }
 
 impl DrawKind {
@@ -3016,6 +3037,7 @@ mod tests {
             blend: None,
             depth: 0.0,
             posed: false,
+            untested: false,
             first: 0,
             count: 1,
         };
@@ -3060,6 +3082,7 @@ mod tests {
             blend: None,
             depth: 0.0,
             posed: false,
+            untested: false,
             first: 0,
             count: 1,
         };
@@ -3116,6 +3139,7 @@ mod tests {
             blend,
             depth,
             posed: false,
+            untested: false,
             first: 0,
             count: 1,
         };
@@ -3201,6 +3225,7 @@ mod tests {
             blend,
             depth,
             posed: false,
+            untested: false,
             first: 0,
             count: 1,
         };
@@ -3984,6 +4009,83 @@ mod tests {
         );
     }
 
+    /// Rows of blocks on a floor, reaching past where a sun's shadows reach either side, and a
+    /// lamp among them that casts shadows: drawn as a run in sight untested, the blocks all go
+    /// into the sun's map, which leaves the GPU to leave out those outside it, but the lamp's
+    /// maps still take in only those its light reaches and each map sees. Either way the frame
+    /// is the one drawn tested, which leaves out of each map what's wholly outside it.
+    #[test]
+    fn a_run_drawn_in_sight_untested_goes_into_the_suns_map_whole() {
+        use crate::{graphics::MeshData, headless::Headless};
+        let mut headless = Headless::new().expect("a GPU adapter is available");
+        let ctx = headless.context();
+        let floor = ctx.create_mesh(&MeshData::plane([80.0, 80.0])).unwrap();
+        let block = ctx.create_mesh(&MeshData::cuboid([1.0, 2.0, 1.0])).unwrap();
+        // Looking down at the world's origin, which the sun's shadows reach 12 from.
+        let camera = Camera3d::perspective([0.0, 14.0, 22.0], [0.0; 3], 0.8);
+        let view = View3d {
+            lighting: Lighting {
+                direction: [0.0, -1.0, -2.0],
+                shadows: Some(SunShadows::new(12.0)),
+                ..Lighting::default()
+            },
+            ..View3d::new(camera, Rect::new(0.0, 0.0, 160.0, 96.0))
+        };
+        let lamp = Light {
+            shadows: true,
+            ..Light::point([-10.0, 4.0, -5.0], Color::rgb8(0xff, 0xc0, 0x80), 9.0)
+        };
+        // 64 blocks 5 apart, from 17.5 one way to 17.5 the other.
+        let blocks: Vec<(Affine3, Color)> = (0..64)
+            .map(|i| {
+                let at = [(i % 8) as f32 * 5.0 - 17.5, (i / 8) as f32 * 5.0 - 17.5];
+                (Affine3::from_translation([at[0], 1.0, at[1]]), Color::WHITE)
+            })
+            .collect();
+        let mut render = |untested: bool, lit: bool| {
+            headless.context().renderer.begin_frame();
+            let frame = headless
+                .render(160, 96, |canvas| {
+                    let mut world = canvas.begin_3d(view);
+                    if lit {
+                        world.add_light(lamp);
+                    }
+                    world.draw_mesh(&floor, Affine3::IDENTITY, None, Color::WHITE);
+                    let blocks = blocks.iter().copied();
+                    if untested {
+                        world.draw_meshes_in_sight(&block, None, blocks);
+                    } else {
+                        world.draw_meshes(&block, None, blocks);
+                    }
+                })
+                .unwrap();
+            (frame, headless.context().renderer.shadow_meshes())
+        };
+        // Under the sun alone: the floor and every block, untested; tested, fewer.
+        let (tested, tested_into_sun) = render(false, false);
+        let (frame, into_sun) = render(true, false);
+        assert_eq!(into_sun, 1 + 64);
+        assert!(tested_into_sun < 1 + 64, "{tested_into_sun}");
+        assert!(
+            frame.compare(&tested, 0).differs_by_at_most(0),
+            "the blocks drawn whole into the sun's map changed the frame"
+        );
+        // With the lamp: its six maps take in as many either way, a fraction of all of them.
+        let (tested_lit, tested_all) = render(false, true);
+        let (frame_lit, all) = render(true, true);
+        let into_lamp = all - into_sun;
+        assert_eq!(into_lamp, tested_all - tested_into_sun);
+        assert!(into_lamp > 0 && into_lamp * 4 < 6 * (1 + 64), "{into_lamp}");
+        assert!(
+            frame_lit.compare(&tested_lit, 0).differs_by_at_most(0),
+            "the blocks drawn untested changed the lamp's shadows"
+        );
+        assert!(
+            !frame_lit.compare(&frame, 0).differs_by_at_most(0),
+            "the lamp lights nothing"
+        );
+    }
+
     /// Rows of scarecrows on a floor, each bent by its sway at a time of its own and wearing a
     /// hat drawn by its pose, and a row high behind the camera, out of sight, under a low sun
     /// and three lamps that cast shadows: leaving out of the view, and of each shadow map,
@@ -4312,8 +4414,13 @@ mod tests {
         assert_eq!(canvas.segments[0].out_of_sight, 6);
         assert_eq!(canvas.out_of_sight_count(), 9);
         assert_eq!(canvas.triangle_count(), 15 * 12);
-        // Plain and mirrored, of those that cast shadows, those that don't and those blended.
-        assert_eq!(canvas.draw_call_count(), 6);
+        // Plain and mirrored, of those that cast shadows tested and untested, those that don't
+        // and those blended: untested, a sun's shadow map draws them whole.
+        assert_eq!(canvas.draw_call_count(), 8);
+        let untested: Vec<bool> = canvas.mesh_draws.iter().map(|d| d.untested).collect();
+        let tested_first = [false; 4].into_iter();
+        let expected: Vec<bool> = tested_first.chain([true, true]).chain([false; 3]).collect();
+        assert_eq!(untested, expected);
     }
 
     /// Blocks round a camera under a sun that casts shadows, some mirrored, some out of sight

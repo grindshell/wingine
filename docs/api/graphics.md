@@ -452,7 +452,7 @@ seconds, measured on the CPU:
 | `lights` | How many [lights at places](#lights) lit the frame's 3D views. |
 | `lights_left_out` | How many lights reached what a 3D view saw but didn't light it, there being more than the 32 that light a view at once. |
 | `shadow_maps` | How many [shadow maps](#shadows) those lights took, and one for each 3D view whose [sun cast shadows](#the-suns-shadows). Each draws its view's meshes that cast shadows again, from a light or along the sun's, in draw calls `draw_calls` doesn't count. |
-| `shadow_meshes` | How many meshes and parts of models were drawn into those shadow maps, each counted once for each map that drew it: a map [leaves out](#shadows) what's wholly outside what it takes in. 0 for a frame that wasn't rendered. |
+| `shadow_meshes` | How many meshes and parts of models were drawn into those shadow maps, each counted once for each map that drew it: a map [leaves out](#shadows) what's wholly outside what it takes in, but for a native library's meshes drawn in sight, all of which a sun's map draws. 0 for a frame that wasn't rendered. |
 | `shadows_left_out` | How many lights with `shadows` lit a 3D view without them, there being more than the 24 shadow maps a view has. |
 | `libraries` | What each [native library](../native-libraries.md) cost the frame, by the name of its table: its share of `update` and `draw`. |
 
@@ -1435,7 +1435,9 @@ the light than its `range`. So a lamp's shadows cost what stands round the lamp,
 view: four lamps in four rooms each draw their own room, not the house. Nothing that shows
 changes, since what's left out would have shaded only what the light doesn't reach. A light's
 `bounds` don't come into it: a mesh outside them, between them and the light, still shades what's
-inside. `frame_stats` counts the meshes drawn into the maps as `shadow_meshes`.
+inside. A sun's map draws every mesh a [native library](native.md#meshoptions) drew `in_sight`
+that casts shadows, untested, leaving the GPU to leave out those outside it, which costs less
+than testing each. `frame_stats` counts the meshes drawn into the maps as `shadow_meshes`.
 
 #### The sun's shadows
 

@@ -492,7 +492,8 @@ pub struct MeshOptions {
     /// Whether the library has left out those wholly out of the view's sight already, with the
     /// [`Sight`] [`Host::view_sight`] gives, so the engine doesn't test each again. It shows the
     /// same either way; but any out of sight drawn costs the GPU, and casts its shadow from
-    /// there.
+    /// there. Casting shadows, they all go into the sun's shadow map untested too, for the GPU to
+    /// leave out those outside it, which costs less than testing each.
     pub in_sight: bool,
 }
 

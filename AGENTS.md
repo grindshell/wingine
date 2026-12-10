@@ -130,7 +130,7 @@ references in their own right.
   renderer one draw, and the renderer copies each draw's instances where its order puts them.
   `draw_meshes_in_sight` skips the sight test, for a native library that tested with `view_sight`
   (`MeshOptions::in_sight`, the ABI's `draw_meshes_with`, which also says whether they cast
-  shadows): `benches/drawing` measured 10,000 cubes recorded at 74 ns each alone, 37 as a run
+  shadows): `benches/drawing` measured 10,000 cubes recorded at 73 ns each alone, 27 as a run
   and 19 untested. Native libraries' draws are never blended, and always runs. A view leaves out
   each mesh and model's part whose box, placed, is wholly out of its `Sight` (outside a side of
   what its camera sees, or with a sky, past where its fog is whole), a model wholly in or out by
@@ -145,7 +145,12 @@ references in their own right.
   box doesn't bound what casts for it. The boxes are worked out once a view for all its maps
   (`Casters`), and whether a light reaches each once for the light, not for each of its maps
   (`near`); a draw call a map takes in whole draws from where its instances are, and one it
-  takes in part of from copies after the rest (`map_instances`). The renderer counts what the
+  takes in part of from copies after the rest (`map_instances`). A sun's map draws a run drawn in
+  sight untested whole (`MeshDraw::untested`, part of its kind, so a call's draws all are or
+  aren't), with no boxes worked out unless the view has a light's maps, which still test it: the
+  GPU leaves out what's outside the map for less than testing each costs, and copying:
+  `benches/drawing`'s run of 10,000 cubes, 4,291 of them in the sun's map, renders in 0.38 ms on
+  the CPU tested and 0.18 untested, costing the GPU 0.02 ms more. The renderer counts what the
   maps draw as it uploads (`FrameStats::shadow_meshes`, zero for a frame not rendered), and a
   unit test renders with and without leaving out (the canvas's test-only `maps_leave_out`) and
   holds the frames to the same. Working it out costs a few nanoseconds for each mesh that casts
@@ -542,6 +547,10 @@ game's tests check: after editing one, write it again with `SceneFile::write`.
 - Recording a quad runs for every sprite, so keep it free of math-library calls (`f32::round`,
   `powf` are calls on baseline x86-64, each costing as much as the rest of the quad). Measure
   changes to it with `cargo bench`.
+- What runs for every mesh, placing its box (`placed_box`, `Affine3::apply`) and testing it, is
+  written out axis by axis, not built with `[0, 1, 2].map`, which compiled to code several times
+  slower, and `placed_box` is always inlined: called across modules, it wasn't, which cost as
+  much again.
 - Luau reaches game state only through registered functions, which share it through
   `Rc<RefCell<_>>`, so never hold a borrow while scripts run. A function that waits is a Rust
   function that starts the action plus Luau that `wait_until`s it's done.

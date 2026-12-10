@@ -419,6 +419,10 @@ struct CasterCall {
     /// Where its meshes' boxes begin in [`Casters::boxes`], or `None` for a mesh with no box,
     /// which every map draws.
     boxes: Option<u32>,
+    /// Whether its meshes were drawn in sight untested ([`MeshDraw::untested`]), which a sun's
+    /// map draws whole, untested too: the GPU leaves out what's outside the map for less than
+    /// working out and testing each one's box costs, and copying those taken in.
+    whole_into_sun: bool,
 }
 
 impl Casters {
@@ -428,8 +432,16 @@ impl Casters {
     }
 
     /// Adds those of `runs` that cast shadows, each the draws' at its `draw` in `draws`, whose
-    /// instances are in `instances`, which begin `offset` into the instance buffer.
-    fn add(&mut self, runs: &[MeshRun], draws: &[MeshDraw], instances: &[Instance], offset: u32) {
+    /// instances are in `instances`, which begin `offset` into the instance buffer. Those drawn
+    /// in sight untested have boxes only if the view has `light_maps`, which test them: a sun's
+    /// map doesn't.
+    fn add(
+        &mut self,
+        runs: &[MeshRun],
+        draws: &[MeshDraw],
+        (instances, offset): (&[Instance], u32),
+        light_maps: bool,
+    ) {
         for run in runs {
             let draw = &draws[run.draw as usize];
             let Some(mesh) = draw.mesh.as_ref().filter(|_| draw.casts_shadow) else {
@@ -438,7 +450,9 @@ impl Casters {
             let Range { start, end } = run.instances.clone();
             let these = &instances[(start - offset) as usize..(end - offset) as usize];
             let first = self.boxes.len() as u32;
-            let boxes = if draw.posed {
+            let boxes = if draw.untested && !light_maps {
+                None
+            } else if draw.posed {
                 // Bent by a pose, each is in the box its instance holds, not its mesh's. One
                 // with no box is taken in, as one whose box isn't numbers.
                 self.boxes.extend(these.iter().map(|instance| {
@@ -459,6 +473,7 @@ impl Casters {
                 instances: run.instances.clone(),
                 draw: run.draw,
                 boxes,
+                whole_into_sun: draw.untested,
             });
         }
     }
@@ -470,7 +485,7 @@ impl Casters {
 /// of, those are copied onto `chosen`, which begins `after` into the instance buffer, from
 /// `instances`, which begin `offset` into it, and drawn from there. `near` says of each of
 /// `boxes` whether the map's light reaches it, which is worked out once for all the light's
-/// maps; a sun's map has none.
+/// maps; a sun's map has none, and draws a call drawn in sight untested whole.
 fn map_calls(
     sight: &MapSight,
     calls: &[CasterCall],
@@ -489,7 +504,8 @@ fn map_calls(
             });
             end - start
         };
-        let Some(first_box) = call.boxes else {
+        let into_sun = sight.light().is_none();
+        let Some(first_box) = call.boxes.filter(|_| !(into_sun && call.whole_into_sun)) else {
             meshes += whole(runs);
             continue;
         };
@@ -1379,12 +1395,16 @@ impl MeshRenderer {
             }
             self.casters.clear();
             let in_sight = &self.runs[self.view_runs[index].clone()];
-            self.casters.add(in_sight, &canvas.mesh_draws, instances, 0);
+            // Only a light's maps test what was drawn in sight untested.
+            let light_maps = !lights.is_empty();
+            let shown = (instances.as_slice(), 0);
+            self.casters
+                .add(in_sight, &canvas.mesh_draws, shown, light_maps);
             let seen = self.casters.calls.len();
             let out_of_sight = &self.shadow_runs[self.view_shadow_runs[index].clone()];
             let unseen = (&self.shadow_instances[..], after);
             self.casters
-                .add(out_of_sight, &canvas.shadow_draws, unseen.0, unseen.1);
+                .add(out_of_sight, &canvas.shadow_draws, unseen, light_maps);
             let (seen, unseen_calls) = self.casters.calls.split_at(seen);
             let boxes = &self.casters.boxes;
             // The light whose range `near` says each box is within. A light's maps come one

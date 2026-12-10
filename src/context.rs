@@ -95,8 +95,10 @@ pub struct FrameStats {
     /// The meshes and models' parts drawn into those shadow maps, each counted once for each map
     /// that drew it. A map draws a mesh that casts shadows only if the box round it, as it's
     /// placed, reaches into what the map takes in: what its light sees, out to the light's
-    /// range, or the box a sun's shadows fall in and everything up the sunlight from it. Zero
-    /// for a frame that wasn't rendered.
+    /// range, or the box a sun's shadows fall in and everything up the sunlight from it; but a
+    /// sun's map draws every one of a run drawn in sight untested
+    /// ([`Canvas3d::draw_meshes_in_sight`](crate::graphics::Canvas3d::draw_meshes_in_sight)),
+    /// for the GPU to leave out. Zero for a frame that wasn't rendered.
     pub shadow_meshes: u32,
     /// The lights with [shadows](crate::graphics::Light::shadows) that lit a 3D view without
     /// them, there being no more than

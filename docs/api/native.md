@@ -841,7 +841,10 @@ lights and sun with shadows if `casts_shadow`; and if `in_sight`, without the en
 against the view's sight, for a library that has left out those wholly out of it already with
 its own [`Sight`](#sight). `MeshOptions::DEFAULT` draws as `draw_meshes` does: not glowing,
 casting shadows, and tested. A mesh is a few nanoseconds less untested; one out of sight that's
-drawn anyway shows nothing, but costs the GPU, and casts its shadow if it casts one.
+drawn anyway shows nothing, but costs the GPU, and casts its shadow if it casts one. Meshes drawn
+`in_sight` that cast shadows go into the sun's shadow map untested too, all of them, and the GPU
+leaves out those outside it, which costs less than the engine testing each; a light's shadow maps
+still take in only those it reaches.
 
 Leave out of shadows what wouldn't cast one worth seeing, such as sparks, or pebbles lying flat:
 each mesh that casts a shadow is drawn again into the view's shadow maps.

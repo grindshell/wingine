@@ -4,7 +4,8 @@
 //! Each case draws [`SPRITES`] sprites, or characters, a frame in a [`Simulation`], and reports
 //! the median time `draw` took over [`FRAMES`] frames, per sprite, from the frame stats. The last
 //! cases render the frames too, for what rendering that many quads, billboards and meshes costs,
-//! billboards all in sight and most out of it, meshes one at a time and as one run, and what one
+//! billboards all in sight and most out of it, meshes one at a time and as one run, a run casting
+//! shadows under a sun whose shadows reach a third of the way across, tested and untested, and what one
 //! blended particle among meshes of
 //! many kinds adds to it; one lights the cubes with lamps apart that cast shadows, each of whose
 //! shadow maps draws only the cubes round its lamp; and the last draws a
@@ -21,7 +22,7 @@ use wingine::{
     Context, FrameStats, Game, WindowConfig,
     graphics::{
         Camera3d, Canvas, Color, Font, FontSettings, Light, Mesh, MeshData, MeshVertex, Model,
-        Sprite, View3d,
+        Sprite, SunShadows, View3d,
     },
     headless::Simulation,
     math::{Affine, Affine3, Rect},
@@ -226,6 +227,27 @@ fn main() {
             frame * 1000.0,
             stats.draw_calls,
             stats.out_of_sight,
+        );
+    }
+    for (what, shape) in [
+        ("tested", Shape::CubeRunSun),
+        ("untested for sight", Shape::CubeRunInSightSun),
+    ] {
+        let mut simulation =
+            Simulation::new(&config(), |ctx| RustGame::load(ctx, &image, shape)).unwrap();
+        simulation.set_render_every_frame(true);
+        let draw = draw_time(&mut simulation);
+        let render = median(&mut simulation, |stats| stats.render);
+        let frame = median(&mut simulation, |stats| stats.frame);
+        let stats = simulation.context().frame_stats();
+        println!(
+            "Rendering {SPRITES} cubes as one run casting shadows from a sun, {what}: {:.3} ms \
+             drawing, {:.3} ms rendering on the CPU, {:.3} ms for the whole frame waiting for the \
+             GPU, {} meshes drawn into the sun's map",
+            draw * 1000.0,
+            render * 1000.0,
+            frame * 1000.0,
+            stats.shadow_meshes,
         );
     }
     {
@@ -523,6 +545,12 @@ enum Shape {
     /// crowd that leaves out what's out of sight itself
     /// ([`Canvas3d::draw_meshes_in_sight`](wingine::graphics::Canvas3d::draw_meshes_in_sight)).
     CubeRunInSight,
+    /// As [`Shape::CubeRun`], casting shadows from a sun whose shadows reach 30 from the middle
+    /// of the grid, so its map takes in some of the cubes, which are copied to draw into it.
+    CubeRunSun,
+    /// As [`Shape::CubeRunSun`], untested for sight, so the sun's map draws them all, untested
+    /// too, for the GPU to leave out those outside it.
+    CubeRunInSightSun,
     /// Cubes and posts, a mesh of their own, in turn, as tables of two parts would be.
     CubesAndPosts,
     /// Cubes of [`KINDS`] meshes in turn, as a village of models would be: a draw call for each
@@ -671,6 +699,8 @@ impl Game for RustGame {
         | Shape::Cube
         | Shape::CubeRun
         | Shape::CubeRunInSight
+        | Shape::CubeRunSun
+        | Shape::CubeRunInSightSun
         | Shape::CubesAndPosts
         | Shape::Kinds
         | Shape::KindsAndParticle
@@ -684,7 +714,10 @@ impl Game for RustGame {
                 }
                 _ => Camera3d::perspective([50.0, 60.0, 130.0], [50.0, 0.0, 50.0], 0.8),
             };
-            let view = View3d::new(camera, Rect::new(0.0, 0.0, 320.0, 180.0));
+            let mut view = View3d::new(camera, Rect::new(0.0, 0.0, 320.0, 180.0));
+            if let Shape::CubeRunSun | Shape::CubeRunInSightSun = self.shape {
+                view.lighting.shadows = Some(SunShadows::new(30.0));
+            }
             let mut world = canvas.begin_3d(view);
             if let Shape::Lamps = self.shape {
                 for at in LAMPS {
@@ -695,11 +728,15 @@ impl Game for RustGame {
                 }
             }
             let at = |i: u32| [(i % 100) as f32, 0.0, (i / 100) as f32];
-            if let Shape::CubeRun | Shape::CubeRunInSight = self.shape {
+            if let Shape::CubeRun
+            | Shape::CubeRunInSight
+            | Shape::CubeRunSun
+            | Shape::CubeRunInSightSun = self.shape
+            {
                 let cubes = (0..SPRITES).map(|i| (Affine3::from_translation(at(i)), tint));
                 let (cube, sprite) = (&self.cube, Some(&self.sprite));
                 match self.shape {
-                    Shape::CubeRun => world.draw_meshes(cube, sprite, cubes),
+                    Shape::CubeRun | Shape::CubeRunSun => world.draw_meshes(cube, sprite, cubes),
                     _ => world.draw_meshes_in_sight(cube, sprite, cubes),
                 }
                 return;
@@ -761,6 +798,8 @@ impl Game for RustGame {
                 | Shape::Cube
                 | Shape::CubeRun
                 | Shape::CubeRunInSight
+                | Shape::CubeRunSun
+                | Shape::CubeRunInSightSun
                 | Shape::CubesAndPosts
                 | Shape::Kinds
                 | Shape::KindsAndParticle
