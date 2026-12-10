@@ -150,7 +150,8 @@ references in their own right.
   aren't), with no boxes worked out unless the view has a light's maps, which still test it: the
   GPU leaves out what's outside the map for less than testing each costs, and copying:
   `benches/drawing`'s run of 10,000 cubes, 4,291 of them in the sun's map, renders in 0.38 ms on
-  the CPU tested and 0.18 untested, costing the GPU 0.02 ms more. The renderer counts what the
+  the CPU tested and 0.18 untested; in a scratch build with the GPU's timestamps, a scene's map
+  drawing 2,900 more small meshes so took the GPU 0.015 ms more. The renderer counts what the
   maps draw as it uploads (`FrameStats::shadow_meshes`, zero for a frame not rendered), and a
   unit test renders with and without leaving out (the canvas's test-only `maps_leave_out`) and
   holds the frames to the same. Working it out costs a few nanoseconds for each mesh that casts
