@@ -16,7 +16,7 @@ Everything below is in the crate's root, `wingine_nav`. For its full Rust docs, 
 - [`Point` and `Area`](#point-and-area): places and boxes, and what one box answers
 - [`Obstacles`](#obstacles): boxes indexed in cells, and what a body asks of them
 - [`Ways`](#ways) and [`Way`](#way): the shortest way round them, and walking it, and
-  [by region](#by-region), over a city
+  [by region](#by-region), over ground kilometres across
 - [`Bodies`](#bodies): bodies indexed by where they stand, and those near a place
 - [The same on every platform](#the-same-on-every-platform)
 - [What it costs](#what-it-costs)
@@ -119,19 +119,19 @@ boxes no way is shorter than one along those joins.
 ### By region
 
 ```rust
-// A city's floor in squares 240 across, doors along their sides no more than 32 apart.
+// Ground cut into squares 240 across, doors along their sides no more than 32 apart.
 let mut ways = Ways::by_region(&obstacles, 0.4, 0.6, 240.0, 32.0);
 ```
 
 Making the ways asks of every two corners whether they see each other, and a search starts from
-every corner, so both grow with how many corners there are: past a few hundred boxes, as over a
-city's floor, they're slow. `Ways::by_region(obstacles, radius, clearance, region, door)` cuts the
-index's bounds into squares `region` across, from their least corner, the last row and column cut
-short, and joins each corner only to those of its own square and to its **doors**: points along
-each side it shares with a square beside it where a body can stand, at the ends of each open
-stretch of the side, in by the clearance, and between them no more than `door` apart, or at its
-middle for a stretch too narrow for both. A door is a point of both squares, the two joined at no
-length.
+every corner, so both grow with how many corners there are: past a few hundred boxes, as over
+ground kilometres across, they're slow.
+`Ways::by_region(obstacles, radius, clearance, region, door)` cuts the index's bounds into
+squares `region` across, from their least corner, the last row and column cut short, and joins
+each corner only to those of its own square and to its **doors**: points along each side it
+shares with a square beside it where a body can stand, at the ends of each open stretch of the
+side, in by the clearance, and between them no more than `door` apart, or at its middle for a
+stretch too narrow for both. A door is a point of both squares, the two joined at no length.
 
 - Making them asks only the pairs within each square, and a box added or taken out makes again
   only the squares it reaches and those across a side from them: made again in part, they're the
@@ -196,10 +196,11 @@ It lists the bodies one of two ways at each `build`, whichever costs less for it
 many bodies, and answers the same either way:
 
 - **By cell**, as a uniform grid does, where every cell's run starts, so a question goes
-  straight to its cells. Building it costs by the cells as well as the bodies: over a city's
-  floor in cells of a body's width, most of a millisecond and more, however few bodies there
-  are. It lists by cell while the bounds have no more than 24 cells a body and no more than
-  65,536 in all, or no more than 8 a body however many: a stage's field, say, or a city packed.
+  straight to its cells. Building it costs by the cells as well as the bodies: over ground
+  kilometres across in cells of a body's width, most of a millisecond and more, however few
+  bodies there are. It lists by cell while the bounds have no more than 24 cells a body and no
+  more than 65,536 in all, or no more than 8 a body however many: a stage's field, say, or a
+  crowd packed close.
 - **By row**, past that: the bodies sorted, each by its cell and then its index, with where each
   row's run starts, so building costs by the bodies, and a question searches its own rows. Asking
   is about what a grid's is with bodies spread out, and up to twice where they're packed.
@@ -233,7 +234,7 @@ And the ways, made, and found from each of the 1000 bodies:
 | 100 | 359 | 7.4 ms | 31.7 ms |
 | 400 | 928 | 80 ms | 560 ms |
 
-And over a city's floor, 2400 by 1340 metres: blocks 72 across in a grid 16 apart, every seventh
+And over ground 2400 by 1340 metres: blocks 72 across in a grid 16 apart, every seventh
 left out for a square, 347 of them, and then with 1,500 stalls 4 by 2.4 scattered over its lanes
 and squares, 1,847 boxes. The ways made whole, and by region with doors no more than 32 apart:
 making them, making them again for one box taken out, a way found 100 metres long and 2,000 (the
@@ -260,16 +261,16 @@ way for a group, not for each of its bodies.
 And `Bodies`, in cells of 2, against a uniform grid of the same cells that keeps what it
 allocated between builds: building each, and every body asking which are in the cells within 0.9
 of it, as bodies pushing apart do. The bodies are 1000 in rows 1.2 apart on a field 200 across,
-2000 to 20000 scattered over a city's floor 2400 by 1340, and 20000 packed into five squares of it
+2000 to 20000 scattered over that ground, 2400 by 1340, and 20000 packed into five squares of it
 150 across; then scattered over square fields of 4,096 to 808,201 cells, a few of which are here:
 
 | Bodies | Listed | Building the index | Building a grid | Every body asking, of the index | Of the grid |
 |---|---|---:|---:|---:|---:|
 | 1000 in rows on a field 200 across | by cell | 0.012 ms | 0.012 ms | 0.026 ms | 0.028 ms |
-| 2000 over a city | by row | 0.019 ms | 1.194 ms | 0.038 ms | 0.039 ms |
-| 5000 over a city | by row | 0.049 ms | 1.302 ms | 0.142 ms | 0.137 ms |
-| 10000 over a city | by row | 0.103 ms | 1.496 ms | 0.327 ms | 0.308 ms |
-| 20000 over a city | by row | 0.235 ms | 1.844 ms | 0.710 ms | 0.651 ms |
+| 2000 over 2400 by 1340 | by row | 0.019 ms | 1.194 ms | 0.038 ms | 0.039 ms |
+| 5000 over 2400 by 1340 | by row | 0.049 ms | 1.302 ms | 0.142 ms | 0.137 ms |
+| 10000 over 2400 by 1340 | by row | 0.103 ms | 1.496 ms | 0.327 ms | 0.308 ms |
+| 20000 over 2400 by 1340 | by row | 0.235 ms | 1.844 ms | 0.710 ms | 0.651 ms |
 | 20000 packed in five squares | by row | 0.227 ms | 1.423 ms | 1.247 ms | 0.726 ms |
 | 2048 over 65,536 cells, 32 a body | by row | 0.019 ms | 0.192 ms | 0.044 ms | 0.037 ms |
 | 4096 over 65,536 cells, 16 a body | by cell | 0.060 ms | 0.236 ms | 0.066 ms | 0.091 ms |
@@ -279,4 +280,4 @@ of it, as bodies pushing apart do. The bodies are 1000 in rows 1.2 apart on a fi
 
 Where it's chosen, each way built and asked cost less, together, than the other: by cell, about
 half as much to ask, packed in rows on a field 200 across, 0.039 ms against 0.054 by row; and by
-row, over a city's floor with 2000 bodies, 0.060 ms against 0.714 by cell.
+row, over ground 2400 by 1340 with 2000 bodies, 0.060 ms against 0.714 by cell.

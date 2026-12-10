@@ -63,12 +63,18 @@ The editor's plugins were left out. Items marked (checked) were confirmed by rea
   and return `clicked, secondary_clicked, modifiers`; `ui:hover(text, fn)` shows text over
   anything. Games calling `sprite_button` with arguments in a row get an error saying so. The
   RPG's debug panel uses each.
-- [ ] **`set_spawn_size` is 3D's alone.** The 2D Luau emitter still starts its particles at a
+- [x] **`set_spawn_size` is 3D's alone.** The 2D Luau emitter still starts its particles at a
   point after `set_position` or `set_rotation` (`lua.rs`), and has no setter.
-- [ ] **The sun's shadows are round `Camera3d::target`** (`View3d::sun_map`). A first-person
+  Fixed: `particles:set_spawn_size(width, height)`, a rect about the emitter that turns with
+  it, which `set_position` and `set_rotation` keep (`Particles::area`). The bandstand's confetti
+  flies from across its cannons' mouths.
+- [x] **The sun's shadows are round `Camera3d::target`** (`View3d::sun_map`). A first-person
   camera, Qwine's, looks at a point a unit ahead, so half the map is behind the player and
   shadows end at the reach less one ahead. Say so in the docs, or let `SunShadows` take a middle.
   Shadows also end at a hard edge (`sun_lit`): a short fade would hide it without fog.
+  Fixed: the docs say so, since how far the target is changes nothing a camera sees, so a
+  first-person camera looks at a point half the reach ahead; and shadows fade over the last
+  tenth of their reach (`SunShadows::FADE`).
 - [x] **`ui:area` is placed in egui's points**, where games lay out in canvas pixels and
   `input.gui_covers` takes them: Wastrone works the scale out by hand, missing a fixed
   resolution's bars. `ui:to_canvas` and `ui:to_points`, or an area in canvas pixels.
@@ -87,10 +93,12 @@ The editor's plugins were left out. Items marked (checked) were confirmed by rea
 - [ ] **`MeshOptions` can't grow.** It's passed by pointer with no size, so each new option is
   another entry point (`draw_meshes`, `_glowing`, `_with`): Luau's `emission` and `blend` can't
   reach libraries. Billboards have no `in_sight`, so the engine tests each a library tested.
-- [ ] **Game names in the engine's text.** "Qwine's row homes" in a test of `view3d.rs`; "tracers
+- [x] **Game names in the engine's text.** "Qwine's row homes" in a test of `view3d.rs`; "tracers
   and the fallen of a crowd" in `native.md`; "a city's floor" in the README and `nav.md`.
+  Fixed: a room in the test, rocks and pebbles in `native.md`, and ground kilometres across, or
+  2400 by 1340 metres, in the README, `nav.md`, wingine-nav's docs and its bench.
 - [ ] **What no example uses.** wingine-nav (its one user is Man Versus Mech), and the Luau
-  features from Wastrone's patches: `set_spawn_size`, `emission`, `gui_covers` and a pose's
+  features from Wastrone's patches: 3D's `set_spawn_size`, `emission`, `gui_covers` and a pose's
   `turn` and `shift` (the course's figure now turns its head with `turn`; `shift` is still
   unused; the RPG's debug panel now uses `ui:area`, `selected`, key presses and secondary
   clicks). AGENTS.md has

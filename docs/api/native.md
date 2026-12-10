@@ -842,16 +842,16 @@ its own [`Sight`](#sight). `MeshOptions::DEFAULT` draws as `draw_meshes` does: n
 casting shadows, and tested. A mesh is a few nanoseconds less untested; one out of sight that's
 drawn anyway shows nothing, but costs the GPU, and casts its shadow if it casts one.
 
-Leave out of shadows what wouldn't cast one worth seeing, such as tracers and the fallen of a
-crowd: each mesh that casts a shadow is drawn again into the view's shadow maps.
+Leave out of shadows what wouldn't cast one worth seeing, such as sparks, or pebbles lying flat:
+each mesh that casts a shadow is drawn again into the view's shadow maps.
 
 ```rust
-// crowd.draw(): its people, tested against the view's sight already, casting shadows, and
-// its fallen, which don't.
-let standing = MeshOptions { in_sight: true, ..MeshOptions::DEFAULT };
-canvas.draw_meshes_with(&crowd.body, None, &crowd.standing, standing)?;
-let fallen = MeshOptions { casts_shadow: false, ..standing };
-canvas.draw_meshes_with(&crowd.body, None, &crowd.fallen, fallen)?;
+// field.draw(): its rocks, tested against the view's sight already, casting shadows, and its
+// pebbles, which don't.
+let rocks = MeshOptions { in_sight: true, ..MeshOptions::DEFAULT };
+canvas.draw_meshes_with(&field.rock, None, &field.rocks, rocks)?;
+let pebbles = MeshOptions { casts_shadow: false, ..rocks };
+canvas.draw_meshes_with(&field.rock, None, &field.pebbles, pebbles)?;
 ```
 
 ### `BillboardDraw`

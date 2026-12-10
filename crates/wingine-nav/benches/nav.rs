@@ -7,15 +7,15 @@
 //! crowd ordered across a ground of walls and buildings. Each case reports the median of
 //! [`RUNS`] runs of what a frame of 1000 bodies would ask, or of making the ways.
 //!
-//! Then the ways over a city's floor, 2400 by 1340 metres, of blocks in a grid and of the same
-//! with 1,500 stalls about it: made whole, and by region at squares 60 to 480 across, doors 16 to
-//! 64 apart or at the ends alone, each made, made again for a box taken out, and searched a short
-//! way, across a district and across the city, with how much longer than the shortest they are.
+//! Then the ways over ground 2400 by 1340 metres, of blocks in a grid and of the same with 1,500
+//! stalls about it: made whole, and by region at squares 60 to 480 across, doors 16 to 64 apart
+//! or at the ends alone, each made, made again for a box taken out, and searched a short way,
+//! across a few blocks and across the ground, with how much longer than the shortest they are.
 //!
 //! Then the index of bodies against a uniform grid, in cells of 2 metres: building each, and
 //! every body asking which are in the cells within 0.9 metres of it, as bodies pushing apart
 //! would. The bodies are 1000 in rows on a field 200 metres square, 2000 to 20000 scattered over
-//! a city's floor 2400 by 1340, and 20000 packed into five squares of that 150 across; then
+//! that ground, 2400 by 1340, and 20000 packed into five squares of it 150 across; then
 //! scattered over square fields of about 4,000 to 800,000 cells, 4 to 128 cells a body, which is
 //! where `Bodies` chooses between listing them by cell, as the grid does, and by row.
 
@@ -30,24 +30,24 @@ const RADIUS: f32 = 0.4;
 
 fn main() {
     obstacles_and_ways();
-    ways_over_a_city();
+    ways_over_blocks();
     index_of_bodies();
 }
 
-/// The ways over a city's floor, 2400 by 1340 metres: blocks 72 across in a grid, 16 apart, every
+/// The ways over ground 2400 by 1340 metres: blocks 72 across in a grid, 16 apart, every
 /// seventh left out for a square, and then 1,500 stalls 4 by 2.4 scattered over the lanes and
 /// squares as well. Made whole, and by region in squares 60 to 480 across with doors 16 to 64
 /// apart or at the ends of each open stretch alone: making them, making them again for one box
-/// taken out, a way found a short way, across a district and across the city, and how much longer
-/// the ways by region are than the shortest.
-fn ways_over_a_city() {
-    let city = Area::from_corners(Point::new(-1200.0, -600.0), Point::new(1200.0, 740.0));
+/// taken out, a way found a short way, across a few blocks and across the ground, and how much
+/// longer the ways by region are than the shortest.
+fn ways_over_blocks() {
+    let ground = Area::from_corners(Point::new(-1200.0, -600.0), Point::new(1200.0, 740.0));
     let mut blocks = Vec::new();
     let mut index = 0;
-    let mut y = city.min.y + 8.0;
-    while y + 72.0 < city.max.y {
-        let mut x = city.min.x + 8.0;
-        while x + 72.0 < city.max.x {
+    let mut y = ground.min.y + 8.0;
+    while y + 72.0 < ground.max.y {
+        let mut x = ground.min.x + 8.0;
+        while x + 72.0 < ground.max.x {
             if index % 7 != 3 {
                 blocks.push(Area::from_corners(
                     Point::new(x, y),
@@ -68,14 +68,14 @@ fn ways_over_a_city() {
     };
     let open = |obstacles: &Obstacles, next: &mut dyn FnMut() -> f32| loop {
         let at = Point::new(
-            city.min.x + next() * (city.max.x - city.min.x),
-            city.min.y + next() * (city.max.y - city.min.y),
+            ground.min.x + next() * (ground.max.x - ground.min.x),
+            ground.min.y + next() * (ground.max.y - ground.min.y),
         );
         if obstacles.inside(at, 3.0).is_none() {
             return at;
         }
     };
-    let mut plain = Obstacles::new(city, 10.0, 8.0);
+    let mut plain = Obstacles::new(ground, 10.0, 8.0);
     plain.extend(blocks.iter().copied());
     let mut stalls = plain.clone();
     let scattered: Vec<Area> = (0..1500)
@@ -86,9 +86,9 @@ fn ways_over_a_city() {
         .collect();
     stalls.extend(scattered);
 
-    println!("Ways over a city 2400 by 1340:");
+    println!("Ways over blocks on ground 2400 by 1340:");
     for (name, obstacles) in [("blocks", &plain), ("blocks and 1500 stalls", &stalls)] {
-        // Pairs of open points, a short way, across a district and across the city apart.
+        // Pairs of open points, a short way, across a few blocks and across the ground apart.
         let mut pairs: Vec<(&str, Point, Point)> = Vec::new();
         for (kind, least, most) in [
             ("100 m", 60.0, 140.0),
@@ -314,7 +314,7 @@ fn index_of_bodies() {
     const APART: f32 = 0.9;
     println!("Bodies, in cells of {CELL}, the median of {RUNS} runs:");
     let stage = Area::from_corners(Point::new(-100.0, -100.0), Point::new(100.0, 100.0));
-    let city = Area::from_corners(Point::new(-1200.0, -600.0), Point::new(1200.0, 740.0));
+    let ground = Area::from_corners(Point::new(-1200.0, -600.0), Point::new(1200.0, 740.0));
     let mut seed = 5_u32;
     let mut next = || {
         seed ^= seed << 13;
@@ -342,7 +342,11 @@ fn index_of_bodies() {
         rows,
     )];
     for count in [2_000, 5_000, 10_000, 20_000] {
-        cases.push((format!("{count} over a city"), city, scatter(count, city)));
+        cases.push((
+            format!("{count} over 2400 by 1340"),
+            ground,
+            scatter(count, ground),
+        ));
     }
     let mut packed = Vec::new();
     for square in 0..5 {
@@ -352,11 +356,7 @@ fn index_of_bodies() {
             Area::from_corners(Point::new(x, 0.0), Point::new(x + 150.0, 150.0)),
         ));
     }
-    cases.push((
-        "20000 packed in five squares of a city".to_string(),
-        city,
-        packed,
-    ));
+    cases.push(("20000 packed in five squares".to_string(), ground, packed));
     // Square fields of about 4,000 to 800,000 cells, each with bodies scattered over it, 3 to
     // 128 cells a body, no more, to find where listing by cell stops paying.
     for side in [126.0_f32, 252.0, 510.0, 1022.0, 1796.0] {

@@ -10,7 +10,7 @@
 //!   give, to the bit; the cells only make it quicker.
 //! - [`Ways`] finds the shortest way round them ([`Ways::find`]), as the corners to pass, which a
 //!   body walks with a [`Way`], and knows without searching when there's none
-//!   ([`Ways::reachable`]); over a field as big as a city, by region ([`Ways::by_region`]),
+//!   ([`Ways::reachable`]); over ground kilometres across, by region ([`Ways::by_region`]),
 //!   squares of it made and searched apart, joined at doors along their sides.
 //! - [`Bodies`] sorts bodies into square cells by where they stand, built whole again as they
 //!   move, and visits those in the cells near a place ([`Bodies::near`]) in the order a uniform

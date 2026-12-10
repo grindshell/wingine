@@ -212,9 +212,11 @@ references in their own right.
   camera's target, its middle a whole number of texels from the world's origin, so shadows keep
   still as the camera moves. `shadow.wgsl`'s `fs_sun` writes each pixel's depth, clamped to the
   box, so what's nearer the sun than the box still casts, from its near side, whatever the GPU
-  clips (a triangle's corners clamped would tilt it), and `mesh.wgsl`'s `sun_lit` shades nothing
-  farther than the reach from the target. A view showing only its sky takes no lights or shadow
-  maps.
+  clips (a triangle's corners clamped would tilt it), and `mesh.wgsl`'s `sun_lit` fades shadows
+  out over the last tenth of the reach from the target (`SunShadows::FADE`) and shades nothing
+  farther. A first-person camera looks at a point half the reach ahead for shadows to reach
+  ahead of it, which changes nothing it sees. A view showing only its sky takes no lights or
+  shadow maps.
   `Lighting` and `View3d` stay `Copy`, and the ABI's view is unchanged, so native libraries can't
   add lights, a sun's shadows, fog or a sky, and their draws glow and cast shadows a batch at a
   time, not each (`draw_meshes_with`, `draw_meshes_glowing`, `draw_billboards_glowing`;

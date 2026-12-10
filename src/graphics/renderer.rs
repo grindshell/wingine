@@ -88,10 +88,10 @@ struct ViewUniform {
     /// What maps the world onto its sun's shadow map, if its sun casts shadows.
     sun_map: Mat4,
     /// How large a texel of that map is, in world units; how much of the sun's light a shadow
-    /// takes; how far from `sun_center` shadows reach, squared; then 1 if the sun casts shadows,
-    /// or 0.
+    /// takes; how far from `sun_center` shadows reach; then 1 if the sun casts shadows, or 0.
     sun_shadow: [f32; 4],
-    /// The point the sun's shadows reach out from, then nothing.
+    /// The point the sun's shadows reach out from, then how far short of their reach they begin
+    /// to fade.
     sun_center: [f32; 4],
     lights: [LightUniform; Light::MAX],
     /// What maps the world onto each of its lights' shadow maps.
@@ -2090,8 +2090,12 @@ fn view_uniform(
     let (sun_map, sun_shadow, sun_center) = match sun {
         Some(sun) => {
             let [cx, cy, cz] = sun.center;
-            let shadow = [sun.texel, sun.darkness, sun.reach * sun.reach, 1.0];
-            (sun.onto_map, shadow, [cx, cy, cz, 0.0])
+            let shadow = [sun.texel, sun.darkness, sun.reach, 1.0];
+            (
+                sun.onto_map,
+                shadow,
+                [cx, cy, cz, sun.reach * SunShadows::FADE],
+            )
         }
         None => (Zeroable::zeroed(), [0.0; 4], [0.0; 4]),
     };

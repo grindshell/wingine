@@ -3578,8 +3578,8 @@ fn sun_view(camera: Camera3d, [width, height]: [f32; 2], shadows: Option<SunShad
 
 /// A floor seen from above under a sun shining down and to the right, and two slabs a world unit
 /// over it: each shades the floor a world unit to its right, in a shadow its own size with a
-/// hard edge. Past the shadows' reach nothing is shaded, a shadow that takes half the sun's
-/// light leaves half, and a slab drawn as casting none shades nothing.
+/// hard edge. Shadows fade toward their reach and past it nothing is shaded, a shadow that takes
+/// half the sun's light leaves half, and a slab drawn as casting none shades nothing.
 #[test]
 fn shadows_from_the_sun() {
     let mut headless = headless();
@@ -3677,6 +3677,20 @@ fn shadows_from_the_sun() {
     }
     for point in shaded(far).into_iter().flatten() {
         assert_eq!(pixel(&short, point), pixel(&open, point), "{point:?}");
+    }
+    // They fade out over the last tenth of their reach: the middle of the far slab's shadow,
+    // halfway through the fade of shadows reaching 4.18, is neither in the sun nor in shadow.
+    let fading = render(Some(SunShadows::new(4.18)), Slabs::Casting);
+    let middle = [far[0] + 0.95, 0.0, far[2]];
+    let [lit, shown] = [pixel(&open, middle), pixel(&fading, middle)];
+    for i in 0..3 {
+        assert!(
+            shown[i] > 40 && shown[i] + 20 < lit[i],
+            "{shown:?} against {lit:?}"
+        );
+    }
+    for point in shaded(near).into_iter().flatten() {
+        assert_eq!(pixel(&fading, point), black, "{point:?} before the fade");
     }
 
     // A shadow that takes half the sun's light leaves half of it, in linear light.

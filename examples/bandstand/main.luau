@@ -14,7 +14,8 @@
 -- - Each time the verse comes around again, the song speeds up, sliding there over a bar
 --   (`performance:set_tempo`), up to 144 beats a minute.
 -- - The drums' notes flash the lights (`performance:on("note:drums")`), whose colors move along a
---   lamp each bar, and the song's `drop` marker, halfway through the chorus, sets off confetti.
+--   lamp each bar, and the song's `drop` marker, halfway through the chorus, sets off confetti
+--   from cannons at the stage's ends, across their mouths (`particles:set_spawn_size`).
 --
 -- Run with `cargo run -- examples/bandstand`. The song opens on the editor's Music screen, where
 -- it plays as it's changed: `cargo run -p wingine-editor -- examples/bandstand`. Everything is
@@ -59,6 +60,13 @@ local SPACING = 40
 local BASSIST_X = 80
 local DRUMMER_X = 160
 local SINGER_X = 240
+-- The confetti cannons at the stage's ends, each turned toward its middle, in radians clockwise
+-- from straight up, and how wide their mouths are, which confetti flies from anywhere across.
+local CANNONS = {
+    { x = 28, turn = 0.35 },
+    { x = WIDTH - 28, turn = -0.35 },
+}
+local CANNON_MOUTH = 10
 
 local BACKGROUND = "#140d22"
 local CURTAIN = { "#3b1432", "#2e0f28" }
@@ -99,9 +107,9 @@ local BEATS_PER_BAR = song:meter()
 local band = wg.audio.play_song(song)
 local font = wg.graphics.default_font()
 
--- An emitter of the confetti the drop sets off, in `color`.
+-- An emitter of the confetti the drop sets off, in `color`, from a cannon's mouth.
 local function confetti(color: string): Particles
-    return wg.graphics.new_particles({
+    local emitter = wg.graphics.new_particles({
         rate = 0,
         lifetime = { 1.6, 2.6 },
         speed = { 70, 140 },
@@ -114,6 +122,8 @@ local function confetti(color: string): Particles
         scales = { 3 },
         colors = { color, color, color .. "00" },
     })
+    emitter:set_spawn_size(CANNON_MOUTH, 0)
+    return emitter
 end
 
 bandstand = {
@@ -172,12 +182,13 @@ band:on("section:verse", function()
     end
 end)
 
--- The drop sets off confetti from both ends of the stage.
+-- The drop sets off confetti from cannons at both ends of the stage, turned toward its middle.
 band:on("marker:drop", function()
     bandstand.drops += 1
     for _, emitter in bandstand.confetti do
-        for _, x in { 28, WIDTH - 28 } do
-            emitter:set_position(x, FLOOR)
+        for _, cannon in CANNONS do
+            emitter:set_position(cannon.x, FLOOR)
+            emitter:set_rotation(cannon.turn)
             emitter:emit(12)
         end
     end

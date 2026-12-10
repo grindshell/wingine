@@ -362,6 +362,12 @@ impl Particles {
         self.origin
     }
 
+    /// The area it sends particles out from, which its origin places: see
+    /// [`Particles::set_origin`].
+    pub fn area(&self) -> Rect {
+        self.area
+    }
+
     /// Where it sends particles out from: from random points of `area`, placed by `origin`,
     /// which turns and stretches the way they fly too. Its particles are in the coordinates
     /// `origin` places things in, unless they're attached, when they're in `area`'s and drawn placed

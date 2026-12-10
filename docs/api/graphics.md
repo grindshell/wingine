@@ -878,7 +878,26 @@ way, the next time it advances.
 particles:set_rotation(angle: number)
 ```
 
-Turns it, in radians, clockwise, which turns the way its particles fly, and how they start turned.
+Turns it, in radians, clockwise, which turns the way its particles fly, how they start turned,
+and the rect they start in.
+
+#### `particles:set_spawn_size`
+
+```lua
+particles:set_spawn_size(width: number, height: number)
+```
+
+Sets the full width and height of the rect new particles start in, each from a random point of
+it. The rect is centered on the emitter and turns with it. Each must be finite and nonnegative,
+and a zero one makes it a line. By default both are zero and particles start at a point.
+
+```lua
+-- Confetti from a cannon's mouth, 10 pixels across, turned toward the middle of the stage.
+confetti:set_spawn_size(10, 0)
+confetti:set_position(28, FLOOR)
+confetti:set_rotation(0.35)
+confetti:emit(12)
+```
 
 #### `particles:settings`
 
@@ -950,8 +969,9 @@ fly along its `+z`, so a yaw of `atan2(x, z)` and a pitch of `-asin(y)` send the
 particles3d:set_spawn_size(size: vector)
 ```
 
-Sets the full width, height and depth of the box new particles start in. The box is centered on
-the emitter and turns with it. Each dimension must be finite and nonnegative. A zero dimension
+Sets the full width, height and depth of the box new particles start in, as a 2D emitter's
+[`set_spawn_size`](#particlesset_spawn_size) sets its rect. The box is centered on the emitter
+and turns with it. Each dimension must be finite and nonnegative. A zero dimension
 makes the box flat on that axis. By default all three are zero and particles start at a point.
 
 #### `particles3d:set_mesh`
@@ -1357,7 +1377,7 @@ has.
 
 | Field | What it is |
 |---|---|
-| `reach` | How far from the point the camera looks at, its `target`, shadows fall, in world units, above 0. Every sun's shadows have one. |
+| `reach` | How far from the point the camera looks at, its `target`, shadows fall, fading out over the last tenth, in world units, above 0. Every sun's shadows have one. |
 | `darkness` | How much of the sun's light a shadow takes, from 0, none of it, to 1, all of it. By default, 1. |
 
 What casts a shadow from a light casts one from the sun, and what casts none there casts none
@@ -1381,8 +1401,19 @@ wg.graphics.begin_3d({
 The shadows are in one map of the sun's own, 2048 pixels square, which looks along the sunlight
 at everything within `reach` of the camera's `target`. So:
 
-- **Nothing farther than `reach` from the camera's target is shaded.** The shadows end there, at
-  a hard edge, so reach past what the view shows, or as far as its [fog](#fog).
+- **Nothing farther than `reach` from the camera's target is shaded.** The shadows fade out over
+  the last tenth of the reach, so they end without a line across the ground, but reach past what
+  the view shows, or as far as its [fog](#fog), for none to fade in sight.
+- **The camera's target is where they're round.** How far it is from the camera changes nothing
+  the camera shows, so look at the point the shadows are wanted round. A camera behind a player,
+  looking at them, has them round the player. A first-person camera looks at a point about half
+  the reach ahead, rather than one just in front of it, so that little of the map is behind it:
+
+  ```lua
+  -- Looking where the player faces, with the sun's shadows reaching out ahead of them.
+  camera.position = eye
+  camera.target = eye + facing * (REACH / 2)
+  ```
 - **What's up the sunlight from there still casts**, however far up it is: a tower outside the
   reach shades the ground inside it.
 - **The shorter the reach, the finer the shadows.** Their edges are hard, and stepped by the

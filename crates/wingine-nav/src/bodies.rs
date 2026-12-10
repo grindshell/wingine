@@ -14,8 +14,8 @@
 //! - **By row**, past that: the bodies sorted, each by its cell and then its index, as one
 //!   number, so a cell's bodies are a run of the list in a grid's order, with where each row's
 //!   run starts, so a question searches only its own rows. Building it costs by the bodies, so
-//!   over a city in cells of a body's width, nearly all of them empty, it costs what the bodies
-//!   do, not the city.
+//!   over ground kilometres across in cells of a body's width, nearly all of them empty, it costs
+//!   what the bodies do, not the ground.
 
 use crate::area::{Area, Point};
 
@@ -301,7 +301,7 @@ mod tests {
         assert!(by(140.0, 1_000));
         assert!(by(100.0, 109));
         assert!(!by(100.0, 104));
-        // A city's size of field: 1,201 by 1,201 cells with 2,000 bodies by row; and 801 by
+        // Ground kilometres across: 1,201 by 1,201 cells with 2,000 bodies by row; and 801 by
         // 801, 641,601 cells, a list too long to be small, by cell only with eight a body or
         // fewer.
         assert!(!by(2_400.0, 2_000));

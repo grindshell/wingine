@@ -100,15 +100,17 @@
 //!   time: `particles:advance(dt)` moves it on. Its methods are `particles:emit(count)`,
 //!   `particles:advance(dt)`, `particles:count()`, `particles:clear()`,
 //!   `particles:is_emitting()`, `particles:set_emitting(emitting)`, `particles:position()`,
-//!   `particles:set_position(x, y)`, `particles:set_rotation(angle)`, `particles:settings()`
+//!   `particles:set_position(x, y)`, `particles:set_rotation(angle)`,
+//!   `particles:set_spawn_size(width, height)` (the rect particles start in, about where it is,
+//!   turning with it; a point by default), `particles:settings()`
 //!   (every setting, colors as hex strings with alpha), `particles:set_settings(settings)` (those
 //!   given, keeping the rest) and `particles:set_sprite(sprite)` (or `nil` for squares).
 //! - [`Particles3d`] are userdata too, an emitter for a 3D view, from `graphics.new_particles`
 //!   with settings that say how its particles `look` or give `gravity` three numbers
 //!   (`crate::scene::particle_settings_3d`), and a sprite or a mesh. They have a 2D emitter's
 //!   methods but `position()`, a vector, `set_position(vector)`, and
-//!   `set_orientation(yaw, pitch, roll)` in place of `set_rotation`, `set_spawn_size(size)`
-//!   for the box particles start in, and `set_mesh(mesh)`.
+//!   `set_orientation(yaw, pitch, roll)` in place of `set_rotation`, `set_spawn_size(size)`,
+//!   a vector, for the box particles start in, and `set_mesh(mesh)`.
 //!   `graphics.draw_particles` draws one in the view begun last.
 //! - 3D positions and directions are Luau vectors, `vector.create(x, y, z)`. A [`Camera3d`] is a
 //!   table `{ position, target, up, fov, height, near, far }`: `position` and `target` are
@@ -117,8 +119,8 @@
 //!   table `{ direction, color, ambient, shadows }`, any of them left out keeping its default:
 //!   `shadows` ([`SunShadows`], none) is a table `{ reach, darkness }`, with which the view's
 //!   meshes and models in the sunlight's way shade what's behind them, out to `reach` world
-//!   units, which it must have, above 0, from the point the camera looks at, a shadow taking
-//!   `darkness` (1, from 0 to 1) of the sun's light. [`Fog`] is
+//!   units, which it must have, above 0, from the point the camera looks at, fading over its
+//!   last tenth, a shadow taking `darkness` (1, from 0 to 1) of the sun's light. [`Fog`] is
 //!   a table `{ color, near, far }`: what a view shows fades to `color` (white) from `near` (0)
 //!   world units from its camera to `far`, which it must have, more than `near`. [`Sky`] is a
 //!   table `{ zenith, horizon, ground, band }`: what a view shows wherever nothing is drawn,
@@ -2233,16 +2235,29 @@ impl mlua::UserData for Particles {
                 translation: [x, y],
                 ..particles.origin()
             };
-            particles.set_origin(origin, Rect::default());
+            particles.set_origin(origin, particles.area());
             Ok(())
         });
         methods.add_method_mut("set_rotation", |_, particles, angle: f32| {
             check_finite(&[angle], "a rotation")?;
             let origin = particles.origin();
             let turned = Affine::from_parts_exact(origin.translation, angle, [1.0, 1.0]);
-            particles.set_origin(turned, Rect::default());
+            particles.set_origin(turned, particles.area());
             Ok(())
         });
+        // A rect `width` by `height` about where it is, which turns with it.
+        methods.add_method_mut(
+            "set_spawn_size",
+            |_, particles, (width, height): (f32, f32)| {
+                check_finite(&[width, height], "a spawn size")?;
+                if width < 0.0 || height < 0.0 {
+                    return Err(mlua::Error::runtime("a spawn size must be nonnegative"));
+                }
+                let area = Rect::new(-width / 2.0, -height / 2.0, width, height);
+                particles.set_origin(particles.origin(), area);
+                Ok(())
+            },
+        );
         methods.add_method("settings", |lua, particles, ()| {
             (&particle_settings_value(particles.settings())).into_lua(lua)
         });
@@ -3111,6 +3126,37 @@ mod tests {
         assert!(emitter.positions().any(|p| (p[2] - 3.0).abs() > 0.1));
         for [x, y, z] in emitter.positions() {
             assert!((x - 1.0).abs() < 1e-5 && y == 2.0 && (2.0..=4.0).contains(&z));
+        }
+    }
+
+    #[test]
+    fn a_2d_emitters_spawn_rect_moves_and_turns_with_it() {
+        let lua = mlua::Lua::new();
+        let emitter = lua
+            .create_userdata(Particles::new(Default::default(), None, 7))
+            .unwrap();
+        lua.globals().set("p", emitter.clone()).unwrap();
+        lua.load(
+            r#"
+            p:set_spawn_size(4, 0)
+            p:set_position(10, 20)
+            p:set_rotation(math.pi / 2)
+            assert(not pcall(function() p:set_spawn_size(-1, 0) end))
+            assert(not pcall(function() p:set_spawn_size(0, math.huge) end))
+            p:emit(8)
+        "#,
+        )
+        .exec()
+        .unwrap();
+        let emitter = emitter.borrow::<Particles>().unwrap();
+        assert_eq!(emitter.count(), 8);
+        // Across 4 about where it is, turned a quarter, so down the canvas.
+        assert!(emitter.positions().any(|[_, y]| (y - 20.0).abs() > 0.1));
+        for [x, y] in emitter.positions() {
+            assert!(
+                (x - 10.0).abs() < 1e-4 && (18.0..=22.0).contains(&y),
+                "{x}, {y}"
+            );
         }
     }
 

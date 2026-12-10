@@ -134,11 +134,18 @@ impl Default for Lighting {
 ///
 /// The shadows are in one map of the sun's own, [`SunShadows::RESOLUTION`] texels across and
 /// down, which looks along the sunlight at what's within `reach` of the point the camera looks
-/// at ([`Camera3d::target`](super::Camera3d::target)). Nothing farther from that point is
-/// shaded, though what's up the sunlight from there shades what's within, however far up it
-/// is. Shadows have hard edges, a texel of the map wide ([`SunShadows::texel`]): the shorter
-/// the reach, the finer. The map moves by whole texels as the camera does, so their edges keep
-/// still on what they fall on.
+/// at ([`Camera3d::target`](super::Camera3d::target)). They fade out over the last
+/// [tenth](SunShadows::FADE) of the reach, so they don't end in a line across the ground, and
+/// nothing farther from that point is shaded, though what's up the sunlight from there shades
+/// what's within, however far up it is. Each shadow's own edges are hard, a texel of the map wide
+/// ([`SunShadows::texel`]): the shorter the reach, the finer. The map moves by whole texels as
+/// the camera does, so their edges keep still on what they fall on.
+///
+/// How far the target is from the camera changes nothing the camera sees, so a camera looks at
+/// the point shadows are wanted round. One looking at a player from behind has them round the
+/// player; a first-person camera looks at a point about half the reach ahead, rather than one
+/// just in front of it, so they reach as far ahead of it as they can and little of the map is
+/// behind it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SunShadows {
     /// How far from the point the camera looks at they reach, in world units: above 0.
@@ -154,6 +161,9 @@ impl SunShadows {
     /// How many texels of the map lie past `reach` at each of its edges: room for the half a
     /// texel the map is moved by, and for how far off a surface it's looked up.
     const MARGIN: u32 = 3;
+    /// The share of their reach, at its end, over which shadows fade, from their `darkness`
+    /// to none.
+    pub const FADE: f32 = 0.1;
 
     /// Shadows reaching `reach` world units from the point the camera looks at, which take all
     /// of the sun's light.
@@ -2489,7 +2499,7 @@ mod tests {
 
     #[test]
     fn a_light_box_includes_its_faces_after_world_roundoff() {
-        // Qwine's row homes put their walls exactly on their ceiling light's box.
+        // A room whose walls are exactly on its ceiling light's box, placed and turned.
         let room = Bounds3 {
             min: [0.7, -0.25, 2.4],
             max: [5.3, 3.2, 13.6],

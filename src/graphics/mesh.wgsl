@@ -52,10 +52,10 @@ struct View {
     // perspective: from -1 to 1 across and up it, and from 0, nearest the sun, to 1.
     sun_map: mat4x4<f32>,
     // How large a texel of that map is, in world units; how much of the sun's light a shadow
-    // takes; how far from `sun_center` shadows reach, squared; then 1 for a sun that casts
-    // shadows, or 0.
+    // takes; how far from `sun_center` shadows reach; then 1 for a sun that casts shadows, or 0.
     sun_shadow: vec4<f32>,
-    // The point the sun's shadows reach out from.
+    // The point the sun's shadows reach out from, then how far short of their reach they begin
+    // to fade.
     sun_center: vec4<f32>,
     lights: array<Light, 32>,
     // What maps the world onto each shadow map, as a camera at its light would see it.
@@ -279,13 +279,13 @@ fn lit(index: u32, world: vec3<f32>, normal: vec3<f32>, toward: vec3<f32>) -> f3
 }
 
 // How much of the sun's light reaches `world`: all of it, 1, or with something casting a shadow
-// nearer the sun, what a shadow leaves. All of it too past the shadows' reach. `normal` is the
-// surface's, or nothing for a billboard's. A texel is one size all over the map, there being no
-// perspective in it.
+// nearer the sun, what a shadow leaves. Shadows fade toward their reach, and past it leave all of
+// it. `normal` is the surface's, or nothing for a billboard's. A texel is one size all over the
+// map, there being no perspective in it.
 fn sun_lit(world: vec3<f32>, normal: vec3<f32>) -> f32 {
     let shadow = view.sun_shadow;
-    let away = world - view.sun_center.xyz;
-    if dot(away, away) > shadow.z {
+    let distance = length(world - view.sun_center.xyz);
+    if distance >= shadow.z {
         return 1.0;
     }
     let moved = world + normal * (shadow.x * SHADOW_OFF_SURFACE)
@@ -293,7 +293,9 @@ fn sun_lit(world: vec3<f32>, normal: vec3<f32>) -> f32 {
     let place = (view.sun_map * vec4<f32>(moved, 1.0)).xyz;
     let uv = place.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
     let reached = textureSampleCompareLevel(sun_texture, shadow_sampler, uv, place.z);
-    return 1.0 - shadow.y * (1.0 - reached);
+    let fading = view.sun_center.w;
+    let strength = clamp((shadow.z - distance) / fading, 0.0, 1.0);
+    return 1.0 - shadow.y * strength * (1.0 - reached);
 }
 
 @fragment

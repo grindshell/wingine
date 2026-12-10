@@ -333,8 +333,9 @@ export type Lighting = {
 --- them, but for those drawn with `casts_shadow = false` or a `blend`, and never billboards. They
 --- have hard edges, and reach only so far from the point the camera looks at.
 export type SunShadows = {
-    --- How far from the point the camera looks at shadows fall, in world units, above 0. The
-    --- shorter, the finer their edges: a 2048th of twice the reach.
+    --- How far from the point the camera looks at shadows fall, fading out over the last tenth,
+    --- in world units, above 0. The shorter, the finer their edges: a 2048th of twice the reach.
+    --- A first-person camera looks at a point about half the reach ahead, so they reach ahead.
     reach: number,
     --- How much of the sun's light a shadow takes, from 0 to 1. By default, 1, all of it.
     darkness: number?,
@@ -1107,6 +1108,9 @@ declare extern type Particles with
     function set_position(self, x: number, y: number): ()
     --- Turns it, in radians, clockwise, which turns the way its particles fly.
     function set_rotation(self, angle: number): ()
+    --- Sets the full width and height of the rect new particles start in, centered on the
+    --- emitter and turned with it. The default is a point. Each must be finite and nonnegative.
+    function set_spawn_size(self, width: number, height: number): ()
     --- Returns its settings, every one of them.
     function settings(self): ParticleSettings
     --- Changes the settings `settings` has, keeping the rest and its particles.
