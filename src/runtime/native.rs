@@ -1042,6 +1042,7 @@ static HOST: abi::Host = abi::Host {
     view_sight: host::view_sight,
     draw_meshes_with: host::draw_meshes_with,
     write_sprite: host::write_sprite,
+    draw_billboards_with: host::draw_billboards_with,
 };
 
 /// The functions in [`HOST`]. Each trusts the library to pass what the ABI says: pointers the
@@ -1967,13 +1968,14 @@ mod host {
         abi::Status::OK
     }
 
-    /// Draws a library's billboards in the view begun last, glowing `glow`, for `function`.
+    /// Draws a library's billboards in the view begun last, as one run, as `options` says, for
+    /// `function`.
     unsafe fn billboards(
         canvas: *mut abi::Canvas,
         sprite: *const abi::Sprite,
         draws: *const abi::BillboardDraw,
         count: usize,
-        glow: Color,
+        options: abi::BillboardOptions,
         function: &str,
     ) -> abi::Status {
         // SAFETY: the caller's promise.
@@ -1982,10 +1984,15 @@ mod host {
         let Some(mut view) = canvas.open_view() else {
             return no_view(function);
         };
-        view.set_glow(glow);
-        for draw in draws {
+        view.set_glow(color(options.glow));
+        let draws = draws.iter().map(|draw| {
             let size = [draw.size.width, draw.size.height];
-            view.draw_billboard(sprite, vec3(draw.position), size, color(draw.tint));
+            (vec3(draw.position), size, color(draw.tint))
+        });
+        if options.in_sight {
+            view.draw_billboards_in_sight(sprite, draws);
+        } else {
+            view.draw_billboards(sprite, draws);
         }
         abi::Status::OK
     }
@@ -2008,9 +2015,9 @@ mod host {
         draws: *const abi::BillboardDraw,
         count: usize,
     ) -> abi::Status {
-        let glow = Color::BLACK;
+        let options = abi::BillboardOptions::DEFAULT;
         // SAFETY: the library's promise.
-        unsafe { billboards(canvas, sprite, draws, count, glow, "draw_billboards") }
+        unsafe { billboards(canvas, sprite, draws, count, options, "draw_billboards") }
     }
 
     pub(super) unsafe extern "C" fn draw_meshes_glowing(
@@ -2070,7 +2077,10 @@ mod host {
         count: usize,
         glow: abi::Color,
     ) -> abi::Status {
-        let glow = color(glow);
+        let options = abi::BillboardOptions {
+            glow,
+            ..abi::BillboardOptions::DEFAULT
+        };
         // SAFETY: the library's promise.
         unsafe {
             billboards(
@@ -2078,8 +2088,30 @@ mod host {
                 sprite,
                 draws,
                 count,
-                glow,
+                options,
                 "draw_billboards_glowing",
+            )
+        }
+    }
+
+    pub(super) unsafe extern "C" fn draw_billboards_with(
+        canvas: *mut abi::Canvas,
+        sprite: *const abi::Sprite,
+        draws: *const abi::BillboardDraw,
+        count: usize,
+        options: *const abi::BillboardOptions,
+    ) -> abi::Status {
+        // SAFETY: the library's promise.
+        let options = unsafe { *options };
+        // SAFETY: the library's promise.
+        unsafe {
+            billboards(
+                canvas,
+                sprite,
+                draws,
+                count,
+                options,
+                "draw_billboards_with",
             )
         }
     }

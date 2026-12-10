@@ -41,8 +41,8 @@ pub const ABI_MAJOR: u16 = 0;
 /// [`Host::describe_function`] on. 7: glow, [`Host::draw_meshes_glowing`] and
 /// [`Host::draw_billboards_glowing`]. 8: [`Host::write_mesh`]. 9: what a view sees,
 /// [`Host::view_sight`] and [`Sight`]. 10: [`Host::draw_meshes_with`] and [`MeshOptions`].
-/// 11: [`Host::write_sprite`].
-pub const ABI_MINOR: u16 = 11;
+/// 11: [`Host::write_sprite`]. 12: [`Host::draw_billboards_with`] and [`BillboardOptions`].
+pub const ABI_MINOR: u16 = 12;
 
 /// The name of the function a library exports, an [`Entry`].
 pub const ENTRY_SYMBOL: &[u8] = b"wingine_library\0";
@@ -535,6 +535,34 @@ impl BillboardDraw {
     }
 }
 
+/// How [`Host::draw_billboards_with`] draws its billboards.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BillboardOptions {
+    /// How much of their own colors they show whatever lights them, as
+    /// [`Host::draw_billboards_glowing`]'s `glow` has it: black for none.
+    pub glow: Color,
+    /// Whether the library has left out those wholly out of the view's sight already, with the
+    /// [`Sight`] [`Host::view_sight`] gives ([`Sight::hides_billboard`]), so the engine doesn't
+    /// test each again. It shows the same either way; but any out of sight drawn costs the GPU.
+    pub in_sight: bool,
+}
+
+impl BillboardOptions {
+    /// As [`Host::draw_billboards`] draws them: glowing not at all, and each tested against the
+    /// view's sight.
+    pub const DEFAULT: Self = Self {
+        glow: Color::BLACK,
+        in_sight: false,
+    };
+}
+
+impl Default for BillboardOptions {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// How many sides [`Sight`] tests a billboard against at once: a view's six, and two more that
 /// are nothing, which leave nothing outside them, so the test is a few instructions for all of
 /// them.
@@ -632,6 +660,7 @@ impl Sight {
     /// far its middle is inside each side and how far it reaches across it, the sides tested all
     /// at once. It's grown by a little of how far it is from the world's origin, for roundoff,
     /// so one that might show a sliver is kept.
+    #[inline]
     pub fn hides_billboard(&self, position: Vec3, size: Size) -> bool {
         let Vec3 { x, y, z } = position;
         // Its middle, and how far it reaches from there along its right and up.
@@ -1040,5 +1069,15 @@ pub struct Host {
         sprite: *const Sprite,
         rgba: *const u8,
         len: usize,
+    ) -> Status,
+
+    /// Draws billboards as [`Host::draw_billboards`] does, as `options` says: glowing, and with
+    /// the engine testing each against the view's sight or not. Since 0.12.
+    pub draw_billboards_with: unsafe extern "C" fn(
+        canvas: *mut Canvas,
+        sprite: *const Sprite,
+        draws: *const BillboardDraw,
+        count: usize,
+        options: *const BillboardOptions,
     ) -> Status,
 }

@@ -1503,6 +1503,126 @@ impl Canvas3d<'_> {
         self.push_billboard(sprite, position, axes, size, tint);
     }
 
+    /// Draws `sprite` as a billboard for each of `draws`, where it stands, its size and its
+    /// tint, as [`draw_billboard`](Self::draw_billboard) would draw each, leaving out those it
+    /// would; but as one run, a crowd's worth for a fraction of what each costs drawn alone: the
+    /// view orders the run as one draw, and reads the sprite and the way its billboards face
+    /// once. Those mirrored, by a negative width, are a run of their own.
+    pub fn draw_billboards(
+        &mut self,
+        sprite: &Sprite,
+        draws: impl IntoIterator<Item = ([f32; 3], [f32; 2], Color)>,
+    ) {
+        self.draw_billboard_run(sprite, draws, true);
+    }
+
+    /// Draws `sprite` as [`draw_billboards`](Self::draw_billboards) does, but without testing
+    /// each against the view's sight: for a caller that has left out those wholly out of it
+    /// already, as a native library can with the sight the view hands it. It shows the same
+    /// either way, since one out of sight would show nothing, but each drawn out of sight costs
+    /// the GPU.
+    pub fn draw_billboards_in_sight(
+        &mut self,
+        sprite: &Sprite,
+        draws: impl IntoIterator<Item = ([f32; 3], [f32; 2], Color)>,
+    ) {
+        self.draw_billboard_run(sprite, draws, false);
+    }
+
+    /// Draws `sprite` as a billboard for each of `draws`, as a run: as
+    /// [`draw_billboards`](Self::draw_billboards) does if `test`, and as
+    /// [`draw_billboards_in_sight`](Self::draw_billboards_in_sight) does if not. Tested or not,
+    /// they're one kind of draw, so a view's billboards of a sprite's texture are one draw call
+    /// either way: they cast no shadows, so no shadow map draws them, whole or in part.
+    fn draw_billboard_run(
+        &mut self,
+        sprite: &Sprite,
+        draws: impl IntoIterator<Item = ([f32; 3], [f32; 2], Color)>,
+        test: bool,
+    ) {
+        let canvas = &mut *self.canvas;
+        let segment = canvas.segments.last_mut().expect("begin_3d adds one");
+        let (right, facing) = segment.billboard_axes;
+        // Where a camera in perspective is, which sees from behind what's behind the way its
+        // billboards face, as `billboard_axes_at` has it.
+        let camera = &segment.view.camera;
+        let eye =
+            matches!(camera.projection, Projection::Perspective { .. }).then_some(camera.position);
+        let ([u0, v0], [u1, v1]) = sprite.uv_bounds();
+        let (emission, glow) = (Color::BLACK.to_rgba8(), segment.glow.to_rgba8());
+        // Unmirrored where the run's go, and mirrored apart till the rest are in, so each run's
+        // instances are one after another.
+        let first = canvas.instances.len();
+        let mirrored = &mut canvas.run_mirrored;
+        let mut out_of_sight = 0;
+        for (position, size, tint) in draws {
+            if size[0] == 0.0 || size[1] == 0.0 {
+                continue;
+            }
+            if test && segment.sight.hides_billboard(position, size) {
+                out_of_sight += 1;
+                continue;
+            }
+            let behind = eye.is_some_and(|eye| dot3(sub3(eye, position), facing) < 0.0);
+            let (right, facing) = if behind {
+                (scale3(right, -1.0), scale3(facing, -1.0))
+            } else {
+                (right, facing)
+            };
+            let transform = Affine3 {
+                x_axis: scale3(right, size[0]),
+                y_axis: [0.0, size[1], 0.0],
+                z_axis: facing,
+                translation: position,
+            };
+            let determinant = transform.determinant();
+            if !determinant.is_finite() {
+                continue;
+            }
+            let instance = Instance {
+                model: [
+                    transform.x_axis,
+                    transform.y_axis,
+                    transform.z_axis,
+                    transform.translation,
+                ],
+                normal: BILLBOARD_NORMAL,
+                uv: [u0, v0, u1, v1],
+                tint: tint.to_rgba8(),
+                emission,
+                glow,
+            };
+            if determinant < 0.0 {
+                mirrored.push(instance);
+            } else {
+                canvas.instances.push(instance);
+            }
+        }
+        segment.out_of_sight += out_of_sight;
+        let plain = canvas.instances.len() - first;
+        let turned = mirrored.len();
+        canvas.instances.append(mirrored);
+        for (first, count, mirrored) in [(first, plain, false), (first + plain, turned, true)] {
+            if count > 0 {
+                canvas.mesh_draws.push(MeshDraw {
+                    mesh: None,
+                    texture: Some(sprite.texture().clone()),
+                    emission_texture: None,
+                    mirrored,
+                    double_sided: false,
+                    casts_shadow: false,
+                    blend: None,
+                    depth: 0.0,
+                    posed: false,
+                    untested: false,
+                    first: first as u32,
+                    count: count as u32,
+                });
+                segment.draws.end += 1;
+            }
+        }
+    }
+
     /// Draws `text` in `font` standing upright as a sign, facing the camera across the ground as
     /// a billboard does: its lines `height` world units apart, with the middle of its bottom edge
     /// at `position`, or its left or right end as `align` says, which lines its lines up too.
@@ -1989,7 +2109,7 @@ pub(crate) struct MeshDraw {
     /// of its `shadow_draws`.
     pub first: u32,
     /// How many meshes it draws, their instances one after another: one, but for a run of them
-    /// ([`Canvas3d::draw_meshes`]).
+    /// ([`Canvas3d::draw_meshes`], [`Canvas3d::draw_billboards`]).
     pub count: u32,
 }
 
@@ -4513,5 +4633,148 @@ mod tests {
         let runs = render(true);
         let shown = runs.compare(&alone, 0);
         assert!(shown.differs_by_at_most(0), "{shown:?}");
+    }
+
+    /// Billboards in rings round the origin, some mirrored, in each color in turn, with one of
+    /// no size and one that isn't numbers among them.
+    fn ring_of_billboards() -> Vec<([f32; 3], [f32; 2], Color)> {
+        let mut draws: Vec<([f32; 3], [f32; 2], Color)> = (0..60)
+            .map(|i| {
+                let angle = i as f32 / 60.0 * std::f32::consts::TAU;
+                let far = 1.0 + (i % 7) as f32 * 3.0;
+                let width = if i % 4 == 0 { -0.8 } else { 0.8 };
+                let at = [far * angle.cos(), 0.0, far * angle.sin()];
+                (at, [width, 1.2], Color::rgb8(i as u8 * 4, 0x80, 0x40))
+            })
+            .collect();
+        draws.insert(7, ([0.0; 3], [0.0, 1.0], Color::WHITE));
+        draws.insert(20, ([0.0; 3], [f32::NAN, 1.0], Color::WHITE));
+        draws
+    }
+
+    /// Billboards all round under a camera looking steeply down, some behind the way its
+    /// billboards face, which turn about, some mirrored, some out of sight: a run records just
+    /// the instances drawing each alone does, the mirrored after the rest, as two draws of the
+    /// kinds those are; and untested, those out of sight too.
+    #[test]
+    fn a_run_of_billboards_is_recorded_as_each_drawn_alone_is() {
+        use crate::headless::Headless;
+        let mut headless = Headless::new().expect("a GPU adapter is available");
+        let ctx = headless.context();
+        let sprite = ctx.create_texture(1, 1, &[255; 4]).unwrap().sprite();
+        // Its billboards face `+z`, and those past it along `z`, behind them, turn about.
+        let camera = Camera3d::perspective([0.0, 12.0, 2.0], [0.0; 3], 0.8);
+        let view = View3d::new(camera, Rect::new(0.0, 0.0, 200.0, 100.0));
+        let draws = ring_of_billboards();
+        let record = |runs: Option<bool>| {
+            let mut canvas = Canvas::new();
+            canvas.begin(200.0, 100.0);
+            let mut world = canvas.begin_3d(view);
+            world.set_glow(Color::rgb8(0x20, 0x40, 0x60));
+            match runs {
+                Some(true) => world.draw_billboards(&sprite, draws.iter().copied()),
+                Some(false) => world.draw_billboards_in_sight(&sprite, draws.iter().copied()),
+                None => {
+                    for &(at, size, tint) in &draws {
+                        world.draw_billboard(&sprite, at, size, tint);
+                    }
+                }
+            }
+            canvas
+        };
+        let alone = record(None);
+        let (plain, mirrored): (Vec<&MeshDraw>, Vec<&MeshDraw>) =
+            alone.mesh_draws.iter().partition(|draw| !draw.mirrored);
+        let left_out = alone.segments[0].out_of_sight;
+        assert!(plain.len() > 5 && mirrored.len() > 2 && left_out > 5);
+        // Some face the camera across the ground, and some, behind that, the other way.
+        let faces = |draw: &&MeshDraw| alone.instances[draw.first as usize].model[2];
+        let ways: HashSet<[u32; 3]> = plain.iter().map(|d| faces(d).map(f32::to_bits)).collect();
+        assert_eq!(ways.len(), 2);
+
+        let each = plain.iter().chain(&mirrored);
+        let expected: Vec<Instance> = each.map(|d| alone.instances[d.first as usize]).collect();
+        let bytes = |instances: &[Instance]| bytemuck::cast_slice::<_, u8>(instances).to_vec();
+        let run = record(Some(true));
+        assert_eq!(bytes(&run.instances), bytes(&expected));
+        let [first, second] = &run.mesh_draws[..] else {
+            panic!("{} draws", run.mesh_draws.len());
+        };
+        assert_eq!(first.instances(), 0..plain.len());
+        assert_eq!(second.instances(), plain.len()..expected.len());
+        assert!(first.kind() == plain[0].kind() && second.kind() == mirrored[0].kind());
+        assert_eq!(run.segments[0].draws, 0..2);
+        assert_eq!(run.segments[0].out_of_sight, left_out);
+        assert_eq!(run.triangle_count(), alone.triangle_count());
+        assert_eq!(run.draw_call_count(), 2);
+        assert_eq!(alone.draw_call_count(), 2);
+        assert!(run.run_mirrored.is_empty() && run.shadow_draws.is_empty());
+
+        // Untested, all 60 with a size that's numbers, as draws of the same kinds.
+        let untested = record(Some(false));
+        assert_eq!(untested.instances.len(), 60);
+        assert_eq!(untested.segments[0].out_of_sight, 0);
+        let kinds = |canvas: &Canvas| [canvas.mesh_draws[0].kind(), canvas.mesh_draws[1].kind()];
+        assert!(kinds(&untested) == kinds(&run));
+        // The instances the run tested has are among them, as many as the view's sight leaves.
+        let all: HashSet<&[u8]> = untested.instances.iter().map(bytemuck::bytes_of).collect();
+        assert!(
+            run.instances
+                .iter()
+                .all(|i| all.contains(bytemuck::bytes_of(i)))
+        );
+        assert_eq!(run.instances.len() as u32, 60 - left_out);
+    }
+
+    /// Billboards round a floor, some mirrored, some out of sight, glowing, in three views: one
+    /// in perspective from steeply above whose draws are out of order, one without perspective,
+    /// and one drawn untested. Drawn as runs, they show just as drawn one at a time.
+    #[test]
+    fn a_run_of_billboards_shows_as_each_drawn_alone_does() {
+        use crate::{graphics::MeshData, headless::Headless};
+        let mut headless = Headless::new().expect("a GPU adapter is available");
+        let ctx = headless.context();
+        let floor = ctx.create_mesh(&MeshData::plane([60.0, 60.0])).unwrap();
+        let pixels = [[255, 255, 255, 255], [255, 0, 0, 255]].concat();
+        let sprite = ctx.create_texture(2, 1, &pixels).unwrap().sprite();
+        let above = Camera3d::perspective([0.0, 12.0, 2.0], [0.0; 3], 0.8);
+        let level = Camera3d::orthographic([0.0, 3.0, 20.0], [0.0, 1.0, 0.0], 12.0);
+        let view = |camera: Camera3d, x: f32| View3d::new(camera, Rect::new(x, 0.0, 64.0, 64.0));
+        let draws = ring_of_billboards();
+        let mut render = |runs: bool| {
+            headless
+                .render(192, 64, |canvas| {
+                    let draw = |world: &mut Canvas3d, tested: bool| match (runs, tested) {
+                        (true, true) => world.draw_billboards(&sprite, draws.iter().copied()),
+                        (true, false) => {
+                            world.draw_billboards_in_sight(&sprite, draws.iter().copied());
+                        }
+                        (false, _) => {
+                            for &(at, size, tint) in &draws {
+                                world.draw_billboard(&sprite, at, size, tint);
+                            }
+                        }
+                    };
+                    let mut world = canvas.begin_3d(view(above, 0.0));
+                    draw(&mut world, true);
+                    // The floor between two runs of a kind, so the view's draws are out of order.
+                    world.draw_mesh(&floor, Affine3::IDENTITY, None, Color::rgb8(40, 60, 40));
+                    world.set_glow(Color::rgb8(0x60, 0x60, 0x60));
+                    world.draw_billboard(&sprite, [0.0, 0.0, 1.0], [2.0, 2.0], Color::WHITE);
+                    let mut world = canvas.begin_3d(view(level, 64.0));
+                    world.draw_mesh(&floor, Affine3::IDENTITY, None, Color::rgb8(40, 60, 40));
+                    draw(&mut world, true);
+                    let mut world = canvas.begin_3d(view(above, 128.0));
+                    draw(&mut world, false);
+                })
+                .unwrap()
+        };
+        let alone = render(false);
+        let runs = render(true);
+        let shown = runs.compare(&alone, 0);
+        assert!(shown.differs_by_at_most(0), "{shown:?}");
+        // Something of it shows.
+        let blank = headless.render(192, 64, |_| {}).unwrap();
+        assert!(!runs.compare(&blank, 0).differs_by_at_most(500));
     }
 }

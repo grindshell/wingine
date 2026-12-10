@@ -4,7 +4,8 @@
 //! Each case draws [`SPRITES`] sprites, or characters, a frame in a [`Simulation`], and reports
 //! the median time `draw` took over [`FRAMES`] frames, per sprite, from the frame stats. The last
 //! cases render the frames too, for what rendering that many quads, billboards and meshes costs,
-//! billboards all in sight and most out of it, meshes one at a time and as one run, a run casting
+//! billboards all in sight and most out of it, one at a time and as one run, tested and untested,
+//! meshes one at a time and as one run, a run casting
 //! shadows under a sun whose shadows reach a third of the way across, tested and untested, and what one
 //! blended particle among meshes of
 //! many kinds adds to it; one lights the cubes with lamps apart that cast shadows, each of whose
@@ -198,6 +199,15 @@ fn main() {
         (
             "billboards all round the camera, most out of sight",
             Shape::BillboardsAround,
+        ),
+        ("billboards in a 3D view as one run", Shape::BillboardRun),
+        (
+            "billboards all round the camera as one run, most out of sight",
+            Shape::BillboardRunAround,
+        ),
+        (
+            "billboards in a 3D view as one run, untested for sight",
+            Shape::BillboardRunInSight,
         ),
         ("cubes in a 3D view", Shape::Cube),
         ("cubes in a 3D view as one run", Shape::CubeRun),
@@ -536,6 +546,14 @@ enum Shape {
     /// As [`Shape::Billboard`], seen from the middle of the grid they stand on, as a crowd round
     /// the camera is: most of them beside it or behind it, out of sight.
     BillboardsAround,
+    /// As [`Shape::Billboard`], every billboard drawn in one call, as a run
+    /// ([`Canvas3d::draw_billboards`](wingine::graphics::Canvas3d::draw_billboards)).
+    BillboardRun,
+    /// As [`Shape::BillboardsAround`], as a run.
+    BillboardRunAround,
+    /// As [`Shape::BillboardRun`], without the engine testing each against the view's sight, as
+    /// for a crowd that leaves out what's out of sight itself.
+    BillboardRunInSight,
     /// A cube showing the sprite in a 3D view.
     Cube,
     /// As [`Shape::Cube`], every cube drawn in one call, as a run
@@ -696,6 +714,9 @@ impl Game for RustGame {
         }
         if let Shape::Billboard
         | Shape::BillboardsAround
+        | Shape::BillboardRun
+        | Shape::BillboardRunAround
+        | Shape::BillboardRunInSight
         | Shape::Cube
         | Shape::CubeRun
         | Shape::CubeRunInSight
@@ -709,7 +730,7 @@ impl Game for RustGame {
             // A grid on the ground, 100 by 100, seen from above at an angle, or from its middle
             // at a person's height, looking along it.
             let camera = match self.shape {
-                Shape::BillboardsAround => {
+                Shape::BillboardsAround | Shape::BillboardRunAround => {
                     Camera3d::perspective([50.0, 1.7, 50.0], [50.0, 1.7, 0.0], 0.8)
                 }
                 _ => Camera3d::perspective([50.0, 60.0, 130.0], [50.0, 0.0, 50.0], 0.8),
@@ -728,6 +749,18 @@ impl Game for RustGame {
                 }
             }
             let at = |i: u32| [(i % 100) as f32, 0.0, (i / 100) as f32];
+            if let Shape::BillboardRun | Shape::BillboardRunAround | Shape::BillboardRunInSight =
+                self.shape
+            {
+                let billboards = (0..SPRITES).map(|i| (at(i), [0.8, 0.8], Color::WHITE));
+                match self.shape {
+                    Shape::BillboardRunInSight => {
+                        world.draw_billboards_in_sight(&self.sprite, billboards);
+                    }
+                    _ => world.draw_billboards(&self.sprite, billboards),
+                }
+                return;
+            }
             if let Shape::CubeRun
             | Shape::CubeRunInSight
             | Shape::CubeRunSun
@@ -795,6 +828,9 @@ impl Game for RustGame {
                 Shape::Rect => canvas.fill_rect(dest, tint),
                 Shape::Billboard
                 | Shape::BillboardsAround
+                | Shape::BillboardRun
+                | Shape::BillboardRunAround
+                | Shape::BillboardRunInSight
                 | Shape::Cube
                 | Shape::CubeRun
                 | Shape::CubeRunInSight

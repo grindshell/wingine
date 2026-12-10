@@ -84,7 +84,8 @@
 //! changes, such as a character posed each frame, which scripts can't do. The engine leaves out
 //! of a view what's wholly out of its sight, and [`Canvas::sight`] says what that is, so a
 //! library drawing a crowd can skip those it would leave out before working out anything else
-//! for them ([`Sight::hides_billboard`]).
+//! for them ([`Sight::hides_billboard`]), and then draw the rest without the engine testing each
+//! again ([`BillboardOptions::in_sight`], [`MeshOptions::in_sight`]).
 //!
 //! A library says what its functions are as it registers them, so the engine can write a
 //! definitions file of it for a language server (`wingine definitions`), and nothing declares the
@@ -108,8 +109,8 @@ use std::{
 #[doc(hidden)]
 pub use wingine_abi as abi;
 pub use wingine_abi::{
-    Affine3, BillboardDraw, Blend, Camera3d, Color, Lighting, MeshDraw, MeshOptions, MeshVertex,
-    Projection, Rect, Sight, Size, SpriteDraw, Vec3, View3d,
+    Affine3, BillboardDraw, BillboardOptions, Blend, Camera3d, Color, Lighting, MeshDraw,
+    MeshOptions, MeshVertex, Projection, Rect, Sight, Size, SpriteDraw, Vec3, View3d,
 };
 
 pub use call::{Buffer, Call, FromArg, FromArgs, IntoResult, IntoResults};

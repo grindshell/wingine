@@ -126,7 +126,14 @@ references in their own right.
   for each mesh drawn alone, and a crowd's for `Canvas3d::draw_meshes` (`draw_run`), which
   records a run for each way round, in sight or out of it, reading the mesh, its box and the
   sprite once and keeping mirrored instances apart until the rest are in (`run_mirrored`,
-  `run_shadows`); blended, it draws each alone. `MeshOrder` orders draws, so a run costs the
+  `run_shadows`); blended, it draws each alone. `Canvas3d::draw_billboards` records a crowd of
+  billboards the same way (`draw_billboard_run`), those mirrored after the rest, reading the
+  sprite and the way the view's billboards face once, and `draw_billboards_in_sight` skips the
+  sight test (`BillboardOptions::in_sight`, the ABI's `draw_billboards_with`); tested or not
+  they're one kind, since no shadow map draws them: on the forge, `benches/drawing` measured
+  10,000 billboards recorded at 60 ns each alone, 21 as a run and 13 untested. The sight test is
+  `#[inline]`, being another crate's: called, it cost a run's billboard 23 ns, and inlined 8.
+  `MeshOrder` orders draws, so a run costs the
   renderer one draw, and the renderer copies each draw's instances where its order puts them.
   `draw_meshes_in_sight` skips the sight test, for a native library that tested with `view_sight`
   (`MeshOptions::in_sight`, the ABI's `draw_meshes_with`, which also says whether they cast
@@ -228,7 +235,8 @@ references in their own right.
   shadow maps.
   `Lighting` and `View3d` stay `Copy`, and the ABI's view is unchanged, so native libraries can't
   add lights, a sun's shadows, fog or a sky, and their draws glow and cast shadows a batch at a
-  time, not each (`draw_meshes_with`, `draw_meshes_glowing`, `draw_billboards_glowing`;
+  time, not each (`draw_meshes_with`, `draw_meshes_glowing`, `draw_billboards_with`,
+  `draw_billboards_glowing`;
   `native.rs` sets glow black and shadows cast for the rest).
 - `src/graphics/font.rs`: `Font` and `TextLayout`. Built-in and bitmap fonts have their glyphs in
   one texture (`Metrics`; bitmap glyphs cut from a font file's PNG, as wide as their ink).

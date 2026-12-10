@@ -17,9 +17,9 @@ use wingine::{
     runtime::{self, LibraryConfig, LuauGame},
 };
 use wingine_native::{
-    Affine3, BillboardDraw, Blend, Buffer, Call, Camera3d, Class, Color, Context, Library,
-    Lighting, Mesh, MeshDraw, MeshOptions, MeshVertex, Rect, Registry, Result, Size, Sprite,
-    SpriteDraw, Vec3, View3d, abi,
+    Affine3, BillboardDraw, BillboardOptions, Blend, Buffer, Call, Camera3d, Class, Color, Context,
+    Library, Lighting, Mesh, MeshDraw, MeshOptions, MeshVertex, Rect, Registry, Result, Size,
+    Sprite, SpriteDraw, Vec3, View3d, abi,
 };
 
 /// Writes a game made of `files`, each a path in the game's folder and its contents, to a fresh
@@ -304,6 +304,27 @@ impl Library for Probe {
                         .map(|point| BillboardDraw::new(point, size))
                         .collect();
                     call.canvas()?.draw_billboards(&probe.white, &draws)
+                },
+            )
+            // A billboard 1 by 2 at each of `points`, in the view begun last, in one call: the
+            // engine tests each against its sight unless `in_sight`, which leaves out those the
+            // view's sight hides first if `culled`.
+            .function(
+                "billboards_with",
+                |probe, call, (points, in_sight, culled): (Vec<Vec3>, bool, bool)| {
+                    let size = Size::new(1.0, 2.0);
+                    let canvas = call.canvas()?;
+                    let sight = canvas.sight()?;
+                    let draws: Vec<BillboardDraw> = points
+                        .into_iter()
+                        .filter(|&point| !(culled && sight.hides_billboard(point, size)))
+                        .map(|point| BillboardDraw::new(point, size))
+                        .collect();
+                    let options = BillboardOptions {
+                        in_sight,
+                        ..BillboardOptions::DEFAULT
+                    };
+                    canvas.draw_billboards_with(&probe.white, &draws, options)
                 },
             )
             .function("reversed", |_, _, bytes: Buffer| {
@@ -778,6 +799,54 @@ fn libraries_see_what_the_view_leaves_out() {
     assert_eq!(stats.triangles, 2 * (300 - left_out));
     let not_open: String = simulation.eval("tostring(not_open)");
     assert!(not_open.contains("begin one first"), "{not_open}");
+}
+
+/// A crowd of billboards from one call is one draw call, and the engine tests each against what
+/// the view sees unless the library says it has: drawn untested, every one is recorded, and
+/// with the library leaving out those its sight of the view hides first, just those the engine
+/// would have kept.
+#[test]
+fn a_librarys_billboards_are_tested_as_it_says() {
+    let mut simulation = probe_game(
+        "billboards",
+        "local wg = require('@wingine')
+        points = {}
+        for i = 0, 299 do
+            local angle = i / 300 * 2 * math.pi
+            local far = 3 + (i % 11) * 9
+            table.insert(points, vector.create(far * math.cos(angle), (i % 5) - 2, far * math.sin(angle)))
+        end
+        in_sight, culled = false, false
+        function draw()
+            wg.graphics.begin_3d({
+                camera = { position = vector.create(0, 1, 0), target = vector.create(3, 0, -10) },
+                fog = { near = 10, far = 60 },
+                sky = { horizon = '#8090a0' },
+            })
+            probe.billboards_with(points, in_sight, culled)
+        end",
+    );
+    let mut stats = |in_sight: bool, culled: bool| {
+        simulation.exec(&format!("in_sight, culled = {in_sight}, {culled}"));
+        simulation.step();
+        assert_eq!(simulation.game().error().map(ToString::to_string), None);
+        simulation.context().frame_stats()
+    };
+    let tested = stats(false, false);
+    let left_out = tested.out_of_sight;
+    assert!((150..290).contains(&left_out), "{left_out} out of sight");
+    assert_eq!(tested.triangles, 2 * (300 - left_out));
+    let untested = stats(true, false);
+    assert_eq!(untested.out_of_sight, 0);
+    assert_eq!(untested.triangles, 2 * 300);
+    // Left out by the library, the engine has none to leave out, and counts none.
+    let culled = stats(true, true);
+    assert_eq!(culled.out_of_sight, 0);
+    assert_eq!(culled.triangles, tested.triangles);
+    // One draw call for the crowd, one for the sky, and one for the hook's rectangle.
+    for drawn in [tested, untested, culled] {
+        assert_eq!(drawn.draw_calls, 3);
+    }
 }
 
 /// A crowd of meshes from one call is one draw call, whichever options it's drawn with, and casts

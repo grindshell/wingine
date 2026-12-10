@@ -55,7 +55,8 @@ pub struct Canvas {
     pub(crate) shadow_instances: Vec<Instance>,
     /// The instances of a run of meshes ([`Canvas3d::draw_meshes`]) whose transforms mirror
     /// them, in sight and out of it, kept apart as the run is recorded, so that each of its
-    /// runs' instances are one after another. Empty between runs.
+    /// runs' instances are one after another; and a run of billboards' mirrored ones
+    /// ([`Canvas3d::draw_billboards`]), in the first. Empty between runs.
     pub(crate) run_mirrored: Vec<Instance>,
     pub(crate) run_shadows: Vec<Instance>,
     /// The joints of the skinned meshes drawn in them bent by a pose, each such draw's from

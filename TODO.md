@@ -92,7 +92,8 @@ The editor's plugins were left out. Items marked (checked) were confirmed by rea
   or give libraries the sight of what casts.
 - [ ] **`MeshOptions` can't grow.** It's passed by pointer with no size, so each new option is
   another entry point (`draw_meshes`, `_glowing`, `_with`): Luau's `emission` and `blend` can't
-  reach libraries. Billboards have no `in_sight`, so the engine tests each a library tested.
+  reach libraries. `BillboardOptions` (0.12: `draw_billboards_with`, for `in_sight`) is passed
+  the same way.
 - [x] **Game names in the engine's text.** "Qwine's row homes" in a test of `view3d.rs`; "tracers
   and the fallen of a crowd" in `native.md`; "a city's floor" in the README and `nav.md`.
   Fixed: a room in the test, rocks and pebbles in `native.md`, and ground kilometres across, or

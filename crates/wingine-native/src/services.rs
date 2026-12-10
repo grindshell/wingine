@@ -3,8 +3,8 @@
 use std::ptr::{self, NonNull};
 
 use crate::{
-    BillboardDraw, Blend, Color, Error, MeshDraw, MeshOptions, MeshVertex, Rect, Result, Sight,
-    SpriteDraw, View3d, abi, check, host,
+    BillboardDraw, BillboardOptions, Blend, Color, Error, MeshDraw, MeshOptions, MeshVertex, Rect,
+    Result, Sight, SpriteDraw, View3d, abi, check, host,
 };
 
 /// The engine's services, lent while a game loads and updates: input, the canvas size, and
@@ -286,6 +286,29 @@ impl Canvas {
                 draws.as_ptr(),
                 draws.len(),
                 glow,
+            )
+        })
+    }
+
+    /// Draws `sprite` as [`draw_billboards`](Self::draw_billboards) does, as `options` says:
+    /// glowing as [`draw_billboards_glowing`](Self::draw_billboards_glowing)'s do, and, for a
+    /// library that has left out those out of the view's sight ([`sight`](Self::sight)),
+    /// without the engine testing each again.
+    pub fn draw_billboards_with(
+        &mut self,
+        sprite: &Sprite,
+        draws: &[BillboardDraw],
+        options: BillboardOptions,
+    ) -> Result<()> {
+        // SAFETY: lent for as long as `self` is, the sprite is alive, and the draws and options
+        // are valid for the call.
+        check(unsafe {
+            (host().draw_billboards_with)(
+                self.raw,
+                sprite.as_ptr(),
+                draws.as_ptr(),
+                draws.len(),
+                &options,
             )
         })
     }

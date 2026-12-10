@@ -25,7 +25,7 @@ Everything below is in the crate's root, `wingine_native`. For its full Rust doc
 - [3D](#3d): [`Mesh`](#mesh), [`Vec3`](#vec3), [`Affine3`](#affine3),
   [`MeshVertex`](#meshvertex), [`View3d`, `Camera3d` and `Lighting`](#view3d-camera3d-and-lighting),
   [`MeshDraw`](#meshdraw), [`MeshOptions`](#meshoptions), [`BillboardDraw`](#billboarddraw),
-  [`Sight`](#sight)
+  [`BillboardOptions`](#billboardoptions), [`Sight`](#sight)
 - [Errors and logging](#errors-and-logging): [`Error`](#error-and-result), [`log`](#log)
 - [Linking a library in](#linking-a-library-in): [`library`](#library-1)
 
@@ -610,10 +610,11 @@ set, or canvas pixels without one.
 | `fn set_blend(&mut self, blend: Blend) -> Result<()>` | Blends what's drawn after it as `blend` says, `Blend::NORMAL`, `ADD`, `MULTIPLY` or `SCREEN`, as [`graphics.set_blend`](graphics.md#graphicsset_blend) does, until the frame ends, it's set again, or the game's `draw` returns. Fails for a `Blend` that isn't one of those. |
 | `fn begin_3d(&mut self, view: &View3d) -> Result<()>` | Begins a [3D view](#view3d-camera3d-and-lighting) over what's been drawn, as `graphics.begin_3d` does. Fails if its camera's projection, `near` or `far` aren't ones it allows. |
 | `fn draw_meshes(&mut self, mesh: &Mesh, sprite: Option<&Sprite>, draws: &[MeshDraw]) -> Result<()>` | Draws `mesh` as each of [`draws`](#meshdraw) says, showing `sprite`, or white without one, in the 3D view begun last, leaving out those wholly [out of sight](graphics.md#whats-out-of-sight) that cast no shadow. The engine records the call as one run: a draw for those whose transforms mirror them, and one for the rest, for a fraction of what each mesh would cost drawn alone. |
-| `fn draw_billboards(&mut self, sprite: &Sprite, draws: &[BillboardDraw]) -> Result<()>` | Draws `sprite` standing upright as each of [`draws`](#billboarddraw) says, facing the camera, in the 3D view begun last, leaving out those wholly [out of sight](graphics.md#whats-out-of-sight). |
+| `fn draw_billboards(&mut self, sprite: &Sprite, draws: &[BillboardDraw]) -> Result<()>` | Draws `sprite` standing upright as each of [`draws`](#billboarddraw) says, facing the camera, in the 3D view begun last, leaving out those wholly [out of sight](graphics.md#whats-out-of-sight). The engine records the call as one run, as it does `draw_meshes`': a draw for those mirrored, and one for the rest. |
 | `fn draw_meshes_glowing(&mut self, mesh: &Mesh, sprite: Option<&Sprite>, draws: &[MeshDraw], glow: Color) -> Result<()>` | Draws `mesh` as `draw_meshes` does, [glowing](graphics.md#glow): each shows `glow` of its own colors whatever lights it, white as full light would show them, black none. |
 | `fn draw_billboards_glowing(&mut self, sprite: &Sprite, draws: &[BillboardDraw], glow: Color) -> Result<()>` | Draws `sprite` as `draw_billboards` does, glowing the same way. |
 | `fn draw_meshes_with(&mut self, mesh: &Mesh, sprite: Option<&Sprite>, draws: &[MeshDraw], options: MeshOptions) -> Result<()>` | Draws `mesh` as `draw_meshes` does, as [`options`](#meshoptions) say: glowing, casting shadows or not, and tested against the view's sight or not. |
+| `fn draw_billboards_with(&mut self, sprite: &Sprite, draws: &[BillboardDraw], options: BillboardOptions) -> Result<()>` | Draws `sprite` as `draw_billboards` does, as [`options`](#billboardoptions) say: glowing, and tested against the view's sight or not. |
 | `fn sight(&mut self) -> Result<Sight>` | What the 3D view begun last can [show](#sight), whoever began it, for leaving out what's out of sight before working anything out for it. Fails if no view is open. |
 
 `draw_sprites` draws any number of sprites for the cost of one call into the engine, so it's how
@@ -803,8 +804,9 @@ those with `shadows`, and from its sun if that casts them. Its meshes are always
 shadows from them unless drawn with [`MeshOptions`](#meshoptions) that say not to; its billboards
 never do. A [`MeshDraw`](#meshdraw) has no `casts_shadow`, `blend` or `glow` of its own, nor has a
 billboard's draw: what a library draws casts shadows and [glows](graphics.md#glow) a call at a
-time, with `Canvas::draw_meshes_with`, `Canvas::draw_meshes_glowing` and
-`Canvas::draw_billboards_glowing`, so draws that differ go in calls of their own.
+time, with `Canvas::draw_meshes_with`, `Canvas::draw_meshes_glowing`,
+`Canvas::draw_billboards_with` and `Canvas::draw_billboards_glowing`, so draws that differ go in
+calls of their own.
 
 A camera's `projection` is `Projection::PERSPECTIVE`, which uses `fov_y`, the angle the view takes
 in from its bottom edge to its top in radians, or `Projection::ORTHOGRAPHIC`, which uses `height`,
@@ -891,6 +893,22 @@ registry.function("draw_3d", |particles, call, ()| {
 });
 ```
 
+### `BillboardOptions`
+
+```rust
+pub struct BillboardOptions {
+    pub glow: Color,
+    pub in_sight: bool,
+}
+```
+
+How [`Canvas::draw_billboards_with`](#canvas) draws its billboards: each showing `glow` of its own
+colors whatever lights it, as `draw_billboards_glowing`'s do; and if `in_sight`, without the
+engine testing each against the view's sight, for a library that has left out those wholly out of
+it already with its own [`Sight`](#sight). `BillboardOptions::DEFAULT` draws as `draw_billboards`
+does: not glowing, and tested. One out of sight that's drawn anyway shows nothing, but costs the
+GPU. Tested or not, a view's billboards of a texture are one draw call.
+
 ### `Sight`
 
 What a 3D view can show, from [`Canvas::sight`](#canvas): the sides of what its camera sees, and
@@ -902,8 +920,9 @@ It's a few nanoseconds; working out each one's sprite and pose, and handing the 
 may be much more, so a library drawing a crowd, most of it beside the camera, behind it or past
 the fog, skips those first. Ask for the sight once a view, after beginning it, not once a
 billboard. Its fields are numbers the engine worked out; read them only through its test. A
-library that has left out its meshes out of sight this way can have the engine skip testing them
-again, with [`MeshOptions`](#meshoptions)' `in_sight`.
+library that has left out what's out of sight this way can have the engine skip testing each
+again, with `in_sight` in [`BillboardOptions`](#billboardoptions) or
+[`MeshOptions`](#meshoptions).
 
 ```rust
 // crowd.draw(): its people, but those out of sight.
@@ -918,7 +937,9 @@ registry.function("draw", |crowd, call, ()| {
         }
         crowd.draws.push(BillboardDraw::new(person.position, size));
     }
-    canvas.draw_billboards(&crowd.sprite, &crowd.draws)
+    // Tested already, so the engine needn't test each again.
+    let options = BillboardOptions { in_sight: true, ..BillboardOptions::DEFAULT };
+    canvas.draw_billboards_with(&crowd.sprite, &crowd.draws, options)
 });
 ```
 
