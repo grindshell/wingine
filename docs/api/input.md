@@ -288,6 +288,85 @@ wg.input.bind("focus", { "LeftShift", "RightShift" })
 
 An unknown name, such as `"Shift"`, is an error.
 
+## Keyboard shortcuts
+
+A game's keyboard shortcuts, such as Ctrl+S to save, or keys a player chooses for opening its
+menus, are named for what their keys type rather than where they are, so Ctrl+Z is the key
+labelled Z on any layout. [`input.key_presses`](#inputkey_presses) says which were pressed, and
+with which modifiers:
+
+```lua
+local wg = require("@wingine")
+
+-- What each shortcut does, by the keys pressed for it, as the game saves them.
+local shortcuts = { ["Ctrl+S"] = "save", ["I"] = "inventory", ["Shift+1"] = "first slot" }
+
+local function chord(press: KeyPress): string
+    return (if press.ctrl then "Ctrl+" else "")
+        .. (if press.alt then "Alt+" else "")
+        .. (if press.shift then "Shift+" else "")
+        .. press.key
+end
+
+function update(dt: number)
+    for _, press in wg.input.key_presses() do
+        local action = shortcuts[chord(press)]
+        if action then
+            print(action)
+        end
+    end
+end
+```
+
+A screen choosing shortcuts takes the next press it's given, as one choosing controls takes the
+next [control](#choosing-controls), and a game reading shortcuts saved by hand, or by an older
+version of itself, spells their keys as presses do with [`input.key_name`](#inputkey_name).
+
+### `input.key_presses`
+
+```lua
+wg.input.key_presses(): { KeyPress }
+```
+
+Returns the keys pressed for this update, in the order they were pressed, each a table of:
+
+| Field | What it is |
+|---|---|
+| `key` | The key's name: what it types on the player's layout with no modifiers held, as `"Z"`, `"1"` or `"Minus"`, or else, for a key that types nothing named here, where it is, as `"F1"`, `"Enter"` or `"Up"` |
+| `ctrl`, `alt`, `shift` | Whether Control, Alt and Shift were held as it was pressed |
+
+Letters are capitals, Shift or not, and digits are named as the key types them, above the letters
+or on the number pad alike. On the web, a key held with Shift is named for what it types with it,
+so Shift and 1 on a US keyboard is `"Exclamationmark"`. A key the system
+[repeats](#inputkey_repeated) isn't pressed again, the keys the [interface](gui.md) takes aren't
+among them, as those typed into a focused text field, and Tab is while no widget has focus. The
+modifiers aren't pressed themselves. A window that loses focus drops what was pressed before, as
+for a shortcut that took the player elsewhere.
+
+The names are egui's, as its own shortcuts have them:
+
+| Keys | Names |
+|---|---|
+| Letters | `"A"` to `"Z"` |
+| Digits | `"0"` to `"9"` |
+| Arrows | `"Up"`, `"Down"`, `"Left"`, `"Right"` |
+| Editing | `"Space"`, `"Enter"`, `"Escape"`, `"Tab"`, `"Backspace"`, `"Insert"`, `"Delete"` |
+| Navigation | `"Home"`, `"End"`, `"PageUp"`, `"PageDown"` |
+| Punctuation | `"Minus"`, `"Plus"`, `"Equals"`, `"Comma"`, `"Period"`, `"Colon"`, `"Semicolon"`, `"Slash"`, `"Backslash"`, `"Pipe"`, `"Quote"`, `"Backtick"`, `"OpenBracket"`, `"CloseBracket"`, `"OpenCurlyBracket"`, `"CloseCurlyBracket"`, `"Questionmark"`, `"Exclamationmark"` |
+| Function keys | `"F1"` to `"F12"` |
+
+### `input.key_name`
+
+```lua
+wg.input.key_name(name: string): string?
+```
+
+Returns the name a press of the key named `name` has: `name` may be that name, another the key
+goes by, as its [physical](#key-names) one, `"Digit1"` or `"Numpad1"` for `"1"`, or `"Esc"` for
+`"Escape"`, or a character it types, as `"-"` for `"Minus"` or `"a"` for `"A"`. Case is ignored.
+It's nil for a name no press has, as a modifier's. It works anywhere, with no game running, so a
+game reads its saved shortcuts as it loads.
+
 ## Text
 
 Keys are physical, but what they type is the player's layout's: Shift and the key a US keyboard

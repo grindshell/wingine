@@ -347,6 +347,15 @@
 //!   frame, in the order they were pressed, named as `input.bind` takes them, as a screen that
 //!   lets players choose their controls asks which they pressed. Gamepad buttons are any
 //!   gamepad's.
+//! - `input.key_presses()` returns the keys pressed this frame, in the order they were pressed,
+//!   for keyboard shortcuts, each `{ key, ctrl, alt, shift }`: named for what it types on the
+//!   player's layout with no modifiers held (on the web, with Shift), as `"Z"` or `"Minus"`, or
+//!   else, for a key that types nothing a press is named for, by where it is, as `"F1"` or
+//!   `"Enter"`, with the modifiers held as it was pressed. Repeats aren't presses, keys the
+//!   interface takes aren't the game's, and losing focus drops what was pressed before.
+//!   `input.key_name(name)`, at any time, returns the name a press has for another of the key's
+//!   names, as `"Digit1"` or `"Numpad1"` for `"1"`, or a character it types, as `"-"` for
+//!   `"Minus"`, or nil, so a game reads the shortcuts it saved as presses name them.
 //! - `input.held(action)`, `input.pressed(action)` and `input.released(action)` tell whether any
 //!   of the action's controls is held, or was pressed or released this frame.
 //! - `input.strength(action)` tells how far it's pushed, from 0 to 1: 1 for a key or a mouse
@@ -531,15 +540,18 @@
 //!   `ui:group(fn)`, `ui:collapsing(title, fn)`, `ui:scroll(fn)` or
 //!   `ui:scroll({ height, min_height, stick_to_bottom }, fn)`, `ui:grid(name or { name, columns }, fn)` with
 //!   `ui:end_row()`, whose last column has the rest of each row once it knows its `columns`,
-//!   `ui:enabled(enabled, fn)`, and `ui:modal(name, fn)`, a box over everything that must be
-//!   answered, which returns whether the player asked to be rid of it.
+//!   `ui:enabled(enabled, fn)`, `ui:hover(text, fn)`, which shows `text`, if it's given, beside
+//!   the pointer while it's over what `fn` adds, and `ui:modal(name, fn)`, a box over everything
+//!   that must be answered, which returns whether the player asked to be rid of it.
 //! - Text: `ui:label(text, color)`, `ui:heading(text)`, `ui:monospace(text)` and `ui:small(text)`.
-//! - A button's optional `hover` supplies its tooltip. Its `on_secondary_click` callback
-//!   receives the click's `ctrl`, `alt` and `shift` modifiers. Its `selected` shows it as chosen,
-//!   as a toggle does, when true.
-//! - Widgets: `ui:button(text, { width, height })`, at least that size with its text wrapped to
-//!   its width, and `ui:sprite_button(sprite, text, selected, tint, width, height)`, a sprite in a
-//!   frame, named `text` and framed as chosen when `selected`, return whether they were clicked; `ui:checkbox(text, checked)`,
+//! - Buttons: `ui:button(text, { width, height, hover, selected })`, at least that size with its
+//!   text wrapped to its width, and `ui:sprite_button(sprite, text, { width, height, hover,
+//!   selected, tint })`, a sprite in a frame, of that size, named `text`, which shows on hover
+//!   unless `hover` says otherwise, return whether they were clicked, whether with the secondary
+//!   button, and if either, the modifiers held as they were (`{ ctrl, alt, shift }`), or else
+//!   nil. `hover` shows beside the pointer while it's over the button, and `selected` shows it as
+//!   chosen, as a toggle does, when true.
+//! - Widgets: `ui:checkbox(text, checked)`,
 //!   `ui:radio(current, value, text)`, `ui:combo(text, current, choices)`,
 //!   `ui:slider(text, value, min, max, step)`, `ui:drag(text, value, speed, min, max)` and
 //!   `ui:text_input(text, hint or { id, label, hint })` (which also returns whether Enter was
@@ -562,11 +574,12 @@
 //!   dragged_y, scrolled_x, scrolled_y, zoom }`). `paint:bounds()` returns where the canvas is
 //!   on the game's canvas, in canvas pixels, so `draw` can draw behind it. For a view with its
 //!   own resolution, `paint:scene(width, height, draw)` paints what `draw` draws with `graphics`.
-//! - `ui:key_presses()` returns the keys pressed that reached the game, the keys `input` hears,
-//!   in the order pressed, named for what they type, with their modifiers, for its shortcuts.
-//!   `ui:key_name(name)` resolves a saved key name to the same spelling.
 //! - `ui:separator()` and `ui:space(amount)`, and `ui:available_size()`, the room left across and
 //!   down, in points.
+//! - `ui:to_canvas(x, y)` returns where a point in points is on the game's canvas, in canvas
+//!   pixels, through a fixed resolution's scale and bars and the interface's zoom, and
+//!   `ui:to_points(x, y)` the other way, as for placing an area beside what the game draws. An
+//!   editor plugin's points are the editor's pixels, which they return as they are.
 //! - `ui:scale(factor)` returns the interface's zoom, having set it to `factor` from the next
 //!   pass if it's given. Players change it too, with egui's shortcuts: Ctrl and plus, minus or 0.
 //!   `ui:set_theme(palette)` colors the interface, and `ui:set_fonts({ body, heading,

@@ -2,7 +2,8 @@
 
 Interfaces drawn over the game with [egui](https://www.egui.rs/): windows and panels of buttons,
 sliders, text fields and the like, for debug tools, cheats and editors of a game's own. The RPG's
-F1 window, in `examples/rpg/debug_panel.luau`, is one.
+F1 tools, in `examples/rpg/debug_panel.luau`, are some: a window, and a bar kept to the canvas's
+bottom edge by [`ui:to_points`](#uito_canvas-uito_points).
 
 A game lays its interface out in a function of its own, `gui(ui)`, which the engine calls once a
 frame, after the frame's updates and before `draw`, with a `Ui` covering the window. egui is
@@ -37,23 +38,18 @@ end
 
 The interface is drawn at the window's own resolution, over the canvas and any bars, so its text
 stays sharp however small a fixed resolution is. Positions and sizes are in points, the window's
-logical pixels, not canvas pixels. Input the interface wants, such as a click on a window or keys
+logical pixels, not canvas pixels, which [`ui:to_points`](#uito_canvas-uito_points) converts
+to. Input the interface wants, such as a click on a window or keys
 typed into a text field, doesn't reach [`input`](input.md); the rest does, as usual. Tab reaches
 the interface only while one of its widgets has keyboard focus, moving it to the next, so a game
 can use Tab for itself while its interface shows.
 
-For a game's keyboard shortcuts, `ui:key_presses()` returns the keys pressed since the last pass
-that reached the game, the keys [`input`](input.md) hears, in the order pressed. Each has a `key`
-name for what it types on the player's layout (such as `"F1"` or `"A"`) and boolean `ctrl`, `alt`
-and `shift` fields, held or not as it was pressed. Holding a key contributes only its first press.
-Keys the interface takes aren't among them, as those typed into a text field with focus, the Enter
-or Escape that takes its focus away included; Ctrl+C, X and V are, and Tab while no widget has
-focus. The list is empty when the window loses focus. Editor plugins cannot read this list.
-`ui:key_name(name)` resolves a saved name or alias to the spelling used by `key_presses`.
-For example `Digit1` gives `1`. An unknown name gives nil.
+A game's keyboard shortcuts come from [`input.key_presses`](input.md#keyboard-shortcuts), in
+`update`: keys the interface takes aren't among them, as those typed into a text field with focus,
+the Enter or Escape that takes its focus away included.
 
 In `gui`, the context works as in `update`: sounds play, scenes load, and so on. Drawing doesn't.
-Read physical gameplay keys in `update` with [`input`](input.md). An error in `gui`
+Read the keyboard in `update` with [`input`](input.md). An error in `gui`
 stops the game, as one in `update` does. Without the engine's `egui` feature, which is on by
 default, `gui` isn't called.
 
@@ -181,6 +177,18 @@ Nothing can drag or resize it, and what doesn't fit in it is cut off at its edge
 the first frame it is laid out in, whole at once rather than fading in, as a panel does. Like a
 panel, it stays under every window, even when pressed, but it's over the panels.
 
+An area beside or over something the game draws is placed by where that is on the canvas, with
+[`ui:to_points`](#uito_canvas-uito_points):
+
+```lua
+-- The chat along the bottom of the canvas, below the world, whatever the window's size.
+local left, top = ui:to_points(0, WORLD_HEIGHT)
+local right, bottom = ui:to_points(WIDTH, HEIGHT)
+ui:area({ id = "chat", x = left, y = top, width = right - left, height = bottom - top }, function(ui)
+    ui:label("Welcome.")
+end)
+```
+
 ### `ui:horizontal`, `ui:vertical`
 
 ```lua
@@ -306,6 +314,22 @@ ui:enabled(enabled: boolean, contents: (Ui) -> ())
 Unless `enabled`, greys out what `contents` adds, which can't then be used: buttons can't be
 clicked, and return false.
 
+### `ui:hover`
+
+```lua
+ui:hover(text: string?, contents: (Ui) -> ())
+```
+
+Shows `text` beside the pointer while it's over what `contents` adds, whatever that is: a slider,
+a label, or a row of them. Nil shows nothing, for text a game has only some of the time. Buttons
+and progress bars take a `hover` option too.
+
+```lua
+ui:hover("How loud the music is, from 0 to 1", function(ui)
+    volume = ui:slider("Music", volume, 0, 1)
+end)
+```
+
 ## Text
 
 ### `ui:label`
@@ -332,24 +356,30 @@ Large text, text in a monospace font, as for numbers in columns, and small text,
 ### `ui:button`
 
 ```lua
-ui:button(text: string, options: ButtonOptions?): boolean
+ui:button(text: string, options: ButtonOptions?): (boolean, boolean, Modifiers?)
 ```
 
-Returns whether the button was clicked. It's as big as its text, or with `options`, a table of
-its `width` and `height` in points, either or both, at least that big, its text in its middle and
-wrapped to its width. A label too long for it makes it taller, not wider.
+Returns whether the button was clicked, whether it was clicked with the secondary button (the
+right, usually), and if either, the modifiers held as it was, a table of booleans `ctrl`, `alt`
+and `shift`, or else nil. `options` is a table of any of these, which
+[sprite buttons](#uisprite_button) take too:
 
-Set `hover` to show a tooltip. Set `on_secondary_click` to a function to handle a right click.
-It receives a table with `ctrl`, `alt` and `shift` as held when the button was released.
-The boolean result still reports primary activation.
+| Option | What it does | Default |
+|---|---|---|
+| `width`, `height` | Its least size, in points, its text in its middle and wrapped to its width. A label too long for it makes it taller, not wider. | As big as its text |
+| `hover` | Text shown beside the pointer while it's over the button. | None |
+| `selected` | Whether it shows as chosen, as one of a row of toggles does: true fills it with the selection's color, and screen readers hear it as a toggle that's on. | A plain button |
 
-Set `selected` to show whether the button is chosen, as one of a row of toggles is: true fills
-it with the selection's color, and screen readers hear it as a toggle that's on. A button that
-leaves it out is a plain one. Clicking it still only returns true; the game says what's chosen.
+Clicking a selected button still only returns true: the game says what's chosen.
 
 ```lua
 for _, tab in tabs do
-    if ui:button(tab.name, { selected = tab == open }) then open = tab end
+    local clicked, secondary, held = ui:button(tab.name, { selected = tab == open, hover = tab.hint })
+    if clicked then
+        open = tab
+    elseif secondary and held.ctrl then
+        rename(tab)
+    end
 end
 ```
 
@@ -580,23 +610,25 @@ crisp at any size.
 ### `ui:sprite_button`
 
 ```lua
-ui:sprite_button(
-    sprite: Sprite,
-    text: string,
-    selected: boolean?,
-    tint: Color?,
-    width: number?,
-    height: number?
-): boolean
+ui:sprite_button(sprite: Sprite, text: string, options: SpriteButtonOptions?): (boolean, boolean, Modifiers?)
 ```
 
-A button showing `sprite` as [`ui:sprite`](#uisprite) does, in a frame: returns whether it was
-clicked. `text` names it, and shows beside the pointer while it's hovered. It's framed as chosen
-when `selected`, as for a palette of tiles or an inventory, where one is picked:
+A button showing `sprite` as [`ui:sprite`](#uisprite) does, in a frame, which returns what
+[`ui:button`](#uibutton) does and takes its options, as a table, with one of its own:
+
+| Option | What it does | Default |
+|---|---|---|
+| `width`, `height` | The sprite's size inside the frame, in points. | Its own size in texels |
+| `hover` | Text shown beside the pointer while it's over the button. | `text` |
+| `selected` | Whether it's framed as chosen, as for a palette of tiles or an inventory, where one is picked. | `false` |
+| `tint` | A color the sprite's are multiplied by. | White: unchanged |
+
+`text` names it, as [tests](testing.md#the-interface) and screen readers find it, and since the
+button shows none, it shows beside the pointer unless `hover` says otherwise.
 
 ```lua
 for _, tile in tiles do
-    if ui:sprite_button(tile.sprite, tile.name, tile == brush, nil, 32, 32) then
+    if ui:sprite_button(tile.sprite, tile.name, { selected = tile == brush, width = 32, height = 32 }) then
         brush = tile
     end
 end
@@ -761,3 +793,20 @@ ui:available_size(): (number, number)
 
 Returns how much room is left in the `Ui`, across and down, in points, after what's been added:
 in a [`ui:horizontal`](#uihorizontal-uivertical), the rest of the row.
+
+## Points and canvas pixels
+
+### `ui:to_canvas`, `ui:to_points`
+
+```lua
+ui:to_canvas(x: number, y: number): (number, number)
+ui:to_points(x: number, y: number): (number, number)
+```
+
+Return where a point in the interface's points is on the game's canvas, in
+[canvas pixels](graphics.md#graphicssize), as the mouse's position and
+[`input.gui_covers`](input.md#inputgui_covers) have them, and the other way round. They follow
+the canvas as the window shows it: a fixed resolution's scale and bars, the window's own scale,
+and the interface's [zoom](#scale-and-appearance). A rectangle maps by its corners, since a
+stretched canvas scales each way apart. An editor plugin's points are the editor's own pixels,
+so for one they return what they're given.

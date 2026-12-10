@@ -1428,6 +1428,8 @@ fn f1_shows_a_debug_panel_that_changes_the_game() {
     use wingine::input::MouseButton;
 
     let mut simulation = simulation();
+    // Twice the canvas's size, with bars round it 30 pixels across and 20 down.
+    simulation.resize(700, 400);
     run_for(&mut simulation, 0.1);
     assert!(simulation.gui_rect("Debug").is_none());
     simulation.tap(Key::F1);
@@ -1438,6 +1440,12 @@ fn f1_shows_a_debug_panel_that_changes_the_game() {
             .gui_rect(&format!("Mossbrook, at {}, {}", START[0], START[1]))
             .is_some()
     );
+    // The bar of maps keeps to the bottom 24 pixels of the canvas, inside the window's bars.
+    let shrine = simulation.gui_rect("Shrine").unwrap();
+    assert!(
+        shrine.y >= 180.0 - 24.0 && shrine.y + shrine.h <= 180.0 && shrine.x >= 0.0,
+        "{shrine:?}"
+    );
 
     // Jumping to another map.
     simulation.click_gui("Shrine");
@@ -1445,22 +1453,44 @@ fn f1_shows_a_debug_panel_that_changes_the_game() {
     assert_eq!(level(&mut simulation), "shrine");
     assert_eq!(player_tile(&mut simulation), SHRINE_ARRIVAL);
 
-    // Giving an item, with the `+` on its row.
+    // Ctrl and a map's number jump too, while the panel shows.
+    simulation.key_down(Key::LeftControl);
+    simulation.tap(Key::Digit1);
+    simulation.key_up(Key::LeftControl);
+    run_for(&mut simulation, 0.1);
+    assert_eq!(level(&mut simulation), "village");
+    assert_eq!(player_tile(&mut simulation), START);
+
+    // Giving an item, with the `+` on its row, and ten with Shift held; and taking them all with
+    // a right-click on its `−`.
     simulation.click_gui("Items");
     simulation.run_frames(2);
     let herb = simulation.gui_rect("Herb").unwrap();
-    let plus = simulation
-        .gui_rects("+")
-        .into_iter()
-        .find(|plus| (plus.y + plus.h / 2.0 - (herb.y + herb.h / 2.0)).abs() < 4.0)
-        .expect("the herb's row has a `+`");
-    simulation.click(
-        MouseButton::Left,
-        plus.x + plus.w / 2.0,
-        plus.y + plus.h / 2.0,
-    );
+    let on_row = |label: &str, simulation: &Simulation<LuauGame>| {
+        let rect = simulation
+            .gui_rects(label)
+            .into_iter()
+            .find(|rect| (rect.y + rect.h / 2.0 - (herb.y + herb.h / 2.0)).abs() < 4.0)
+            .unwrap_or_else(|| panic!("the herb's row has a `{label}`"));
+        [rect.x + rect.w / 2.0, rect.y + rect.h / 2.0]
+    };
+    let [x, y] = on_row("+", &simulation);
+    simulation.click(MouseButton::Left, x, y);
     simulation.step();
     assert_eq!(simulation.eval::<u32>("rpg.items.herb"), 1);
+    simulation.key_down(Key::LeftShift);
+    simulation.click(MouseButton::Left, x, y);
+    simulation.key_up(Key::LeftShift);
+    simulation.step();
+    assert_eq!(simulation.eval::<u32>("rpg.items.herb"), 11);
+    let [x, y] = on_row("−", &simulation);
+    simulation.click(MouseButton::Right, x, y);
+    simulation.step();
+    assert_eq!(simulation.eval::<u32>("rpg.items.herb or 0"), 0);
+
+    // The player's color, from their sprite in each.
+    simulation.click_gui("Moss");
+    assert_eq!(simulation.eval::<String>("rpg.player.tint"), "#9fc27a");
 
     // F1 hides it again, once it has faded out.
     simulation.tap(Key::F1);

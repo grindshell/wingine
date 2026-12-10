@@ -700,7 +700,8 @@ export type PanelOptions = {
 }
 
 --- A box of an interface at a place of the game's choosing, for `ui:area`. Its place and size are
---- in points from the window's top-left corner, and nothing can drag or resize it.
+--- in points from the window's top-left corner, which `ui:to_points` finds from canvas pixels,
+--- and nothing can drag or resize it.
 export type AreaOptions = {
     --- Tells it apart from other areas. Required.
     id: string,
@@ -715,19 +716,26 @@ export type AreaOptions = {
     fill: Color?,
 }
 
---- A button's size, for `ui:button`, in points: at least this wide and tall, its text wrapping to
---- its width. By default, its text's size.
+--- A button's options, for `ui:button` and `ui:sprite_button`.
 export type ButtonOptions = {
+    --- Its size in points: at least this wide and tall, its text wrapping to its width. By
+    --- default, its text's size. A sprite button's sprite is this size inside its frame.
     width: number?,
     height: number?,
-    --- Text shown when the pointer lingers over the button.
+    --- Text shown when the pointer lingers over the button: for a sprite button, by default its
+    --- text.
     hover: string?,
-    --- Called on a secondary click, with the modifiers held at release.
-    on_secondary_click: (({ ctrl: boolean, alt: boolean, shift: boolean }) -> ())?,
     --- Whether it's shown as chosen, as one of a set of toggles is: the page or tool in use. Left
     --- out, it's a plain button.
     selected: boolean?,
 }
+
+--- A sprite button's options, for `ui:sprite_button`: a button's, and a color its sprite's are
+--- multiplied by.
+export type SpriteButtonOptions = ButtonOptions & { tint: Color? }
+
+--- The modifiers held as a button was clicked.
+export type Modifiers = { ctrl: boolean, alt: boolean, shift: boolean }
 
 --- A field of many lines of text, for `ui:text_edit`.
 export type TextEditOptions = {
@@ -1679,6 +1687,8 @@ declare extern type Ui with
     function end_row(self): ()
     --- Greys out what `contents` adds, which can't be used, unless `enabled`.
     function enabled(self, enabled: boolean, contents: (Ui) -> ()): ()
+    --- Shows `text`, if given, beside the pointer while it's over what `contents` adds.
+    function hover(self, text: string?, contents: (Ui) -> ()): ()
     --- Text, in `color` if given.
     function label(self, text: string, color: Color?): ()
     --- Large text, in the heading's font.
@@ -1687,9 +1697,10 @@ declare extern type Ui with
     function monospace(self, text: string): ()
     --- Small text.
     function small(self, text: string): ()
-    --- Returns whether the button was clicked. It's as big as its text, or with options, at least
-    --- as big as they say.
-    function button(self, text: string, options: ButtonOptions?): boolean
+    --- Returns whether the button was clicked, whether it was clicked with the secondary button,
+    --- and if either, the modifiers held as it was. It's as big as its text, or with options, at
+    --- least as big as they say.
+    function button(self, text: string, options: ButtonOptions?): (boolean, boolean, Modifiers?)
     --- Returns whether the box is checked, after any click.
     function checkbox(self, text: string, checked: boolean): boolean
     --- One of a set of buttons choosing between values: returns `value` if it was clicked, and
@@ -1715,8 +1726,8 @@ declare extern type Ui with
     --- size.
     function sprite(self, sprite: Sprite, tint: Color?, width: number?, height: number?): ()
     --- A button showing `sprite` as `ui:sprite` does, in a frame, named `text`, which shows when
-    --- it's hovered: returns whether it was clicked. It's framed as chosen when `selected`.
-    function sprite_button(self, sprite: Sprite, text: string, selected: boolean?, tint: Color?, width: number?, height: number?): boolean
+    --- it's hovered: returns what `ui:button` does.
+    function sprite_button(self, sprite: Sprite, text: string, options: SpriteButtonOptions?): (boolean, boolean, Modifiers?)
     --- A canvas to paint on, named by its label or with options, as big as given or as all the
     --- room its container has left: calls `paint` with what to paint it with and what the
     --- pointer did to it this frame.
@@ -1728,13 +1739,12 @@ declare extern type Ui with
     --- Returns the room left in this `Ui`, across and down, in points: in a row, the rest of the
     --- row.
     function available_size(self): (number, number)
-    --- Returns the preferred logical key name for a saved name or alias, or nil if unknown.
-    function key_name(self, name: string): string?
-    --- The keys pressed since the last pass that reached the game, the keys `input` hears, in the
-    --- order pressed, named for what they type, with modifiers as each was pressed. Skips
-    --- repeats, keys the interface took, as a focused text field does, and passes that lost
-    --- window focus. Only available to games.
-    function key_presses(self): { { key: string, ctrl: boolean, alt: boolean, shift: boolean } }
+    --- Returns where a point in points is on the game's canvas, in canvas pixels, as the window
+    --- shows the canvas: through a fixed resolution's scale and bars, and the interface's zoom.
+    function to_canvas(self, x: number, y: number): (number, number)
+    --- Returns where a point on the game's canvas, in canvas pixels, is in points, as for placing
+    --- an area beside what the game draws.
+    function to_points(self, x: number, y: number): (number, number)
 end
 
 --- What a `ui:canvas` is painted with, in the function it's passed to, which it works only
@@ -1888,6 +1898,11 @@ export type GraphicsApi = {
     new_sphere: (radius: number, segments: number?, rings: number?) -> Mesh,
 }
 
+--- A key pressed, for a keyboard shortcut, from `input.key_presses`: named for what it types on
+--- the player's layout, or else for where it is, as `input.key_name` gives names, with the
+--- modifiers held as it was pressed.
+export type KeyPress = { key: string, ctrl: boolean, alt: boolean, shift: boolean }
+
 --- The keyboard, mouse and gamepads, and actions bound to keys and buttons. Works while the game
 --- loads and in `update`.
 export type InputApi = {
@@ -1901,6 +1916,15 @@ export type InputApi = {
     --- they were pressed, named as `bind` takes them: what a screen choosing controls binds.
     --- Gamepad buttons are any gamepad's.
     pressed_controls: () -> { Control },
+    --- Returns the keys pressed for this update, in the order they were pressed, for keyboard
+    --- shortcuts: each named for what it types on the player's layout, or else for where it is,
+    --- with the modifiers held as it was pressed. Skips repeats, keys the interface takes, and
+    --- what was pressed before the window lost focus.
+    key_presses: () -> { KeyPress },
+    --- Returns the name a press of the key named `name` has, from another of its names, such as
+    --- `"Digit1"` for `"1"`, or a character it types, such as `"-"` for `"Minus"`: nil for a key
+    --- no press is named for. Works anywhere, with no game running.
+    key_name: (name: string) -> string?,
     --- Returns whether anything bound to `action` is down.
     held: (action: string) -> boolean,
     --- Returns whether anything bound to `action` was pressed for this update.

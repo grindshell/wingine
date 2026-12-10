@@ -155,6 +155,73 @@ fn without_settings_the_title_is_the_folders_name() {
 }
 
 #[test]
+fn shortcut_presses_keep_their_order_and_the_modifiers_held() {
+    let folder = game(
+        "shortcut_keys",
+        &[(
+            "main.luau",
+            "local wg = require('@wingine')
+            keys = {}
+            total = 0
+            function update()
+                keys = wg.input.key_presses()
+                total += #keys
+            end
+            function draw()
+                drawn = wg.input.key_name('Digit2')
+            end",
+        )],
+    );
+    let mut sim = simulation(&folder);
+    assert!(sim.eval::<bool>(
+        "(function()
+            local input = require('@wingine').input
+            return input.key_name('Digit1') == '1' and input.key_name('Numpad1') == '1'
+                and input.key_name('-') == 'Minus' and input.key_name('a') == 'A'
+                and input.key_name('KeyQ') == 'Q' and input.key_name('esc') == 'Escape'
+                and input.key_name('LeftBracket') == 'OpenBracket'
+                and input.key_name('LeftShift') == nil and input.key_name('unknown key') == nil
+        end)()"
+    ));
+    // Names are read anywhere, even in `draw`, where `input` lends nothing.
+    sim.screenshot().unwrap();
+    assert_eq!(sim.eval::<String>("drawn"), "2");
+    sim.key_down(Key::LeftControl);
+    sim.key_down(Key::K);
+    sim.key_up(Key::K);
+    sim.key_up(Key::LeftControl);
+    sim.key_down(Key::LeftShift);
+    sim.key_down(Key::J);
+    sim.key_down(Key::Digit1);
+    sim.key_up(Key::Digit1);
+    sim.key_up(Key::LeftShift);
+    sim.step();
+    assert!(sim.eval::<bool>(
+        "#keys == 3 and keys[1].key == 'K' and keys[1].ctrl and not keys[1].shift
+         and keys[2].key == 'J' and keys[2].shift and not keys[2].ctrl and not keys[2].alt
+         and keys[3].key == '1' and keys[3].shift"
+    ));
+    sim.run_frames(45);
+    assert_eq!(
+        sim.eval::<usize>("total"),
+        3,
+        "a key held isn't pressed again"
+    );
+    sim.key_up(Key::J);
+    sim.key_down(Key::B);
+    sim.set_focused(false);
+    sim.set_focused(true);
+    sim.step();
+    assert_eq!(
+        sim.eval::<usize>("total"),
+        3,
+        "losing focus drops what was pressed"
+    );
+    sim.tap(Key::F2);
+    assert!(sim.eval::<bool>("#keys == 1 and keys[1].key == 'F2'"));
+}
+
+#[test]
 fn games_read_the_wheel_what_was_pressed_and_what_actions_are_bound_to() {
     let folder = game(
         "pressed_controls",
@@ -8475,53 +8542,16 @@ mod gui {
     }
 
     #[test]
-    fn shortcut_presses_keep_event_order_and_modifier_snapshots() {
-        let mut sim = interface(
-            "gui_shortcut_keys",
-            "name = ''; total = 0",
-            "assert(ui:key_name('Digit1') == '1' and ui:key_name('unknown key') == nil)
-             keys = ui:key_presses()
-             total += #keys
-             ui:panel('top', function(bar) name = bar:text_input(name, 'Name') end)",
-        );
-        sim.key_down(Key::LeftControl);
-        sim.key_down(Key::K);
-        sim.key_up(Key::K);
-        sim.key_up(Key::LeftControl);
-        sim.key_down(Key::LeftShift);
-        sim.key_down(Key::J);
-        sim.key_up(Key::LeftShift);
-        sim.step();
-        assert!(sim.eval::<bool>("#keys == 2 and keys[1].key == 'K' and keys[1].ctrl and not keys[1].shift and keys[2].key == 'J' and keys[2].shift and not keys[2].ctrl and not keys[2].alt"));
-        sim.run_frames(45);
-        assert_eq!(
-            sim.eval::<usize>("total"),
-            2,
-            "holding J must not repeat a shortcut"
-        );
-        sim.key_up(Key::J);
-        sim.key_down(Key::B);
-        sim.set_focused(false);
-        sim.set_focused(true);
-        sim.step();
-        assert_eq!(sim.eval::<usize>("total"), 2, "a blur cancels queued keys");
-        sim.click_gui("Name");
-        sim.tap(Key::A);
-        assert_eq!(
-            sim.eval::<usize>("total"),
-            2,
-            "typing must not activate a shortcut"
-        );
-    }
-
-    #[test]
     fn shortcut_presses_are_the_keys_the_game_hears() {
-        // Read after the field, which gives up its focus in the pass that hears Enter.
         let mut sim = interface(
             "gui_shortcut_heard",
-            "name = ''; heard = {}",
-            "ui:panel('top', function(bar) name = bar:text_input(name, 'Name') end)
-             for _, press in ui:key_presses() do table.insert(heard, press.key) end",
+            "name = ''; heard = {}
+             function update()
+                 for _, press in require('@wingine').input.key_presses() do
+                     table.insert(heard, press.key)
+                 end
+             end",
+            "ui:panel('top', function(bar) name = bar:text_input(name, 'Name') end)",
         );
         let heard = |sim: &mut Simulation<LuauGame>| sim.eval::<String>("table.concat(heard, ' ')");
         sim.click_gui("Name");
@@ -8532,6 +8562,15 @@ mod gui {
         sim.tap(Key::Escape);
         sim.step();
         assert_eq!(heard(&mut sim), "", "the field took Escape");
+        sim.click_gui("Name");
+        sim.tap(Key::A);
+        sim.tap(Key::Enter);
+        sim.step();
+        assert_eq!(
+            heard(&mut sim),
+            "",
+            "what's typed into a field is no shortcut"
+        );
         // With no widget focused they're the game's, as Tab is, and Ctrl+C.
         sim.tap(Key::Enter);
         sim.tap(Key::Tab);
@@ -9418,6 +9457,95 @@ mod gui {
     }
 
     #[test]
+    fn hover_shows_its_text_over_whatever_it_holds() {
+        let mut simulation = interface(
+            "gui_hover",
+            "volume = 0.5; clicks = 0",
+            "ui:panel({ side = 'left', size = 250 }, function(ui)
+                ui:hover('How loud', function(ui) volume = ui:slider('Music', volume, 0, 1) end)
+                ui:hover('Says hello', function(ui)
+                    if ui:button('Hello') then clicks += 1 end
+                end)
+                ui:hover(nil, function(ui) ui:label('Quiet') end)
+            end)",
+        );
+        for (widget, text) in [("Music", "How loud"), ("Hello", "Says hello")] {
+            let rect = simulation.gui_rect(widget).unwrap();
+            assert!(simulation.gui_rect(text).is_none(), "{text}");
+            simulation.move_mouse(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+            simulation.run_frames(60);
+            assert!(
+                simulation.gui_rect(text).is_some(),
+                "{text} shows over {widget}"
+            );
+            simulation.move_mouse(350.0, rect.y);
+            simulation.run_frames(10);
+            assert!(simulation.gui_rect(text).is_none(), "{text}");
+        }
+        // What it holds works as it would without it.
+        simulation.click_gui("Hello");
+        assert_eq!(simulation.eval::<u32>("clicks"), 1);
+    }
+
+    #[test]
+    fn points_and_canvas_pixels_map_through_the_bars_and_the_zoom() {
+        // A canvas twice its size in the window, with bars 40 across and 60 down.
+        let folder = game(
+            "gui_to_points",
+            &[
+                (
+                    "conf.luau",
+                    "return { width = 400, height = 300, resolution = { width = 160, height = 90 } }",
+                ),
+                (
+                    "main.luau",
+                    "local wg = require('@wingine')
+                    zoom = 1
+                    function update()
+                        covered = wg.input.gui_covers(80, 75)
+                        open = wg.input.gui_covers(80, 30)
+                    end
+                    function gui(ui: Ui)
+                        ui:scale(zoom)
+                        corner = { ui:to_points(0, 0) }
+                        far = { ui:to_points(160, 90) }
+                        middle = { ui:to_canvas(200 / zoom, 150 / zoom) }
+                        -- Along the bottom third of the canvas.
+                        local left, top = ui:to_points(0, 60)
+                        local right, bottom = ui:to_points(160, 90)
+                        ui:area({ id = 'bar', x = left, y = top, width = right - left,
+                            height = bottom - top }, function(ui) ui:label('Bar') end)
+                    end",
+                ),
+            ],
+        );
+        let mut simulation = simulation(&folder);
+        simulation.run_frames(3);
+        if let Some(err) = simulation.game().error() {
+            panic!("the game stopped: {err}");
+        }
+        let near = |simulation: &mut Simulation<LuauGame>, table: &str, [x, y]: [f32; 2]| {
+            let (at_x, at_y): (f32, f32) = simulation.eval(&format!("{table}[1], {table}[2]"));
+            assert!(
+                (at_x - x).abs() < 1.0e-3 && (at_y - y).abs() < 1.0e-3,
+                "{table}: {at_x}, {at_y}"
+            );
+        };
+        near(&mut simulation, "corner", [40.0, 60.0]);
+        near(&mut simulation, "far", [360.0, 240.0]);
+        near(&mut simulation, "middle", [80.0, 45.0]);
+        // The area covers what it was placed over on the canvas, and only that.
+        assert!(simulation.eval::<bool>("covered and not open"));
+        // Zoomed, points are larger.
+        simulation.exec("zoom = 2");
+        simulation.run_frames(3);
+        near(&mut simulation, "corner", [20.0, 30.0]);
+        near(&mut simulation, "far", [180.0, 120.0]);
+        near(&mut simulation, "middle", [80.0, 45.0]);
+        assert!(simulation.eval::<bool>("covered and not open"));
+    }
+
+    #[test]
     fn a_grid_that_knows_its_columns_gives_its_last_the_rest_of_each_row() {
         let mut simulation = interface(
             "gui_grid_columns",
@@ -9554,8 +9682,9 @@ mod gui {
                         ui:panel('left', function(ui)
                             ui:horizontal(function(ui)
                                 for _, tile in tiles do
-                                    if ui:sprite_button(tile.sprite, tile.name,
-                                            chosen == tile.name, nil, 24, 24) then
+                                    local options = { selected = chosen == tile.name,
+                                        width = 24, height = 24 }
+                                    if ui:sprite_button(tile.sprite, tile.name, options) then
                                         chosen = tile.name
                                     end
                                 end
@@ -9584,6 +9713,33 @@ mod gui {
 
         simulation.click_gui("Blue");
         assert_eq!(simulation.eval::<String>("chosen"), "Blue");
+    }
+
+    #[test]
+    fn a_sprite_buttons_options_are_in_a_table() {
+        let folder = game(
+            "gui_sprite_button_arguments",
+            &[
+                ("conf.luau", WINDOW),
+                (
+                    "main.luau",
+                    "local wg = require('@wingine')
+                    local sprite = wg.graphics.load_sprite_sheet('sheet.png', 1, 1):sprite(0, 0)
+                    function gui(ui: Ui)
+                        ui:sprite_button(sprite, 'Red', true, nil, 24, 24)
+                    end",
+                ),
+            ],
+        );
+        write_png(&folder.join("sheet.png"), 1, 1, &[RED]);
+        let mut simulation = simulation(&folder);
+        simulation.run_frames(2);
+        let err = simulation
+            .game()
+            .error()
+            .expect("arguments in a row are an error")
+            .to_string();
+        assert!(err.contains("table of options"), "{err}");
     }
 
     #[test]
@@ -9819,10 +9975,19 @@ mod gui {
     fn secondary_button_clicks_keep_release_modifiers_and_primary_activation() {
         let mut sim = interface(
             "gui_secondary_button",
-            "primary = 0; secondary = 0; modified = false",
-            "if ui:button('Choose', {hover = 'A choice', on_secondary_click = function(mods)
-                secondary += 1; modified = mods.ctrl and not mods.alt and not mods.shift
-             end}) then primary += 1 end",
+            "primary = 0; secondary = 0; modified = false; plain = false",
+            "local clicked, other, held = ui:button('Choose', { hover = 'A choice' })
+             if clicked then
+                 primary += 1
+                 plain = not held.ctrl and not held.alt and not held.shift
+             end
+             if other then
+                 secondary += 1
+                 modified = held.ctrl and not held.alt and not held.shift
+                 -- The `ui` a click was handled with still lays out.
+                 ui:label('Chosen')
+             end
+             assert((held ~= nil) == (clicked or other))",
         );
         let r = sim.gui_rect("Choose").unwrap();
         sim.move_mouse(r.x + r.w / 2.0, r.y + r.h / 2.0);
@@ -9835,7 +10000,7 @@ mod gui {
         sim.step();
         assert!(sim.eval::<bool>("primary == 0 and secondary == 1 and modified"));
         sim.click_gui("Choose");
-        assert!(sim.eval::<bool>("primary == 1 and secondary == 1"));
+        assert!(sim.eval::<bool>("primary == 1 and secondary == 1 and plain"));
     }
 
     #[test]

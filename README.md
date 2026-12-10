@@ -115,8 +115,8 @@ battles. Coins buy gear at the shop, and the game saves after every event.
 | ![Talking to Elder Rowan](docs/screenshots/rpg-dialogue.png) | ![A creature notices the player on Shrine Hill](docs/screenshots/rpg-shrine.png) | ![A battle against the Shade Bat](docs/screenshots/rpg-battle.png) |
 
 Walk with the arrow keys or WASD, talk and examine with Space, open your bag with Tab, and back out
-with Escape; the title's Controls rebinds them. F1 shows a debug window laid out with egui from
-Luau. Its maps are [scenes](docs/scenes.md) over Kenney's
+with Escape; the title's Controls rebinds them. F1 shows debug tools laid out with egui from
+Luau, whose jumps between maps Ctrl and a number take too. Its maps are [scenes](docs/scenes.md) over Kenney's
 [1-bit Pack](https://kenney.nl/assets/1-bit-pack), and its title is in a
 [bitmap font](docs/api/graphics.md#font-files) drawn for it.
 

@@ -48,6 +48,8 @@ const PIXELS_PER_NOTCH: f64 = 40.0;
 ///
 /// A screen that lets players choose their own controls asks [`Input::pressed_controls`] what
 /// they pressed, and binds it, showing what an action is bound to from [`Input::bindings`].
+/// Keyboard shortcuts, such as Ctrl+S, are read from [`Input::key_presses`], which names keys for
+/// what they type and says which modifiers were held.
 ///
 /// A game that turns a view with the mouse, as a first-person one does, captures it with
 /// [`Input::set_mouse_captured`], which hides the cursor and holds it in the window, and reads
@@ -74,6 +76,8 @@ pub struct Input {
     /// they were, each once.
     pressed_controls: Vec<Control>,
     actions: HashMap<String, Binding>,
+    /// The keys pressed since the last update, for shortcuts, in the order they were.
+    key_presses: Vec<KeyPress>,
     /// What was typed since the last update.
     text: String,
     /// What the input method is composing.
@@ -414,6 +418,20 @@ impl Input {
         &self.pressed_controls
     }
 
+    /// The keys pressed for this update, in the order they were pressed, for a game's keyboard
+    /// shortcuts, such as Ctrl+S: each named for what it types on the player's layout with no
+    /// modifiers held, or else, for a key that types nothing a press is named for, by where it is
+    /// (see [`KeyPress::key_name`]), with the modifiers held as it was pressed. So Control and the
+    /// key labelled Z on a French keyboard is `"Z"` with `ctrl`, where [`Input::key_pressed`] has
+    /// it as [`Key::W`]. On the web, Shift held, it's named for what it types with Shift.
+    ///
+    /// A key the system repeats isn't pressed again, the keys the interface takes aren't the
+    /// game's, and a window that loses focus drops those pressed before, as for a shortcut that
+    /// took the player elsewhere.
+    pub fn key_presses(&self) -> &[KeyPress] {
+        &self.key_presses
+    }
+
     fn any_bound(
         &self,
         action: &str,
@@ -453,6 +471,11 @@ impl Input {
 
     pub(crate) fn key_up(&mut self, key: Key) {
         self.keys.up(key);
+    }
+
+    /// Notes a press of a key for shortcuts, as [`Input::key_presses`] has them.
+    pub(crate) fn press_key(&mut self, press: KeyPress) {
+        self.key_presses.push(press);
     }
 
     /// Adds `text` to what was typed, without its control characters, nor those in the private
@@ -563,6 +586,7 @@ impl Input {
     /// loses focus and stops receiving input events.
     pub(crate) fn lose_focus(&mut self) {
         self.focus_lost = true;
+        self.key_presses.clear();
         self.set_mouse_captured(false);
         self.keys.release_all();
         self.mouse_buttons.release_all();
@@ -579,6 +603,7 @@ impl Input {
         self.wheel = [0.0, 0.0];
         self.mouse_motion = [0.0, 0.0];
         self.pressed_controls.clear();
+        self.key_presses.clear();
         self.keys.end_frame();
         self.mouse_buttons.end_frame();
         for gamepad in &mut self.gamepads {
@@ -1183,7 +1208,91 @@ impl Key {
         };
         Some(if shift { shifted } else { plain })
     }
+
+    /// What a press of the key is named for shortcuts by where it is, as [`KeyPress::key_name`]
+    /// names it: `"1"` for [`Key::Digit1`] and [`Key::Numpad1`] alike. Modifiers have none.
+    pub(crate) fn shortcut_name(self) -> Option<&'static str> {
+        KeyPress::key_name(self.name())
+    }
 }
+
+/// A key pressed, for a game's keyboard shortcuts, from [`Input::key_presses`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyPress {
+    /// The key's name, as [`KeyPress::key_name`] gives names: such as `"A"`, `"1"`, `"Minus"`,
+    /// `"F1"` or `"Enter"`.
+    pub key: &'static str,
+    /// Whether Control was held as it was pressed.
+    pub ctrl: bool,
+    /// Whether Alt was held as it was pressed.
+    pub alt: bool,
+    /// Whether Shift was held as it was pressed.
+    pub shift: bool,
+}
+
+impl KeyPress {
+    /// The name a press of the key named `name` has, if a press can have it, for a game reading
+    /// shortcuts it saved, or that were written by hand: `name` may be that name, or another the
+    /// key goes by, such as `"Digit1"` or `"Numpad1"` for `"1"`, `"Esc"` for `"Escape"` or
+    /// `"Equal"` for `"Equals"`, or a character it types, such as `"-"` for `"Minus"`. Case is
+    /// ignored, and letters are named in capitals.
+    ///
+    /// Presses are named as egui names keys, and every [`Key`] but the modifiers is another name
+    /// of one of them.
+    pub fn key_name(name: &str) -> Option<&'static str> {
+        if let [letter] = name
+            .strip_prefix("Key")
+            .filter(|letter| letter.len() == 1)
+            .unwrap_or(name)
+            .as_bytes()
+            && letter.is_ascii_alphabetic()
+        {
+            return Some(LETTERS[usize::from(letter.to_ascii_uppercase() - b'A')]);
+        }
+        KEY_NAMES
+            .iter()
+            .find(|(key, others)| {
+                key.eq_ignore_ascii_case(name)
+                    || others.iter().any(|other| other.eq_ignore_ascii_case(name))
+            })
+            .map(|&(key, _)| key)
+    }
+}
+
+/// The letters, as presses name them.
+#[rustfmt::skip]
+const LETTERS: [&str; 26] = [
+    "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Q", "R", "S",
+    "T", "U", "V", "W", "X", "Y", "Z",
+];
+
+/// The names presses have but the letters', each with the other names it goes by: egui's, and
+/// the engine's own for the keys that type them.
+#[rustfmt::skip]
+const KEY_NAMES: &[(&str, &[&str])] = &[
+    ("Up", &["ArrowUp", "⏶"]), ("Down", &["ArrowDown", "⏷"]),
+    ("Left", &["ArrowLeft", "⏴"]), ("Right", &["ArrowRight", "⏵"]),
+    ("Escape", &["Esc"]), ("Tab", &[]), ("Backspace", &[]),
+    ("Enter", &["Return", "NumpadEnter"]),
+    ("Insert", &[]), ("Delete", &[]), ("Home", &[]), ("End", &[]),
+    ("PageUp", &[]), ("PageDown", &[]),
+    ("Space", &[" "]), ("Colon", &[":"]), ("Comma", &[",", "NumpadComma"]),
+    ("Minus", &["-", "−", "NumpadSubtract"]), ("Period", &[".", "NumpadDecimal"]),
+    ("Plus", &["+", "NumpadAdd"]), ("Equals", &["=", "Equal", "NumpadEqual"]),
+    ("Semicolon", &[";"]), ("Backslash", &["\\"]), ("Slash", &["/", "NumpadDivide"]),
+    ("Pipe", &["|"]), ("Questionmark", &["?"]), ("Exclamationmark", &["!"]),
+    ("OpenBracket", &["[", "BracketLeft", "LeftBracket"]),
+    ("CloseBracket", &["]", "BracketRight", "RightBracket"]),
+    ("OpenCurlyBracket", &["{"]), ("CloseCurlyBracket", &["}"]),
+    ("Backtick", &["`", "Backquote", "Grave"]), ("Quote", &["'"]),
+    ("0", &["Digit0", "Numpad0"]), ("1", &["Digit1", "Numpad1"]),
+    ("2", &["Digit2", "Numpad2"]), ("3", &["Digit3", "Numpad3"]),
+    ("4", &["Digit4", "Numpad4"]), ("5", &["Digit5", "Numpad5"]),
+    ("6", &["Digit6", "Numpad6"]), ("7", &["Digit7", "Numpad7"]),
+    ("8", &["Digit8", "Numpad8"]), ("9", &["Digit9", "Numpad9"]),
+    ("F1", &[]), ("F2", &[]), ("F3", &[]), ("F4", &[]), ("F5", &[]), ("F6", &[]),
+    ("F7", &[]), ("F8", &[]), ("F9", &[]), ("F10", &[]), ("F11", &[]), ("F12", &[]),
+];
 
 #[cfg(test)]
 mod tests {
@@ -1262,6 +1371,77 @@ mod tests {
         input.compose("ご");
         input.set_input_method(None);
         assert_eq!(input.composition(), "");
+    }
+
+    #[test]
+    fn key_presses_last_until_an_update_has_seen_them() {
+        let mut input = Input::new();
+        let press = KeyPress {
+            key: "S",
+            ctrl: true,
+            alt: false,
+            shift: false,
+        };
+        input.press_key(press);
+        assert_eq!(input.key_presses(), [press]);
+        input.end_frame();
+        assert!(input.key_presses().is_empty());
+        input.press_key(press);
+        input.lose_focus();
+        assert!(input.key_presses().is_empty(), "losing focus drops them");
+    }
+
+    #[test]
+    fn every_key_but_the_modifiers_names_a_press() {
+        for name in Key::NAMES {
+            let key: Key = name.parse().unwrap();
+            let modifier = matches!(
+                key,
+                Key::LeftShift
+                    | Key::RightShift
+                    | Key::LeftControl
+                    | Key::RightControl
+                    | Key::LeftAlt
+                    | Key::RightAlt
+            );
+            let shortcut = key.shortcut_name();
+            assert_eq!(shortcut.is_none(), modifier, "{name}");
+            if let Some(shortcut) = shortcut {
+                assert_eq!(KeyPress::key_name(shortcut), Some(shortcut), "{name}");
+            }
+        }
+        assert_eq!(KeyPress::key_name("q"), Some("Q"));
+        assert_eq!(KeyPress::key_name("KeyQ"), Some("Q"));
+        assert_eq!(KeyPress::key_name("pageup"), Some("PageUp"));
+        assert_eq!(KeyPress::key_name("Key"), None);
+        assert_eq!(KeyPress::key_name(""), None);
+    }
+
+    /// Presses are named as egui names keys.
+    #[cfg(feature = "egui")]
+    #[test]
+    fn presses_are_named_as_egui_names_keys() {
+        for name in Key::NAMES {
+            let key: Key = name.parse().unwrap();
+            let egui = crate::gui::egui_key(key).map(egui::Key::name);
+            assert_eq!(key.shortcut_name(), egui, "{name}");
+        }
+        for &(key, others) in KEY_NAMES {
+            assert_eq!(egui::Key::from_name(key).map(egui::Key::name), Some(key));
+            // The engine's own names for the brackets are its alone.
+            for &other in others {
+                if let Some(egui) = egui::Key::from_name(other) {
+                    assert_eq!(egui.name(), key, "{other}");
+                }
+            }
+        }
+        for letter in LETTERS {
+            assert_eq!(
+                egui::Key::from_name(letter).map(egui::Key::name),
+                Some(letter)
+            );
+            assert_eq!(KeyPress::key_name(&letter.to_lowercase()), Some(letter));
+        }
     }
 
     #[test]

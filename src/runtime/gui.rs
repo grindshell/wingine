@@ -43,15 +43,176 @@ const GAME_FONT: &str = "game:";
 /// The points between a sprite button's sprite and the edges of its frame.
 const SPRITE_BUTTON_MARGIN: f32 = 2.0;
 
-/// `ui:sprite_button`'s arguments: its sprite, text, whether it's selected, tint, width and height.
-type SpriteButton = (
-    UserDataRef<Sprite>,
-    String,
-    Option<bool>,
-    Option<Color>,
-    Option<f32>,
-    Option<f32>,
-);
+/// How the interface's points lie on the game's canvas as the frame shows them: by egui's scale,
+/// the window's, and the canvas's resolution and scaling.
+#[derive(Clone, Copy)]
+struct Placing {
+    pixels_per_point: f32,
+    scale_factor: f64,
+    /// The frame's size in physical pixels.
+    output: [u32; 2],
+}
+
+impl Placing {
+    fn of(gui: &egui::Context) -> Self {
+        let pixels_per_point = gui.pixels_per_point();
+        let scale_factor = gui.native_pixels_per_point().unwrap_or(pixels_per_point);
+        let viewport = gui.viewport_rect();
+        let output = [viewport.width(), viewport.height()]
+            .map(|points| (points * pixels_per_point).round() as u32);
+        Self {
+            pixels_per_point,
+            scale_factor: scale_factor.into(),
+            output,
+        }
+    }
+
+    /// Calls `f` with points and canvas pixels mapped to each other for the game `lent` lends to,
+    /// or, for an editor plugin, which has no game's canvas, only the editor's window, as the
+    /// same.
+    fn with<R>(self, lent: &Lent, f: impl FnOnce(&Placed<'_>) -> R) -> mlua::Result<R> {
+        if lent.is_plugin() {
+            return Ok(f(&Placed {
+                placing: self,
+                screen: None,
+            }));
+        }
+        lent.context(|ctx| {
+            f(&Placed {
+                placing: self,
+                screen: Some(&ctx.screen),
+            })
+        })
+    }
+}
+
+/// Points and canvas pixels, mapped to each other.
+struct Placed<'a> {
+    placing: Placing,
+    /// How the canvas lies on the frame, or none for points that are pixels.
+    screen: Option<&'a crate::graphics::screen::Screen>,
+}
+
+impl Placed<'_> {
+    /// Where `pos`, in points, is on the canvas, in canvas pixels.
+    fn canvas(&self, pos: egui::Pos2) -> [f32; 2] {
+        let Some(screen) = self.screen else {
+            return [pos.x, pos.y];
+        };
+        let Placing {
+            pixels_per_point,
+            scale_factor,
+            output,
+        } = self.placing;
+        let pos = pos * pixels_per_point;
+        screen.to_canvas([pos.x.into(), pos.y.into()], output, scale_factor)
+    }
+
+    /// Where `point`, in canvas pixels, is in points.
+    fn points(&self, point: [f32; 2]) -> egui::Pos2 {
+        let Some(screen) = self.screen else {
+            return point.into();
+        };
+        let Placing {
+            pixels_per_point,
+            scale_factor,
+            output,
+        } = self.placing;
+        let [x, y] = screen.to_output(point, output, scale_factor);
+        egui::pos2(x as f32, y as f32) / pixels_per_point
+    }
+}
+
+/// The options `ui:button` and `ui:sprite_button` share.
+struct ButtonOptions {
+    /// Its size, or for a sprite button, its sprite's.
+    width: Option<f32>,
+    height: Option<f32>,
+    /// What shows while the pointer is over it.
+    hover: Option<String>,
+    /// Whether it shows as chosen, if the game says.
+    selected: Option<bool>,
+    /// The table they're read from, for options of the widget's own.
+    table: Option<Table>,
+}
+
+impl ButtonOptions {
+    /// The options every button takes.
+    const NAMES: [&'static str; 4] = ["width", "height", "hover", "selected"];
+
+    /// Reads `options`, those of a `what`, which may also have those `own` names.
+    fn read(options: Option<&Table>, what: &str, own: &[&str]) -> mlua::Result<Self> {
+        let Some(table) = options else {
+            return Ok(Self {
+                width: None,
+                height: None,
+                hover: None,
+                selected: None,
+                table: None,
+            });
+        };
+        let known: Vec<&str> = Self::NAMES.iter().chain(own).copied().collect();
+        check_options(table, what, &known)?;
+        Ok(Self {
+            width: size_option(table, what, "width")?,
+            height: size_option(table, what, "height")?,
+            hover: table.get("hover")?,
+            selected: table.get("selected")?,
+            table: Some(table.clone()),
+        })
+    }
+}
+
+/// What a button returns, once `response` is its: whether it was clicked, whether it was clicked
+/// with the secondary button, and either way, the modifiers held as it was (`{ ctrl, alt, shift
+/// }`), or else nil. Shows `hover` while the pointer is over it.
+fn button_clicks(
+    lua: &Lua,
+    ui: &egui::Ui,
+    response: egui::Response,
+    hover: Option<String>,
+) -> mlua::Result<(bool, bool, Option<Table>)> {
+    let clicked = response.clicked();
+    let secondary = response.secondary_clicked();
+    let modifiers = if clicked || secondary {
+        let button = if clicked {
+            egui::PointerButton::Primary
+        } else {
+            egui::PointerButton::Secondary
+        };
+        // As they were as the button was let go over it, which clicked it, rather than as they
+        // are as the pass begins: a frame's events may let go of a modifier after.
+        let held = ui.input(|input| {
+            input
+                .events
+                .iter()
+                .rev()
+                .find_map(|event| match event {
+                    egui::Event::PointerButton {
+                        pos,
+                        button: let_go,
+                        pressed: false,
+                        modifiers,
+                    } if *let_go == button && response.interact_rect.contains(*pos) => {
+                        Some(*modifiers)
+                    }
+                    _ => None,
+                })
+                .unwrap_or(input.modifiers)
+        });
+        let modifiers = lua.create_table_with_capacity(0, 3)?;
+        modifiers.raw_set("ctrl", held.ctrl)?;
+        modifiers.raw_set("alt", held.alt)?;
+        modifiers.raw_set("shift", held.shift)?;
+        Some(modifiers)
+    } else {
+        None
+    };
+    if let Some(hover) = hover {
+        response.on_hover_text(hover);
+    }
+    Ok((clicked, secondary, modifiers))
+}
 
 /// Calls `f` with `ui`, as a `Ui` scripts can use until `f` returns.
 pub(super) fn call<R: FromLuaMulti>(lua: &Lua, ui: &mut egui::Ui, f: &Function) -> mlua::Result<R> {
@@ -182,15 +343,30 @@ fn add_methods(methods: &mut Methods<'_, '_>, lent: &Lent, folder: &Path) {
     });
     methods.add("sprite_button", {
         let lent = lent.clone();
-        move |_, ui, (sprite, text, selected, tint, width, height): SpriteButton| {
+        move |lua, ui, (sprite, text, options): (UserDataRef<Sprite>, String, Value)| {
+            let options = match options {
+                Value::Nil => None,
+                Value::Table(options) => Some(options),
+                other => {
+                    return Err(mlua::Error::runtime(format!(
+                        "a sprite button takes a table of options after its text, not {}",
+                        other.type_name()
+                    )));
+                }
+            };
+            let options = ButtonOptions::read(options.as_ref(), "sprite button", &["tint"])?;
+            let tint = match &options.table {
+                Some(table) => table.get::<Option<Color>>("tint")?,
+                None => None,
+            };
             let texture = lent.context(|ctx| ctx.gui_texture(sprite.texture()))?;
             let (min, max) = sprite.uv_bounds();
             let uv = egui::Rect::from_min_max(min.into(), max.into());
             let size = egui::vec2(
-                width.unwrap_or(sprite.width()),
-                height.unwrap_or(sprite.height()),
+                options.width.unwrap_or(sprite.width()),
+                options.height.unwrap_or(sprite.height()),
             );
-            let selected = selected.unwrap_or(false);
+            let selected = options.selected.unwrap_or(false);
             // The sprite at exactly its size, in a frame as a button has, a margin wide.
             let (rect, response) = ui.allocate_exact_size(
                 size + egui::Vec2::splat(2.0 * SPRITE_BUTTON_MARGIN),
@@ -219,9 +395,9 @@ fn add_methods(methods: &mut Methods<'_, '_>, lent: &Lent, folder: &Path) {
                     .tint(color32(tint.unwrap_or(Color::WHITE)))
                     .paint_at(ui, rect.shrink(SPRITE_BUTTON_MARGIN));
             }
-            let clicked = response.clicked();
-            response.on_hover_text(text);
-            Ok(clicked)
+            // Its text shows on hover unless it's given other words, since it shows none.
+            let hover = options.hover.or(Some(text));
+            button_clicks(lua, ui, response, hover)
         }
     });
     methods.add("canvas", {
@@ -252,31 +428,11 @@ fn add_methods(methods: &mut Methods<'_, '_>, lent: &Lent, folder: &Path) {
                 egui::WidgetInfo::labeled(egui::Role::Canvas, response.enabled(), label.as_str())
             });
             let input = canvas_input(lua, ui, &response)?;
-            let bounds = if lent.is_plugin() {
-                // An editor plugin's has no game's canvas to be on, only the editor's window.
-                let rect = response.rect;
-                crate::math::Rect::new(rect.min.x, rect.min.y, rect.width(), rect.height())
-            } else {
-                // Where it is on the game's canvas, where `draw` draws, as the mouse's position
-                // is.
-                let gui = ui.ctx();
-                let pixels_per_point = gui.pixels_per_point();
-                let scale_factor = gui.native_pixels_per_point().unwrap_or(pixels_per_point);
-                let viewport = gui.viewport_rect();
-                let output = [viewport.width(), viewport.height()]
-                    .map(|points| (points * pixels_per_point).round() as u32);
-                lent.context(|ctx| {
-                    let to_canvas = |pos: egui::Pos2| {
-                        let pos = pos * pixels_per_point;
-                        ctx.screen.to_canvas(
-                            [pos.x.into(), pos.y.into()],
-                            output,
-                            scale_factor.into(),
-                        )
-                    };
-                    crate::gui::rect_to_canvas(response.rect, to_canvas)
-                })?
-            };
+            // Where it is on the game's canvas, where `draw` draws, as the mouse's position is.
+            let placing = Placing::of(ui.ctx());
+            let bounds = placing.with(&lent, |to_canvas| {
+                crate::gui::rect_to_canvas(response.rect, |pos| to_canvas.canvas(pos))
+            })?;
             let paint = Paint {
                 origin: response.rect.min,
                 size: response.rect.size(),
@@ -286,6 +442,26 @@ fn add_methods(methods: &mut Methods<'_, '_>, lent: &Lent, folder: &Path) {
                 painter,
             };
             lua.scope(|scope| f.call::<()>((scope.create_any_userdata_ref(&paint)?, input)))
+        }
+    });
+    methods.add("to_canvas", {
+        let lent = lent.clone();
+        move |_, ui, (x, y): (f32, f32)| {
+            let placing = Placing::of(ui.ctx());
+            placing.with(&lent, |placed| {
+                let [x, y] = placed.canvas(egui::pos2(x, y));
+                (x, y)
+            })
+        }
+    });
+    methods.add("to_points", {
+        let lent = lent.clone();
+        move |_, ui, (x, y): (f32, f32)| {
+            let placing = Placing::of(ui.ctx());
+            placing.with(&lent, |placed| {
+                let point = placed.points([x, y]);
+                (point.x, point.y)
+            })
         }
     });
     methods.add("separator", |_, ui, ()| {
@@ -300,38 +476,6 @@ fn add_methods(methods: &mut Methods<'_, '_>, lent: &Lent, folder: &Path) {
     methods.add("available_size", |_, ui, ()| {
         let size = ui.available_size();
         Ok((size.x, size.y))
-    });
-    methods.add("key_name", |_, _, name: String| {
-        Ok(egui::Key::from_name(&name).map(|key| key.name()))
-    });
-    methods.add("key_presses", {
-        let lent = lent.clone();
-        move |lua, ui, ()| {
-            if lent.is_plugin() {
-                return Err(mlua::Error::runtime(
-                    "ui:key_presses is only available to games",
-                ));
-            }
-            let presses = lua.create_table()?;
-            // A window that lost focus in the frame drops what was pressed before.
-            let blurred = ui.input(|input| {
-                !input.focused || input.events.contains(&egui::Event::WindowFocused(false))
-            });
-            if blurred {
-                return Ok(presses);
-            }
-            // The keys that reached the game, as its input heard them, not egui's events.
-            let pressed = lent.context(|ctx| ctx.gui.key_presses().to_vec())?;
-            for press in pressed {
-                let entry = lua.create_table_with_capacity(0, 4)?;
-                entry.raw_set("key", press.key.name())?;
-                entry.raw_set("ctrl", press.ctrl)?;
-                entry.raw_set("alt", press.alt)?;
-                entry.raw_set("shift", press.shift)?;
-                presses.raw_push(entry)?;
-            }
-            Ok(presses)
-        }
     });
 }
 
@@ -726,6 +870,17 @@ fn add_containers(methods: &mut Methods<'_, '_>) {
         }
         panel.show(ui, |ui| call::<()>(lua, ui, &f)).inner
     });
+    methods.add("hover", |lua, ui, (text, f): (Option<String>, Function)| {
+        let shown = ui.scope(|ui| call::<()>(lua, ui, &f));
+        // Laid over what it holds, after it: egui hovers what isn't interactive over what is, so
+        // the pointer over a button in it hovers both.
+        if let Some(text) = text {
+            let id = shown.response.id.with("hover");
+            ui.interact(shown.response.rect, id, egui::Sense::hover())
+                .on_hover_text(text);
+        }
+        shown.inner
+    });
     methods.add("horizontal", |lua, ui, f: Function| {
         ui.horizontal(|ui| call::<()>(lua, ui, &f)).inner
     });
@@ -845,23 +1000,12 @@ fn add_widgets(methods: &mut Methods<'_, '_>) {
     methods.add(
         "button",
         |lua, ui, (text, options): (String, Option<Table>)| {
-            let Some(options) = options else {
-                return Ok(ui.button(text).clicked());
-            };
-            check_options(
-                &options,
-                "button",
-                &["width", "height", "hover", "on_secondary_click", "selected"],
-            )?;
-            let width = size_option(&options, "button", "width")?;
-            let height = size_option(&options, "button", "height")?;
-            let hover: Option<String> = options.get("hover")?;
-            let secondary: Option<Function> = options.get("on_secondary_click")?;
-            let selected: Option<bool> = options.get("selected")?;
+            let options = ButtonOptions::read(options.as_ref(), "button", &[])?;
+            let (width, height) = (options.width, options.height);
             let mut button = egui::Button::new(text);
             // Shown as chosen, and told to screen readers as a toggle, only when the game says
             // whether it is: a button that never says stays a plain one.
-            if let Some(selected) = selected {
+            if let Some(selected) = options.selected {
                 button = button.selected(selected);
             }
             let response = if width.is_some() || height.is_some() {
@@ -876,36 +1020,7 @@ fn add_widgets(methods: &mut Methods<'_, '_>) {
             } else {
                 ui.add(button)
             };
-            if let Some(callback) = secondary
-                && response.secondary_clicked()
-            {
-                let held = ui.input(|input| {
-                    input
-                        .events
-                        .iter()
-                        .rev()
-                        .find_map(|event| match event {
-                            egui::Event::PointerButton {
-                                pos,
-                                button: egui::PointerButton::Secondary,
-                                pressed: false,
-                                modifiers,
-                            } if response.interact_rect.contains(*pos) => Some(*modifiers),
-                            _ => None,
-                        })
-                        .unwrap_or(input.modifiers)
-                });
-                let mods = lua.create_table_with_capacity(0, 3)?;
-                mods.raw_set("ctrl", held.ctrl)?;
-                mods.raw_set("shift", held.shift)?;
-                mods.raw_set("alt", held.alt)?;
-                callback.call::<()>(mods)?;
-            }
-            let clicked = response.clicked();
-            if let Some(hint) = hover {
-                response.on_hover_text(hint);
-            }
-            Ok(clicked)
+            button_clicks(lua, ui, response, options.hover)
         },
     );
     methods.add("checkbox", |_, ui, (text, mut checked): (String, bool)| {

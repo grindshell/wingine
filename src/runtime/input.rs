@@ -4,7 +4,7 @@ use mlua::{FromLua, Function, Lua, Table};
 
 use super::Lent;
 use crate::{
-    input::{Control, Gamepad, GamepadButton, Input, Key, MouseButton},
+    input::{Control, Gamepad, GamepadButton, Input, Key, KeyPress, MouseButton},
     math::Rect,
 };
 
@@ -47,6 +47,27 @@ pub(super) fn module(lua: &Lua, lent: &Lent) -> mlua::Result<Table> {
             lent.context(|ctx| ctx.input().pressed_controls().to_vec())
         })?
     })?;
+    input.set("key_presses", {
+        let lent = lent.clone();
+        lua.create_function(move |lua, ()| {
+            let pressed = lent.context(|ctx| ctx.input().key_presses().to_vec())?;
+            let presses = lua.create_table_with_capacity(pressed.len(), 0)?;
+            for press in pressed {
+                let entry = lua.create_table_with_capacity(0, 4)?;
+                entry.raw_set("key", press.key)?;
+                entry.raw_set("ctrl", press.ctrl)?;
+                entry.raw_set("alt", press.alt)?;
+                entry.raw_set("shift", press.shift)?;
+                presses.raw_push(entry)?;
+            }
+            Ok(presses)
+        })?
+    })?;
+    // Needs no game, so saved shortcuts read wherever they're loaded.
+    input.set(
+        "key_name",
+        lua.create_function(|_, name: mlua::LuaString| Ok(KeyPress::key_name(&name.to_str()?)))?,
+    )?;
     input.set("wheel", {
         let lent = lent.clone();
         lua.create_function(move |_, ()| {

@@ -256,9 +256,9 @@ saves, or through a debug window of the game's own.
   wait a frame or two for one:
 
   ```text
-  tap F1                 # show the debug window
+  tap F1                 # show the debug tools
   wait 2
-  click-gui Shrine       # its button that jumps to the shrine
+  click-gui Shrine       # their button that jumps to the shrine
   tap F1
   ```
 

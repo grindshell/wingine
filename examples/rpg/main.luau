@@ -1,8 +1,9 @@
 -- A top-down RPG, written entirely in Luau. Walk with the arrow keys or WASD; holding a direction
 -- keeps walking. Press Space, Enter or E to examine whatever is in front of you, or to talk, and
 -- Tab or I to open your bag. Escape or Backspace backs out of menus. Those are the defaults: the
--- title screen's Controls chooses others, as `controls.luau` describes. F1 shows a window of
--- tools for trying the game out, in `debug_panel.luau`.
+-- title screen's Controls chooses others, as `controls.luau` describes. F1 shows tools for trying
+-- the game out, in `debug_panel.luau`: a window of the player's state, and a bar for jumping
+-- between maps, which Ctrl and a map's number do too.
 --
 -- The elder of Mossbrook asks you to check on the Stone Shrine, on the hill north of the
 -- village. What you find there sets creatures loose on the hill, and you fight them one on one,
@@ -406,6 +407,21 @@ local function update_title(dt: number)
     end
 end
 
+-- The maps the debug panel jumps to, in order.
+local ARRIVAL_MAPS = {}
+for _, arrival in ARRIVALS do
+    table.insert(ARRIVAL_MAPS, arrival.map)
+end
+
+-- Puts the player on the map `name`, where they'd arrive.
+local function go_to(name: string)
+    for _, arrival in ARRIVALS do
+        if arrival.map == name then
+            enter(arrival.map, arrival.at, arrival.facing)
+        end
+    end
+end
+
 function update(dt: number)
     rpg.time += dt
     if title.is_open() then
@@ -415,6 +431,9 @@ function update(dt: number)
     rpg.bump_cooldown = math.max(rpg.bump_cooldown - dt, 0)
     if wg.input.key_pressed("F1") then
         rpg.debugging = not rpg.debugging
+    end
+    if rpg.debugging then
+        debug_panel.update(ARRIVAL_MAPS, go_to)
     end
     -- The map stands still during a battle.
     if battle.is_active() then
@@ -496,10 +515,11 @@ local function draw_hud()
 
     local action = if rpg.busy == 0 and not dialogue.is_open() then interaction() else nil
     if action then
-        -- Named by the key the player chose for it.
+        -- Named by the key the player chose for it, above the debug panel's bar while it shows.
         local prompt = `{controls.first("interact")}: {action}`
         local width, height = font:measure(prompt)
-        label(prompt, math.round((WIDTH - width) / 2), HEIGHT - height - 4, TEXT)
+        local bottom = if rpg.debugging then HEIGHT - debug_panel.BAR else HEIGHT
+        label(prompt, math.round((WIDTH - width) / 2), bottom - height - 4, TEXT)
     end
 end
 
@@ -544,21 +564,6 @@ function draw()
     dialogue.draw()
     if rpg.fade > 0 then
         wg.graphics.fill_rect(0, 0, WIDTH, HEIGHT, wg.graphics.color(SHADE, rpg.fade))
-    end
-end
-
--- The maps the debug panel jumps to, in order.
-local ARRIVAL_MAPS = {}
-for _, arrival in ARRIVALS do
-    table.insert(ARRIVAL_MAPS, arrival.map)
-end
-
--- Puts the player on the map `name`, where they'd arrive.
-local function go_to(name: string)
-    for _, arrival in ARRIVALS do
-        if arrival.map == name then
-            enter(arrival.map, arrival.at, arrival.facing)
-        end
     end
 end
 

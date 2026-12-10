@@ -26,7 +26,7 @@ use crate::{
         renderer::Renderer,
         surface::{Acquired, WindowSurface},
     },
-    input::{Key, MouseButton},
+    input::{Key, KeyPress, MouseButton},
     save::Saves,
 };
 
@@ -744,6 +744,20 @@ fn hidden_from_gui(event: &WindowEvent, gui: &crate::gui::Gui, captured: bool) -
     }
 }
 
+/// What `event`'s key types on the player's layout with no modifiers held, as shortcuts name it:
+/// so Shift and 1 is 1, not !, as a simulation has it. The web tells only what it typed.
+fn unmodified_key(event: &KeyEvent) -> keyboard::Key {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
+        event.key_without_modifiers()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        event.logical_key.clone()
+    }
+}
+
 /// Whether `event` may change what a window that redraws on demand shows: input, and changes to
 /// the window. Its own redraws and moves don't.
 fn changes_frame(event: &WindowEvent) -> bool {
@@ -1118,17 +1132,15 @@ impl<G: Game> State<G> {
                         self.ctx.input.key_down(key);
                     }
                 }
-                // For a Luau game's shortcuts: what the key types on the player's layout, as
-                // egui names it, or else where it is, as egui does.
-                #[cfg(feature = "egui")]
+                // For shortcuts: what the key types on the player's layout, or else where it is.
                 if !event.repeat {
-                    let typed = match &event.logical_key {
-                        keyboard::Key::Character(typed) => egui::Key::from_name(typed),
+                    let typed = match unmodified_key(event) {
+                        keyboard::Key::Character(typed) => KeyPress::key_name(&typed),
                         _ => None,
                     };
-                    if let Some(name) = typed.or_else(|| key.and_then(crate::gui::egui_key)) {
+                    if let Some(name) = typed.or_else(|| key.and_then(Key::shortcut_name)) {
                         let modifiers = self.modifiers;
-                        self.ctx.gui.press_key(crate::gui::KeyPress {
+                        self.ctx.input.press_key(KeyPress {
                             key: name,
                             ctrl: modifiers.control_key(),
                             alt: modifiers.alt_key(),

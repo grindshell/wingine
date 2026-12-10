@@ -44,25 +44,36 @@ The editor's plugins were left out. Items marked (checked) were confirmed by rea
   `Context::load_model` makes none for a file of rigid nodes, so a turret, a door or Qwine's
   rigid rigs can't be posed, and Luau's `model:new_pose()` is nil. Give any file with nodes one.
   Fixed: every file with nodes has one, and each part a `Binding` by its node.
-- [ ] **Shortcut keys are read in the interface's pass.** `ui:key_presses` and `ui:key_name`
+- [x] **Shortcut keys are read in the interface's pass.** `ui:key_presses` and `ui:key_name`
   hang off `Ui`, so a game reads presses in `gui` that it acts on in `update`, and parses saved
   bindings only in a pass: Wastrone works round it (`shortcuts.luau`). Tab now comes, since the
   presses are the keys the game hears (see below), so Wastrone's Tab from `input` can go.
   `input.key_presses()` and `input.key_name()`, kept by `Input`, would serve any game.
-- [ ] **Widget options added a widget at a time.** `hover` is only on `button` and `progress`;
+  Fixed: `Input::key_presses` keeps them for the update, without egui (`KeyPress`, named as
+  egui names keys by the engine's own table), and `input.key_name` works anywhere; the `ui`
+  methods are gone. A window names a key for what it types without modifiers
+  (`key_without_modifiers`), so Shift and 1 is `"1"`, as simulations had it. The RPG's debug
+  panel jumps between maps by Ctrl and a number.
+- [x] **Widget options added a widget at a time.** `hover` is only on `button` and `progress`;
   `selected` is an option of `button` but an argument of `sprite_button`, which has no secondary
   click; and `on_secondary_click` is a callback, so one that calls its `ui` again fails to
   borrow it. One set of button options for both, `hover` on any widget, and `clicked,
   secondary_clicked` returned would make them one shape.
+  Fixed: both buttons take `{ width, height, hover, selected }` (and a sprite button `tint`),
+  and return `clicked, secondary_clicked, modifiers`; `ui:hover(text, fn)` shows text over
+  anything. Games calling `sprite_button` with arguments in a row get an error saying so. The
+  RPG's debug panel uses each.
 - [ ] **`set_spawn_size` is 3D's alone.** The 2D Luau emitter still starts its particles at a
   point after `set_position` or `set_rotation` (`lua.rs`), and has no setter.
 - [ ] **The sun's shadows are round `Camera3d::target`** (`View3d::sun_map`). A first-person
   camera, Qwine's, looks at a point a unit ahead, so half the map is behind the player and
   shadows end at the reach less one ahead. Say so in the docs, or let `SunShadows` take a middle.
   Shadows also end at a hard edge (`sun_lit`): a short fade would hide it without fog.
-- [ ] **`ui:area` is placed in egui's points**, where games lay out in canvas pixels and
+- [x] **`ui:area` is placed in egui's points**, where games lay out in canvas pixels and
   `input.gui_covers` takes them: Wastrone works the scale out by hand, missing a fixed
   resolution's bars. `ui:to_canvas` and `ui:to_points`, or an area in canvas pixels.
+  Fixed: `ui:to_canvas` and `ui:to_points`, by the screen's mapping `paint:bounds` uses. The
+  RPG's debug bar keeps to the canvas's bottom edge by them.
 - [ ] **A library's only test of sight is a billboard's** (checked). `MeshOptions::in_sight`'s
   docs (`native.md`) tell a library to leave out meshes with `Sight`, whose one test,
   `hides_billboard`, is of a flat quad: with a level camera it reaches nothing across the near
@@ -79,9 +90,10 @@ The editor's plugins were left out. Items marked (checked) were confirmed by rea
 - [ ] **Game names in the engine's text.** "Qwine's row homes" in a test of `view3d.rs`; "tracers
   and the fallen of a crowd" in `native.md`; "a city's floor" in the README and `nav.md`.
 - [ ] **What no example uses.** wingine-nav (its one user is Man Versus Mech), and the Luau
-  features from Wastrone's patches: `set_spawn_size`, `emission`, `gui_covers`, `ui:area`,
-  `selected`, `ui:key_presses`, secondary clicks and a pose's `turn` and `shift` (the course's
-  figure now turns its head with `turn`; `shift` is still unused). AGENTS.md has
+  features from Wastrone's patches: `set_spawn_size`, `emission`, `gui_covers` and a pose's
+  `turn` and `shift` (the course's figure now turns its head with `turn`; `shift` is still
+  unused; the RPG's debug panel now uses `ui:area`, `selected`, key presses and secondary
+  clicks). AGENTS.md has
   each finished with a game or example that uses it. A second game would also want of
   wingine-nav boxes at an angle, a radius for each search and costs; Qwine's "Finding a way"
   needs storeys and Luau.
@@ -107,7 +119,8 @@ The editor's plugins were left out. Items marked (checked) were confirmed by rea
   Ctrl+Insert and Shift+Insert, into `Event::Copy`, `Cut` and `Paste` with no `Event::Key`, while
   `SimulatedInput::key` always sends the key: a game's tests pass, and the binding never fires.
   Fixed with the next: the window and simulations note each key the game hears
-  (`Gui::press_key`), and `ui:key_presses` reads those, not egui's events.
+  (now `Input::press_key`), and `ui:key_presses` (now `input.key_presses`) reads those, not
+  egui's events.
 - [x] **`ui:key_presses` reports keys a text field took.** It asks whether a field has focus when
   it's called: a field that loses focus to Enter in the same pass, and Escape, which egui takes
   focus away for before any widget runs, are reported as shortcuts, though `input` never saw them.

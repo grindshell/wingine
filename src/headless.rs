@@ -677,17 +677,17 @@ impl<G: Game> Simulation<G> {
             if debug_key {
                 return;
             }
-            // Typed as on a US keyboard, a key types what's on it.
-            if !repeat && let Some(name) = crate::gui::egui_key(key) {
-                gui.press_key(crate::gui::KeyPress {
-                    key: name,
-                    ctrl,
-                    alt,
-                    shift,
-                });
-            }
         }
         let input = &mut self.headless.ctx.input;
+        // Typed as on a US keyboard, a key types what's on it, whatever's held.
+        if !repeat && let Some(name) = key.shortcut_name() {
+            input.press_key(crate::input::KeyPress {
+                key: name,
+                ctrl,
+                alt,
+                shift,
+            });
+        }
         if repeat {
             input.key_repeat(key);
         } else {
@@ -1122,12 +1122,9 @@ impl<G: Game> Simulation<G> {
         if !self.drawn {
             #[cfg(feature = "egui")]
             {
-                // Laid out again for the current size, keeping the input for the next frame, and
-                // the keys pressed for it.
+                // Laid out again for the current size, keeping the input for the next frame.
                 self.set_gui_input(false);
-                let presses = self.headless.ctx.gui.set_presses_aside();
                 crate::gui::run_pass(&mut self.headless.ctx, &mut self.game);
-                self.headless.ctx.gui.keep_presses(presses);
             }
             let Self {
                 headless,

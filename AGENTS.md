@@ -262,7 +262,10 @@ references in their own right.
     hears a song's events an update before the game does.
 - `src/input.rs` and `gamepads.rs`: `Input`, keys, mouse, gamepads and actions. A system's repeat
   of a held key is a repeat, not a press. `text` is what keys typed; input methods are off unless a
-  game takes one, since they change which key events arrive. Actions keep their controls in the
+  game takes one, since they change which key events arrive. `key_presses` are for shortcuts:
+  keys named, as egui names them, for what they type with no modifiers (`KeyPress::key_name`,
+  a table of the engine's own, so it works without egui), with the modifiers held, noted by the
+  window and simulations as the game hears each. Actions keep their controls in the
   order bound, so the first names them; a mouse button is a control by a name of its own
   (`MouseLeft`), since `Left` is the arrow key. Sticks and triggers go through a radial dead zone
   and hold from 0.5 and release below 0.4. Gamepads are numbered from 1 and polled only while the
