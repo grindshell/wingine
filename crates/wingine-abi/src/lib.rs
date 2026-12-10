@@ -41,7 +41,8 @@ pub const ABI_MAJOR: u16 = 0;
 /// [`Host::describe_function`] on. 7: glow, [`Host::draw_meshes_glowing`] and
 /// [`Host::draw_billboards_glowing`]. 8: [`Host::write_mesh`]. 9: what a view sees,
 /// [`Host::view_sight`] and [`Sight`]. 10: [`Host::draw_meshes_with`] and [`MeshOptions`].
-pub const ABI_MINOR: u16 = 10;
+/// 11: [`Host::write_sprite`].
+pub const ABI_MINOR: u16 = 11;
 
 /// The name of the function a library exports, an [`Entry`].
 pub const ENTRY_SYMBOL: &[u8] = b"wingine_library\0";
@@ -1027,5 +1028,16 @@ pub struct Host {
         draws: *const MeshDraw,
         count: usize,
         options: *const MeshOptions,
+    ) -> Status,
+
+    /// Writes the `len` bytes at `rgba`, RGBA pixels (sRGB) row by row from the top, over the
+    /// whole texture `sprite` was cut from, for every handle to it, scripts' among them, from
+    /// the next frame rendered. Fails unless they're four bytes for each of the texture's
+    /// pixels. Since 0.11.
+    pub write_sprite: unsafe extern "C" fn(
+        ctx: *mut Context,
+        sprite: *const Sprite,
+        rgba: *const u8,
+        len: usize,
     ) -> Status,
 }

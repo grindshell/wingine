@@ -370,6 +370,21 @@ impl Context {
             .create_texture(&self.gpu.device, &self.gpu.queue, width, height, rgba))
     }
 
+    /// Writes `rgba` over `texture`'s pixels, as many bytes as
+    /// [`create_texture`](Self::create_texture) takes for its size, so a texture a game works out
+    /// again and again, such as a minimap or fog of war, is made once and written each time
+    /// instead of made anew. Fails unless there are four bytes for each pixel.
+    ///
+    /// Every handle to the texture shows them, every sprite cut from it among them: a texture
+    /// loaded from a file is written for everything that loaded it. A frame shows what was
+    /// written last before it's rendered: the texture keeps the pixels until a frame renders,
+    /// so writes between frames upload only the last, and writes with no frame rendered, as in
+    /// a simulation, upload nothing. [`gui_texture`](Self::gui_texture) copies it again the
+    /// next time it's shown.
+    pub fn write_texture(&mut self, texture: &Texture, rgba: &[u8]) -> Result<()> {
+        texture.write(rgba).map_err(Error::Texture)
+    }
+
     /// Loads a font file, `*.font.luau` by convention: a bitmap font, its glyphs drawn in a PNG
     /// divided into cells, or a TrueType or OpenType font at a size, each named by its path from
     /// the font file's folder. See [`scene`](crate::scene) for the format.

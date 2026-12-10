@@ -969,6 +969,18 @@ declare extern type SpriteSheet with
     function size(self): (number, number)
 end
 
+--- An image of pixels a game worked out, which it can write again.
+declare extern type Texture with
+    --- Returns its width and height in pixels.
+    function size(self): (number, number)
+    --- Returns a sprite of all of it.
+    function sprite(self): Sprite
+    --- Writes `pixels`, sRGB RGBA bytes, four to a pixel, row by row from the top, over all of
+    --- it, at any time. A frame shows what was written last before it. Fewer or more bytes than
+    --- it has pixels are an error.
+    function write(self, pixels: buffer): ()
+end
+
 --- A mesh uploaded to the GPU, to draw in 3D views.
 declare extern type Mesh with
     --- Returns how many triangles it has.
@@ -1846,6 +1858,10 @@ export type GraphicsApi = {
     time_library_calls: (on: boolean) -> (),
     --- Loads the PNG image at `path`, divided into sprites `tile_width` by `tile_height` texels.
     load_sprite_sheet: (path: string, tile_width: number, tile_height: number) -> SpriteSheet,
+    --- Returns a texture of `width` by `height` pixels: `pixels` is a buffer of sRGB RGBA bytes,
+    --- four to a pixel, row by row from the top, or `nil` for clear ones. `texture:write` writes
+    --- them again, so what's worked out again and again, such as a minimap, is made once.
+    new_texture: (width: number, height: number, pixels: buffer?) -> Texture,
     --- Returns an animation that shows each of `frames` for `frame_time` seconds, then starts over.
     new_animation: (frames: { Sprite }, frame_time: number) -> Animation,
     --- Returns the built-in pixel font.

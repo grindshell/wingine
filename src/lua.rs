@@ -85,6 +85,10 @@
 //! - A [`SpriteSheet`] is userdata with `sheet:sprite(column, row)`, counting from 0 at the
 //!   top-left, and `sheet:size()`, its columns and rows. A [`Sprite`] has `sprite:size()`, in
 //!   texels, and `sprite:flipped_x()` and `sprite:flipped_y()`, which return mirrored copies.
+//! - A [`Texture`] is userdata, made of pixels with `graphics.new_texture(width, height,
+//!   pixels)`, with `texture:size()`, `texture:sprite()`, a sprite of all of it, and
+//!   `texture:write(pixels)`, which writes a `buffer` of RGBA bytes over all of it, as
+//!   [`Context::write_texture`](crate::Context::write_texture) does, at any time.
 //! - An [`Animation`] is userdata. It doesn't keep time: scripts keep the seconds it has been
 //!   playing and pass them in. Its methods are `animation:frame(time)` (the sprite showing then),
 //!   `animation:frame_index(time)` (that frame's number, counting from 1 like the table of frames
@@ -314,6 +318,7 @@ use crate::{
     graphics::{
         Animation, Blend, Camera3d, Color, Fog, Font, Light, Lighting, Mesh, Model, ModelClip,
         ModelPart, Pose, Projection, Scaling, Sky, Sprite, SpriteSheet, SunShadows, TextLayout,
+        Texture,
     },
     grid::{Direction, GridMover},
     input::{Control, GamepadButton, Key, MouseButton},
@@ -1324,6 +1329,20 @@ impl mlua::UserData for SpriteSheet {
             sheet.try_sprite(column, row).map_err(mlua::Error::runtime)
         });
         methods.add_method("size", |_, sheet, ()| Ok((sheet.columns(), sheet.rows())));
+    }
+}
+
+impl mlua::UserData for Texture {
+    fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_method("size", |_, texture, ()| {
+            Ok((texture.width(), texture.height()))
+        });
+        methods.add_method("sprite", |_, texture, ()| Ok(texture.sprite()));
+        methods.add_method("write", |_, texture, pixels: mlua::Buffer| {
+            texture
+                .write(&pixels.to_vec())
+                .map_err(mlua::Error::runtime)
+        });
     }
 }
 

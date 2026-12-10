@@ -84,8 +84,9 @@
 //! `graphics`, for drawing in `draw` or in a `paint:scene` callback. `graphics.size`, `graphics.color`, `graphics.default_font`,
 //! `graphics.frame_stats`, `graphics.new_animation`, `graphics.new_particles` and
 //! `graphics.hit_box` work anywhere,
-//! `graphics.load_sprite_sheet`, `graphics.load_model` and the functions that make meshes while
-//! the game loads and in `update`, and `graphics.project` and `graphics.ray` then and in `draw`.
+//! `graphics.load_sprite_sheet`, `graphics.new_texture`, `graphics.load_model` and the functions
+//! that make meshes while the game loads and in `update`, and `graphics.project` and
+//! `graphics.ray` then and in `draw`.
 //!
 //! - `graphics.clear(color)` fills the canvas with `color`, discarding anything drawn so far.
 //! - `graphics.fill_rect(x, y, width, height, color)`
@@ -164,6 +165,13 @@
 //! - `graphics.load_sprite_sheet(path, tile_width, tile_height)` loads a PNG divided into a grid
 //!   of sprites `tile_width` by `tile_height` texels, starting at its top-left corner. Each image
 //!   is read once; loading it again, even divided differently, reuses it.
+//! - `graphics.new_texture(width, height, pixels)` returns a texture of `width` by `height`
+//!   pixels the game worked out: `pixels` is a `buffer` of sRGB RGBA bytes, four to a pixel, row
+//!   by row from the top, or `nil` for clear ones. `texture:sprite()` draws it, and
+//!   `texture:write(pixels)` writes pixels over all of it, at any time, as many bytes again, so
+//!   what a game works out again and again, such as a minimap or fog of war, is made once and
+//!   written each time. A frame shows what was written last before it, and egui's copy of it
+//!   (`ui:sprite`) is made again as it's shown after being written.
 //! - `graphics.new_animation(frames, frame_time)` returns an animation that shows each sprite in
 //!   the list `frames` for `frame_time` seconds, then starts over. Draw it with
 //!   `graphics.draw_sprite(animation:frame(time), x, y)`, where `time` is how long it has been

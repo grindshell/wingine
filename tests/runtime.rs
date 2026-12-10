@@ -9662,6 +9662,83 @@ mod gui {
         assert_eq!(image.pixel(x as u32, y as u32), RED);
     }
 
+    /// A texture a script makes of pixels shows what it wrote last, drawn and in the interface,
+    /// and refuses pixels that don't fit it.
+    #[test]
+    fn textures_from_pixels_show_as_written() {
+        let folder = game(
+            "written_texture",
+            &[
+                ("conf.luau", WINDOW),
+                (
+                    "main.luau",
+                    "local wg = require('@wingine')
+                    -- One pixel of `color`, whose bytes are little-endian: 0xAABBGGRR.
+                    local function pixel(color: number): buffer
+                        local pixels = buffer.create(4)
+                        buffer.writeu32(pixels, 0, color)
+                        return pixels
+                    end
+                    texture = wg.graphics.new_texture(1, 1, pixel(0xff0000ff))
+                    clear = wg.graphics.new_texture(2, 3)
+                    local sprite = texture:sprite()
+                    function paint(color: number)
+                        texture:write(pixel(color))
+                    end
+                    function draw()
+                        wg.graphics.clear('#000000')
+                        wg.graphics.draw_sprite(sprite, 384, 0, nil, 16, 16)
+                        wg.graphics.draw_sprite(clear:sprite(), 384, 284, nil, 16, 16)
+                    end
+                    function gui(ui: Ui)
+                        ui:panel('left', function(ui)
+                            ui:horizontal(function(ui)
+                                ui:sprite(sprite, nil, 32, 32)
+                                ui:label('Beside')
+                            end)
+                        end)
+                    end",
+                ),
+            ],
+        );
+        let mut simulation = simulation(&folder);
+        simulation.run_frames(2);
+        // Drawn on the canvas, and beside the label.
+        let shown = |simulation: &mut Simulation<LuauGame>| {
+            let beside = simulation.gui_rect("Beside").unwrap();
+            let [x, y] = [beside.x - 20.0, beside.y + beside.h / 2.0];
+            let image = simulation.screenshot().unwrap();
+            assert_eq!(image.pixel(392, 292), BLACK, "the clear texture");
+            [image.pixel(392, 8), image.pixel(x as u32, y as u32)]
+        };
+        assert_eq!(shown(&mut simulation), [RED, RED]);
+        simulation.exec("paint(0xffff0000) paint(0xffffffff) paint(0xffff0000)");
+        simulation.run_frames(1);
+        assert_eq!(shown(&mut simulation), [BLUE, BLUE], "the last written");
+        simulation.run_frames(1);
+        assert_eq!(shown(&mut simulation), [BLUE, BLUE], "and still");
+        let (size, sprite): (Vec<u32>, Vec<u32>) =
+            simulation.eval("{clear:size()}, {clear:sprite():size()}");
+        assert_eq!((size, sprite), (vec![2, 3], vec![2, 3]));
+        for (call, message) in [
+            (
+                "texture:write(buffer.create(3))",
+                "1x1 pixels are 4 bytes of RGBA, not 3",
+            ),
+            (
+                "wg.graphics.new_texture(2, 2, buffer.create(4))",
+                "2x2 pixels are 16 bytes of RGBA, not 4",
+            ),
+            ("wg.graphics.new_texture(0, 2)", "a texture is from 1x1"),
+        ] {
+            let error: String = simulation.eval(&format!(
+                "(function() local wg = require('@wingine') \
+                local _, err = pcall(function() {call} end) return tostring(err) end)()"
+            ));
+            assert!(error.contains(message), "{call}: {error}");
+        }
+    }
+
     #[test]
     fn sprite_buttons_are_clicked_and_framed_when_chosen() {
         let folder = game(

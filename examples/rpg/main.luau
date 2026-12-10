@@ -31,6 +31,7 @@ local controls = require("./controls")
 local debug_panel = require("./debug_panel")
 local dialogue = require("./dialogue")
 local items = require("./items")
+local minimap = require("./minimap")
 local progress = require("./progress")
 local story = require("./story")
 local title = require("./title")
@@ -148,8 +149,9 @@ rpg = {
     bag = bag,
     title = title,
     controls = controls,
-    -- Whether the debug panel shows: F1 shows and hides it.
+    -- Whether the debug panel shows: F1 shows and hides it, with the map in `minimap.luau`.
     debugging = false,
+    minimap = minimap,
 }
 
 -- The level of the map `name`, built the first time it's asked for.

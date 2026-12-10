@@ -14,7 +14,7 @@ and games laid out in [scenes](docs/scenes.md). Scenes and scripts are edited in
 
 - **Rendering** with [wgpu](https://wgpu.rs): sprites, sprite sheets, rectangles, lines and
   circles, batched by texture, blended normally or added, multiplied or screened over what's under
-  them. A fixed resolution scales up by whole numbers for crisp pixel art, or to fit or fill the
+  them, and textures of pixels a game works out, written again as they change. A fixed resolution scales up by whole numbers for crisp pixel art, or to fit or fill the
   window, which can cover the screen.
 - **Timing**: an update a frame, or at a fixed rate so games play the same at any frame rate.
   Frame stats and a headless benchmark show where the time goes.
@@ -115,7 +115,8 @@ battles. Coins buy gear at the shop, and the game saves after every event.
 
 Walk with the arrow keys or WASD, talk and examine with Space, open your bag with Tab, and back out
 with Escape; the title's Controls rebinds them. F1 shows debug tools laid out with egui from
-Luau, whose jumps between maps Ctrl and a number take too. Its maps are [scenes](docs/scenes.md) over Kenney's
+Luau, among them a map of who's where, a texture written each frame, and jumps between maps,
+which Ctrl and a number take too. Its maps are [scenes](docs/scenes.md) over Kenney's
 [1-bit Pack](https://kenney.nl/assets/1-bit-pack), and its title is in a
 [bitmap font](docs/api/graphics.md#font-files) drawn for it.
 

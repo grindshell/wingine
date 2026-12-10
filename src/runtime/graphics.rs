@@ -545,6 +545,17 @@ pub(super) fn module(
             },
         )?
     })?;
+    graphics.set("new_texture", {
+        let lent = lent.clone();
+        lua.create_function(
+            move |_, (width, height, pixels): (u32, u32, Option<mlua::Buffer>)| {
+                let clear = || vec![0; width as usize * height as usize * 4];
+                let pixels = pixels.map_or_else(clear, |pixels| pixels.to_vec());
+                lent.context(|ctx| ctx.create_texture(width, height, &pixels))?
+                    .map_err(mlua::Error::external)
+            },
+        )?
+    })?;
     graphics.set_readonly(true);
     Ok(graphics)
 }

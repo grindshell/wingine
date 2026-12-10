@@ -1497,3 +1497,49 @@ fn f1_shows_a_debug_panel_that_changes_the_game() {
     run_for(&mut simulation, 0.5);
     assert!(simulation.gui_rect("Debug").is_none());
 }
+
+/// The color the debug panel's map last showed on `cell` of the level the player is on, as
+/// `0xAABBGGRR`, or `None` before it first shows.
+#[cfg(feature = "egui")]
+fn mapped(simulation: &mut Simulation<LuauGame>, [column, row]: [i32; 2]) -> Option<u32> {
+    simulation.eval(&format!("rpg.minimap.written(rpg.level, {column}, {row})"))
+}
+
+#[test]
+#[cfg(feature = "egui")]
+fn the_debug_panel_maps_the_level_and_who_is_on_it() {
+    // As the map writes them: `#f2d3ab`, `#f4f0e8` and `#1c1f24`.
+    const HERO: u32 = 0xffab_d3f2;
+    const PERSON: u32 = 0xffe8_f0f4;
+    const SOLID: u32 = 0xff24_1f1c;
+
+    let mut simulation = simulation();
+    run_for(&mut simulation, 0.1);
+    assert_eq!(
+        mapped(&mut simulation, START),
+        None,
+        "it isn't made until it shows"
+    );
+    simulation.tap(Key::F1);
+    simulation.run_frames(2);
+    assert_eq!(mapped(&mut simulation, START), Some(HERO));
+    assert_eq!(mapped(&mut simulation, ELDER), Some(PERSON));
+    assert_eq!(mapped(&mut simulation, GATE), Some(SOLID));
+
+    // It follows the player each frame, leaving the ground behind them.
+    simulation.tap(Key::Right);
+    run_for(&mut simulation, 0.5);
+    let ground = mapped(&mut simulation, START).unwrap();
+    assert!(![HERO, PERSON, SOLID].contains(&ground), "{ground:x}");
+    assert_eq!(
+        mapped(&mut simulation, [START[0] + 1, START[1]]),
+        Some(HERO)
+    );
+
+    // The elder opens the gate, and the ground shows through.
+    accept_quest(&mut simulation);
+    assert!(!gate_is_shut(&mut simulation));
+    simulation.run_frames(1);
+    let gate = mapped(&mut simulation, GATE).unwrap();
+    assert_ne!(gate, SOLID, "{gate:x}");
+}

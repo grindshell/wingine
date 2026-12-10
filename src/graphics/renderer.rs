@@ -17,6 +17,7 @@ use super::{
     mesh::{GpuVertex, SkinVertex},
     mesh_buffers::{ArenaBuffers, MeshBuffers},
     pose::JointRows,
+    texture::Written,
     view3d::{
         Instance, MapSight, MeshDraw, MeshOrder, Segment3d, lights_of, placed_box, shadows_of,
     },
@@ -194,6 +195,8 @@ pub(crate) struct Renderer {
     meshes: MeshRenderer,
     /// Where each of the canvas's 3D views is on the target, if anywhere, worked out each frame.
     viewports: Vec<Option<Viewport>>,
+    /// The textures of pixels written since a canvas was last rendered, uploaded before the next.
+    written: Written,
 }
 
 /// The pipelines that draw a view's meshes and its shadow maps: meshes as they are, or skinned
@@ -632,7 +635,8 @@ impl Renderer {
             })
         });
 
-        let white = create_texture(device, queue, &texture_layout, &sampler, 1, 1, &[255; 4]);
+        let white = create_texture(device, queue, [1, 1], &[255; 4]);
+        let white = bind_texture(device, &texture_layout, &sampler, &white);
 
         let vertex_buffer = create_buffer(
             device,
@@ -661,6 +665,7 @@ impl Renderer {
             index_quads: INITIAL_QUADS,
             meshes,
             viewports: Vec::new(),
+            written: Written::default(),
         }
     }
 
@@ -688,7 +693,8 @@ impl Renderer {
         self.meshes.shadow_meshes
     }
 
-    /// Uploads tightly packed RGBA8 pixels (sRGB) as a texture.
+    /// Uploads tightly packed RGBA8 pixels (sRGB) as a texture, which can be written again
+    /// ([`Texture::write`]).
     pub fn create_texture(
         &self,
         device: &wgpu::Device,
@@ -697,15 +703,20 @@ impl Renderer {
         height: u32,
         rgba: &[u8],
     ) -> Texture {
-        create_texture(
-            device,
-            queue,
-            &self.texture_layout,
-            &self.sampler,
-            width,
-            height,
-            rgba,
-        )
+        let texture = create_texture(device, queue, [width, height], rgba);
+        self.of_pixels(device, &self.sampler, texture)
+    }
+
+    /// Wraps `texture`, of pixels, as a texture sampled by `sampler` that can be written again,
+    /// what's written uploaded before the next canvas is rendered.
+    fn of_pixels(
+        &self,
+        device: &wgpu::Device,
+        sampler: &wgpu::Sampler,
+        texture: wgpu::Texture,
+    ) -> Texture {
+        let (bind_group, gui_view) = bind_view(device, &self.texture_layout, sampler, &texture);
+        Texture::of_pixels(bind_group, gui_view, texture, self.written.clone())
     }
 
     /// Uploads `rgba` as [`create_texture`](Self::create_texture) does, sampled by `address`
@@ -745,15 +756,8 @@ impl Renderer {
             };
             &self.wrapped_samplers[index].1
         };
-        create_texture(
-            device,
-            queue,
-            &self.texture_layout,
-            sampler,
-            width,
-            height,
-            rgba,
-        )
+        let texture = create_texture(device, queue, [width, height], rgba);
+        self.of_pixels(device, sampler, texture)
     }
 
     /// The texture a model file made of the image `key` tells, while a model holds it.
@@ -817,7 +821,7 @@ impl Renderer {
             view_formats: &[self.target_format.remove_srgb_suffix()],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let texture = bind_texture(device, &self.texture_layout, &self.sampler, &texture, &view);
+        let texture = bind_texture(device, &self.texture_layout, &self.sampler, &texture);
         RenderTarget { view, texture }
     }
 
@@ -862,6 +866,7 @@ impl Renderer {
         target_size: [u32; 2],
         clear: Color,
     ) {
+        self.written.upload(queue);
         let globals = Globals {
             view_proj: ortho(canvas.width(), canvas.height()),
         };
@@ -2191,16 +2196,14 @@ impl Viewport {
     }
 }
 
+/// Uploads `rgba`, `[width, height]` sRGB pixels, as a GPU texture that can be written to.
 fn create_texture(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
-    layout: &wgpu::BindGroupLayout,
-    sampler: &wgpu::Sampler,
-    width: u32,
-    height: u32,
+    [width, height]: [u32; 2],
     rgba: &[u8],
-) -> Texture {
-    let texture = device.create_texture_with_data(
+) -> wgpu::Texture {
+    device.create_texture_with_data(
         queue,
         &wgpu::TextureDescriptor {
             label: None,
@@ -2213,14 +2216,12 @@ fn create_texture(
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba8UnormSrgb,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[wgpu::TextureFormat::Rgba8Unorm],
         },
         wgpu::util::TextureDataOrder::LayerMajor,
         rgba,
-    );
-    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-    bind_texture(device, layout, sampler, &texture, &view)
+    )
 }
 
 /// Makes the pages a vector font's glyphs are drawn from, clear until glyphs are written to them,
@@ -2251,8 +2252,7 @@ impl GlyphPages {
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[wgpu::TextureFormat::Rgba8Unorm],
         });
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let bound = bind_texture(&self.device, &self.layout, &self.sampler, &texture, &view);
+        let bound = bind_texture(&self.device, &self.layout, &self.sampler, &texture);
         (texture, bound)
     }
 
@@ -2286,16 +2286,28 @@ impl GlyphPages {
     }
 }
 
-/// Wraps `texture`, through `view`, as a [`Texture`] the quad pipeline can draw with. Its format
-/// must be sRGB, and have its format without sRGB among its view formats, which egui shows it
-/// through: egui reads the bytes as they're stored.
+/// Wraps `texture` as a [`Texture`] the quad pipeline can draw with, which can't be written, as
+/// [`bind_view`] says.
 fn bind_texture(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     sampler: &wgpu::Sampler,
     texture: &wgpu::Texture,
-    view: &wgpu::TextureView,
 ) -> Texture {
+    let (bind_group, gui_view) = bind_view(device, layout, sampler, texture);
+    Texture::new(bind_group, gui_view, texture.width(), texture.height())
+}
+
+/// Binds `texture` for the quad pipeline, and makes the view egui shows it through. Its format
+/// must be sRGB, and have its format without sRGB among its view formats, which egui shows it
+/// through: egui reads the bytes as they're stored.
+fn bind_view(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    sampler: &wgpu::Sampler,
+    texture: &wgpu::Texture,
+) -> (wgpu::BindGroup, wgpu::TextureView) {
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     let gui_view = texture.create_view(&wgpu::TextureViewDescriptor {
         format: Some(texture.format().remove_srgb_suffix()),
         ..Default::default()
@@ -2306,7 +2318,7 @@ fn bind_texture(
         entries: &[
             wgpu::BindGroupEntry {
                 binding: 0,
-                resource: wgpu::BindingResource::TextureView(view),
+                resource: wgpu::BindingResource::TextureView(&view),
             },
             wgpu::BindGroupEntry {
                 binding: 1,
@@ -2314,7 +2326,7 @@ fn bind_texture(
             },
         ],
     });
-    Texture::new(bind_group, gui_view, texture.width(), texture.height())
+    (bind_group, gui_view)
 }
 
 /// An offscreen texture to render a canvas into, then draw like any other texture.

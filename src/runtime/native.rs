@@ -1041,6 +1041,7 @@ static HOST: abi::Host = abi::Host {
     write_mesh: host::write_mesh,
     view_sight: host::view_sight,
     draw_meshes_with: host::draw_meshes_with,
+    write_sprite: host::write_sprite,
 };
 
 /// The functions in [`HOST`]. Each trusts the library to pass what the ABI says: pointers the
@@ -1648,6 +1649,25 @@ mod host {
             ctx.renderer
                 .create_texture(&ctx.gpu.device, &ctx.gpu.queue, width, height, pixels);
         Box::into_raw(Box::new(texture.sprite())).cast()
+    }
+
+    pub(super) unsafe extern "C" fn write_sprite(
+        ctx: *mut abi::Context,
+        sprite: *const abi::Sprite,
+        rgba: *const u8,
+        len: usize,
+    ) -> abi::Status {
+        // SAFETY: the library's promise.
+        let (ctx, sprite) = unsafe { (context_mut(ctx), sprite_ref(sprite)) };
+        // SAFETY: the library's promise.
+        let pixels = unsafe { slice(rgba, len) };
+        match ctx.write_texture(sprite.texture(), pixels) {
+            Ok(()) => abi::Status::OK,
+            Err(err) => {
+                super::set_error(err.to_string());
+                abi::Status::ERROR
+            }
+        }
     }
 
     pub(super) unsafe extern "C" fn canvas_size(canvas: *mut abi::Canvas) -> abi::Size {

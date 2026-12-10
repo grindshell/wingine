@@ -182,6 +182,22 @@ impl Library for Probe {
                 let vertex = MeshVertex::new(Vec3::ZERO, Vec3::Y);
                 call.context()?.write_mesh(&mesh, &[vertex; 3])
             })
+            // A sprite of two black pixels side by side.
+            .function("swatch", |_, call, ()| {
+                call.context()?.create_sprite(2, 1, &[0, 0, 0, 255, 0, 0, 0, 255])
+            })
+            // Writes `left` and `right`, opaque, over the pixels of `swatch`'s sprite.
+            .function(
+                "paint",
+                |_, call, (sprite, left, right): (Sprite, Color, Color)| {
+                    let bytes = |c: Color| [c.r, c.g, c.b, 1.0].map(|v| (v * 255.0).round() as u8);
+                    let pixels = [bytes(left), bytes(right)].concat();
+                    call.context()?.write_sprite(&sprite, &pixels)
+                },
+            )
+            .function("bad_paint", |_, call, sprite: Sprite| {
+                call.context()?.write_sprite(&sprite, &[0; 7])
+            })
             .function("midpoint", |_, _, (a, b): (Vec3, Vec3)| {
                 Ok(Vec3::new((a.x + b.x) / 2.0, (a.y + b.y) / 2.0, (a.z + b.z) / 2.0))
             })
@@ -850,6 +866,40 @@ fn libraries_write_meshes_again() {
     let (left, right): (f32, f32) =
         simulation.eval("(function() local low, high = held:bounds() return low.x, high.x end)()");
     assert_eq!((left, right), (0.0, 1.0));
+}
+
+#[test]
+fn libraries_write_sprites_again() {
+    let mut simulation = probe_game(
+        "painted",
+        "local wg = require('@wingine')
+        swatch = probe.swatch()
+        _, bad_paint = pcall(probe.bad_paint, swatch)
+        left, right = '#ff0000', '#0000ff'
+        function update()
+            probe.paint(swatch, '#ffffff', '#ffffff')
+            probe.paint(swatch, left, right)
+        end
+        function draw()
+            wg.graphics.draw_sprite(swatch, 0, 0, nil, 20, 20)
+        end",
+    );
+    let bad_paint: String = simulation.eval("tostring(bad_paint)");
+    assert!(
+        bad_paint.contains("2x1 pixels are 8 bytes of RGBA, not 7"),
+        "{bad_paint}"
+    );
+    let [red, blue] = [[255, 0, 0, 255], [0, 0, 255, 255]];
+    let sides = |simulation: &mut Simulation<LuauGame>| {
+        simulation.step();
+        assert_eq!(simulation.game().error().map(ToString::to_string), None);
+        let image = simulation.screenshot().unwrap();
+        [image.pixel(5, 10), image.pixel(15, 10)]
+    };
+    // What the library wrote last, through the sprite the script holds.
+    assert_eq!(sides(&mut simulation), [red, blue]);
+    simulation.exec("left, right = right, left");
+    assert_eq!(sides(&mut simulation), [blue, red]);
 }
 
 #[test]

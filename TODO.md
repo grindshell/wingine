@@ -105,9 +105,13 @@ The editor's plugins were left out. Items marked (checked) were confirmed by rea
   each finished with a game or example that uses it. A second game would also want of
   wingine-nav boxes at an angle, a radius for each search and costs; Qwine's "Finding a way"
   needs storeys and Luau.
-- [ ] **A texture made of pixels can't be written again.** `create_texture` has no
+- [x] **A texture made of pixels can't be written again.** `create_texture` has no
   `write_texture`, as `write_mesh` is to meshes, so a minimap or fog of war redrawn each frame
-  makes a texture and a bind group each frame.
+  makes a texture and a bind group each frame. Fixed: `Context::write_texture`, keeping the last
+  pixels written until a canvas renders, with egui's copies following; Luau's
+  `graphics.new_texture` and `texture:write`, which it had no way to make a texture of pixels
+  before; and the ABI's `write_sprite` (0.11). The RPG's debug panel shows a map of the level
+  and who's on it, written each frame.
 - [x] **Luau lacks a model's nodes and poses' copies.** `pose:placed` gives axes but draws take
   yaw, pitch and roll, so a gun in a hand is worked out by hand; there's no `model:node(name)`
   for a marker on a still model, no `pose:copy` (Wastrone mixes by 1) and no mask for `mix`, so

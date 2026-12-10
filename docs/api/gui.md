@@ -605,7 +605,8 @@ ui:sprite(sprite: Sprite, tint: Color?, width: number?, height: number?)
 
 Shows `sprite`, its colors multiplied by `tint` (by default, white: unchanged), at `width` by
 `height` points, or its own size in texels. It's sampled as the game draws it, so pixel art stays
-crisp at any size.
+crisp at any size. A sprite of a [texture](graphics.md#graphicsnew_texture) the game writes shows
+what was written last before it's shown.
 
 ### `ui:sprite_button`
 

@@ -585,35 +585,29 @@ impl Context {
     /// `texture`, for egui to show, sized in texels. Showing the same texture again reuses its
     /// ID, until the texture is dropped.
     ///
-    /// egui shows a copy of the texture as it was when first shown, with its colors multiplied
-    /// by their alpha, as egui blends them.
+    /// egui shows a copy of the texture, with its colors multiplied by their alpha, as egui
+    /// blends them, made again when it's shown after being written
+    /// ([`Context::write_texture`]).
     pub fn gui_texture(&mut self, texture: &Texture) -> SizedTexture {
         let size = egui::vec2(texture.width() as f32, texture.height() as f32);
-        let shown = self
-            .gui
-            .shown
-            .iter()
-            .find(|shown| shown.texture.is_alive() && shown.texture.is(texture));
-        if let Some(shown) = shown {
-            return SizedTexture::new(shown.id, size);
-        }
         let Context {
             gpu, renderer, gui, ..
         } = self;
         let device = &gpu.device;
-        // Drawn through the quad pipeline, which multiplies colors by their alpha, onto a clear
-        // target.
-        let [width, height] = [texture.width(), texture.height()];
-        let copy = renderer.create_render_target(device, width, height);
-        let mut canvas = Canvas::new();
-        canvas.begin(width as f32, height as f32);
-        canvas.clear(Color::TRANSPARENT);
-        canvas.draw_sprite(
-            &texture.sprite(),
-            Rect::new(0.0, 0.0, size.x, size.y),
-            Color::WHITE,
-        );
-        renderer.render(device, &gpu.queue, &canvas, &copy.view, [width, height]);
+        let shown = gui
+            .shown
+            .iter_mut()
+            .find(|shown| shown.texture.is_alive() && shown.texture.is(texture));
+        if let Some(shown) = shown {
+            let writes = texture.writes();
+            if shown.writes != writes {
+                shown.writes = writes;
+                copy_premultiplied(device, &gpu.queue, renderer, texture, &shown.copy);
+            }
+            return SizedTexture::new(shown.id, size);
+        }
+        let copy = renderer.create_render_target(device, texture.width(), texture.height());
+        copy_premultiplied(device, &gpu.queue, renderer, texture, &copy);
         let id = gui.renderer(device).register_native_texture(
             device,
             copy.texture.gui_view(),
@@ -621,19 +615,40 @@ impl Context {
         );
         gui.shown.push(Shown {
             texture: texture.downgrade(),
+            writes: texture.writes(),
             id,
-            _copy: copy,
+            copy,
         });
         SizedTexture::new(id, size)
     }
 }
 
+/// Draws `texture` onto `copy`, its size, through the quad pipeline, which multiplies colors by
+/// their alpha, onto a clear target.
+fn copy_premultiplied(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    renderer: &mut Renderer,
+    texture: &Texture,
+    copy: &RenderTarget,
+) {
+    let [width, height] = [texture.width(), texture.height()];
+    let mut canvas = Canvas::new();
+    canvas.begin(width as f32, height as f32);
+    canvas.clear(Color::TRANSPARENT);
+    let whole = Rect::new(0.0, 0.0, width as f32, height as f32);
+    canvas.draw_sprite(&texture.sprite(), whole, Color::WHITE);
+    renderer.render(device, queue, &canvas, &copy.view, [width, height]);
+}
+
 /// An engine texture shown in egui, by [`Context::gui_texture`].
 struct Shown {
     texture: WeakTexture,
+    /// How many times the texture had been written when it was copied.
+    writes: u32,
     id: egui::TextureId,
     /// The copy egui shows, with its colors premultiplied.
-    _copy: RenderTarget,
+    copy: RenderTarget,
 }
 
 /// Input for egui gathered between a simulation's frames, from its simulated keys, mouse and

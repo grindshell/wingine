@@ -87,8 +87,11 @@ references in their own right.
   where `WindowConfig::position` says, if it says; `conf.luau` has no setting for it.
 - `src/context.rs`: `Context`, the services games get: input, audio, saves, canvas size, fonts,
   loading textures, fonts and models, making a texture of pixels a game worked out
-  (`create_texture`, the upload `load_texture` and the ABI's `create_sprite` end in),
-  `FrameStats`, redraw requests, whether the interface has a point of the canvas (`gui_covers`,
+  (`create_texture`, the upload `load_texture` and the ABI's `create_sprite` end in) and writing
+  one again (`write_texture`, Luau's `texture:write`, the ABI's `write_sprite`: the texture keeps
+  the last pixels written until the renderer uploads every texture written since
+  (`texture::Written`) before it renders a canvas, and `gui_texture` copies one again once its
+  count of writes changes), `FrameStats`, redraw requests, whether the interface has a point of the canvas (`gui_covers`,
   what the engine asks of a press, and Luau's `input.gui_covers`) and whether the game has an
   interface just now (`set_has_gui`, which Luau has no call for). `src/error.rs`: `Error`, whose `Game` holds a
   game's own error as it starts (`Error::game`).

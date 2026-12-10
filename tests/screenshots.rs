@@ -248,6 +248,58 @@ fn textures_from_pixels_are_refused_unless_their_bytes_fit_their_size() {
     assert!(ctx.create_texture(1, 1, &[0xff; 4]).is_ok());
 }
 
+/// A texture of pixels written again shows what was written last before each frame, through
+/// every sprite cut from it, and refuses pixels that don't fit it.
+#[test]
+fn textures_from_pixels_are_written_again() {
+    let mut headless = headless();
+    let [red, green, blue, gold] = [
+        [0xff, 0, 0, 0xff],
+        [0, 0xff, 0, 0xff],
+        [0, 0, 0xff, 0xff],
+        [0xff, 0xc0, 0x20, 0xff],
+    ];
+    let texture = headless
+        .context()
+        .create_texture(2, 1, &[red, green].concat())
+        .unwrap();
+    let whole = texture.sprite();
+    let right = SpriteSheet::new(texture.clone(), 1, 1).sprite(1, 0);
+    let shown = |headless: &mut Headless| {
+        let frame = headless
+            .render(30, 10, |canvas| {
+                canvas.clear(Color::BLACK);
+                canvas.draw_sprite(&whole, Rect::new(0.0, 0.0, 20.0, 10.0), Color::WHITE);
+                canvas.draw_sprite(&right, Rect::new(20.0, 0.0, 10.0, 10.0), Color::WHITE);
+            })
+            .unwrap();
+        [5, 15, 25].map(|x| frame.pixel(x, 5))
+    };
+    assert_eq!(shown(&mut headless), [red, green, green]);
+    // Written twice between frames, the next shows the last.
+    let ctx = headless.context();
+    ctx.write_texture(&texture, &[gold, gold].concat()).unwrap();
+    ctx.write_texture(&texture, &[blue, red].concat()).unwrap();
+    assert_eq!(shown(&mut headless), [blue, red, red]);
+    // And frames after show it still.
+    assert_eq!(shown(&mut headless), [blue, red, red]);
+    let ctx = headless.context();
+    for bytes in [7, 12, 0] {
+        let err = ctx
+            .write_texture(&texture, &vec![0xff; bytes])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains(&format!("2x1 pixels are 8 bytes of RGBA, not {bytes}")),
+            "{err}"
+        );
+    }
+    // A loaded texture is written the same way.
+    let loaded = ctx.load_texture(TILESET).unwrap();
+    let pixels = vec![0x80; loaded.width() as usize * loaded.height() as usize * 4];
+    ctx.write_texture(&loaded, &pixels).unwrap();
+}
+
 /// A game makes a texture as it loads and another as it updates, in a simulation, and both show
 /// in the frame after.
 #[test]

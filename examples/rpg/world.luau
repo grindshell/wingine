@@ -219,8 +219,9 @@ export type Level = {
     floor: any,
     ground: any,
     objects: any,
-    -- Each cell, by `key`, and the kinds in it.
+    -- Each cell, by `key`, and the kinds in it, and how many times a cell has changed.
     cells: { [string]: { column: number, row: number, ground: string, object: string? } },
+    revision: number,
     places: { [string]: any },
     exits: { [string]: any },
     -- Everyone on the level, the player included while they're here.
@@ -238,6 +239,7 @@ function world.set_ground(level: Level, column: number, row: number, name: strin
     level.floor:set_tile(column, row, name)
     level.ground:set_tile(column, row, pick(kind.tiles, column, row) or nil)
     level.cells[key(column, row)].ground = name
+    level.revision += 1
 end
 
 -- Puts an object of the kind `name` in cell `column`, `row`, or with `nil`, clears it.
@@ -249,6 +251,7 @@ function world.set_object(level: Level, column: number, row: number, name: strin
     end
     level.objects:set_tile(column, row, tile or nil)
     level.cells[key(column, row)].object = name
+    level.revision += 1
 end
 
 -- Replaces every object of the kind `from` on the level with one of the kind `to`.
@@ -296,6 +299,7 @@ function world.build(name: string, scene): Level
         ground = map:find("ground"),
         objects = map:find("objects"),
         cells = {},
+        revision = 0,
         places = {},
         exits = {},
         characters = {},

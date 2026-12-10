@@ -19,7 +19,8 @@ functions work in `draw` and inside a [`paint:scene` callback](gui.md#paint).
   [`color`](#graphicscolor), [`frame_stats`](#graphicsframe_stats),
   [`time_library_calls`](#graphicstime_library_calls)
 - [Sprites](#sprites): [`load_sprite_sheet`](#graphicsload_sprite_sheet),
-  [`SpriteSheet`](#spritesheet), [`Sprite`](#sprite)
+  [`SpriteSheet`](#spritesheet), [`Sprite`](#sprite), [`new_texture`](#graphicsnew_texture),
+  [`Texture`](#texture)
 - [Animation](#animation): [`new_animation`](#graphicsnew_animation), [`Animation`](#animation-1)
 - [Particles](#particles): [settings](#particle-settings),
   [in a 3D view](#particles-in-a-3d-view), [`new_particles`](#graphicsnew_particles),
@@ -493,7 +494,7 @@ it on, and a game being played leaves it off. Calls are counted, and hooks timed
 ## Sprites
 
 A sprite is a rectangle of an image, to draw. Sprites come from sprite sheets: images divided into
-a grid of sprites the same size.
+a grid of sprites the same size; and from textures, images of pixels a game works out.
 
 ### `graphics.load_sprite_sheet`
 
@@ -562,6 +563,72 @@ sprite:flipped_y(): Sprite
 ```
 
 Returns a copy of the sprite mirrored top to bottom.
+
+### `graphics.new_texture`
+
+```lua
+wg.graphics.new_texture(width: number, height: number, pixels: buffer?): Texture
+```
+
+Returns a texture of `width` by `height` pixels the game worked out: `pixels` is a `buffer` of
+sRGB RGBA bytes, four to a pixel, row by row from the top, or `nil` for clear ones. It's sampled
+as a loaded image is, each texel sharp. A size that's empty or larger than the GPU takes, or
+fewer or more bytes than the pixels, is an error.
+
+A texture is made once and [written](#texturewrite) as often as the game likes, which costs far
+less than making one each frame: a minimap or fog of war is a texture of its own, written as what
+it shows changes. A minimap, a pixel to a cell, with the game's foes on it each frame:
+
+```lua
+local COLUMNS, ROWS = 64, 48
+local minimap = wg.graphics.new_texture(COLUMNS, ROWS)
+local sprite = minimap:sprite()
+-- The ground, worked out once, and what's written each frame: the ground with the foes on it.
+local ground = buffer.create(COLUMNS * ROWS * 4)
+local pixels = buffer.create(COLUMNS * ROWS * 4)
+
+function draw()
+    buffer.copy(pixels, 0, ground)
+    for _, foe in game.foes do
+        -- Bytes are little-endian, so 0xAABBGGRR writes red, green, blue and alpha in turn.
+        buffer.writeu32(pixels, (foe.row * COLUMNS + foe.column) * 4, 0xff3030ff)
+    end
+    minimap:write(pixels)
+    wg.graphics.draw_sprite(sprite, 8, 8, nil, COLUMNS * 2, ROWS * 2)
+end
+```
+
+Works while the game loads and in `update` and `gui`.
+
+### `Texture`
+
+#### `texture:size`
+
+```lua
+texture:size(): (number, number)
+```
+
+Returns its width and height in pixels.
+
+#### `texture:sprite`
+
+```lua
+texture:sprite(): Sprite
+```
+
+Returns a sprite of all of it, which shows what was last written to it.
+
+#### `texture:write`
+
+```lua
+texture:write(pixels: buffer)
+```
+
+Writes `pixels`, as many bytes as it has pixels, four to each, over all of it, as
+[`new_texture`](#graphicsnew_texture) takes them. Each frame shows what was written last before
+it: the texture keeps the pixels until the frame is drawn, so writing it several times a frame
+costs a copy of the pixels each time and uploads only the last. [`ui:sprite`](gui.md#uisprite)
+shows it as written too. Works at any time.
 
 ## Animation
 

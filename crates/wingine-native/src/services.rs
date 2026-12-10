@@ -71,6 +71,20 @@ impl Context {
             .ok_or_else(Error::from_engine)
     }
 
+    /// Writes `rgba`, sRGB RGBA bytes row by row from the top, over the pixels of the whole
+    /// texture `sprite` was cut from, so an image a library works out again and again, such as a
+    /// minimap, is made once with [`create_sprite`](Self::create_sprite) and written each time.
+    /// Every handle to the texture, scripts' among them, shows them from the next frame
+    /// rendered, which shows only what was written last before it. Fails unless there are four
+    /// bytes for each of the texture's pixels.
+    pub fn write_sprite(&mut self, sprite: &Sprite, rgba: &[u8]) -> Result<()> {
+        // SAFETY: lent for as long as `self` is, the sprite is alive, and the pixels are valid
+        // for the call.
+        check(unsafe {
+            (host().write_sprite)(self.raw, sprite.as_ptr(), rgba.as_ptr(), rgba.len())
+        })
+    }
+
     /// Creates a mesh of `vertices` and `indices` into them, three for each triangle,
     /// counter-clockwise seen from the side it faces, which is the only side that shows. Fails if
     /// the indices aren't three for each triangle or reach past the vertices.

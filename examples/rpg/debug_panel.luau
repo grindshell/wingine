@@ -1,5 +1,6 @@
--- Tools for trying the game out, which F1 shows and hides: a window of where the player is, their
--- hit points and coins, the quest's stage, their items and the color they're drawn in, and a bar
+-- Tools for trying the game out, which F1 shows and hides: a window of where the player is, with
+-- a map of the level and who's on it (`minimap.luau`), their hit points and coins, the quest's
+-- stage, their items and the color they're drawn in, and a bar
 -- along the bottom of the canvas for jumping between maps, by its buttons or by Ctrl and the map's
 -- number. They're laid out with egui, in the game's `gui`, over the game at the window's own
 -- resolution. The bar is placed by the canvas's pixels (`ui:to_points`), so it keeps to the
@@ -10,12 +11,17 @@ local battle = require("./battle")
 local conf = require("./conf")
 local dialogue = require("./dialogue")
 local items = require("./items")
+local minimap = require("./minimap")
 local story = require("./story")
+local world = require("./world")
 
 local debug_panel = {}
 
 -- How tall the bar along the bottom of the canvas is, in canvas pixels.
 debug_panel.BAR = 24
+
+-- How many points across each of the map's cells is.
+local MAP_SCALE = 2
 
 -- The keys that jump to each map with Ctrl, in the order the maps are listed, named as the game
 -- names keys everywhere else: by where they are.
@@ -71,12 +77,14 @@ end
 local function window(ui: Ui)
     ui:window({ title = "Debug", x = 12, y = 12, resizable = false }, function(ui)
         local player = rpg.player
-        local level = rpg.level :: { title: string }
+        local level = rpg.level :: world.Level
         ui:horizontal(function(ui)
             ui:sprite(player.sprite, player.tint, 32, 32)
             local column, row = player.mover:tile()
             ui:label(`{level.title}, at {column}, {row}`)
         end)
+        local map, columns, rows = minimap.draw(level, player)
+        ui:sprite(map, nil, columns * MAP_SCALE, rows * MAP_SCALE)
         ui:separator()
 
         ui:hover("Up to the most the player's gear allows.", function(ui)
