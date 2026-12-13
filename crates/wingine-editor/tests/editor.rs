@@ -2952,6 +2952,39 @@ fn double_clicking_a_script_opens_it_to_edit_and_save() {
 }
 
 #[test]
+fn scripts_edited_from_outside_keep_the_cursor_with_its_text() {
+    let mut simulation = editor(Some(copy_of("pong", "script-edited-outside")));
+    simulation
+        .game_mut()
+        .scripts_mut()
+        .set_program(Some("no-such-luau-lsp".into()));
+    simulation.game_mut().open_script("main.luau").unwrap();
+    simulation.run_frames(3);
+    simulation.game_mut().scripts_mut().go_to(2);
+    simulation.run_frames(2);
+    simulation.type_text("A");
+    simulation.run_frames(2);
+    assert!(script_text(&simulation).starts_with("--A Pong"));
+
+    // Text put in before the cursor, and replaced after it, as a tool would, leaves the
+    // person's unsaved typing in place and the cursor beside it.
+    let scripts = simulation.game_mut().scripts_mut();
+    assert!(scripts.edit("main.luau", 0..0, "XY"));
+    assert!(scripts.edit("main.luau", 6..10, "Ping"));
+    assert!(!scripts.edit("nowhere.luau", 0..0, "lost"));
+    assert_eq!(scripts.cursor(), 5);
+    simulation.run_frames(2);
+    simulation.type_text("B");
+    simulation.run_frames(2);
+    assert!(
+        script_text(&simulation).starts_with("XY--AB Ping against"),
+        "{}",
+        &script_text(&simulation)[..30]
+    );
+    assert!(simulation.game().scripts().script().unwrap().is_dirty());
+}
+
+#[test]
 fn without_luau_lsp_scripts_are_edited_unchecked() {
     let mut simulation = editor(Some(copy_of("pong", "script-unchecked")));
     simulation

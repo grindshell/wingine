@@ -253,6 +253,33 @@ impl ScriptEditor {
         self.close_popups();
     }
 
+    /// Replaces the characters `range` of the open script at `path` with `text`, as though they'd
+    /// been typed: the script then has unsaved changes, and its cursor and selection keep their
+    /// places in the text around the edit. A range past the end of the text stops at its end.
+    /// Returns whether the script is open, and so was edited.
+    ///
+    /// This is how a tool works on a script beside the person editing it, without saving their
+    /// changes or losing its own.
+    pub fn edit(&mut self, path: &str, range: Range<usize>, text: &str) -> bool {
+        let Some(index) = self.scripts.iter().position(|script| script.path == path) else {
+            return false;
+        };
+        let script = &mut self.scripts[index];
+        let length = script.text.chars().count();
+        let start = range.start.min(length);
+        let range = start..range.end.clamp(start, length);
+        replace(&mut script.text, range.clone(), text);
+        script.changed();
+        let inserted = text.chars().count();
+        script.edits.push((range.clone(), inserted));
+        if index == self.current {
+            self.cursor = moved(self.cursor, &range, inserted);
+            // What they offer was worked out from the text before.
+            self.close_popups();
+        }
+        true
+    }
+
     /// Reads scripts again whose files have changed, unless they have changes of their own.
     pub fn rescan(&mut self) {
         let Some(folder) = &self.folder else { return };
@@ -674,6 +701,24 @@ impl ScriptEditor {
             ..
         } = self;
         let id = ui.make_persistent_id(("script", &script.path));
+        if !script.edits.is_empty() {
+            let edits = std::mem::take(&mut script.edits);
+            if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), id)
+                && let Some(range) = state.cursor.char_range()
+            {
+                let shift = |cursor: CCursor| {
+                    let index = edits
+                        .iter()
+                        .fold(cursor.index.0, |index, (range, inserted)| {
+                            moved(index, range, *inserted)
+                        });
+                    CCursor::new(index)
+                };
+                let range = CCursorRange::two(shift(range.secondary), shift(range.primary));
+                state.cursor.set_char_range(Some(range));
+                state.store(ui.ctx(), id);
+            }
+        }
         let font = egui::TextStyle::Monospace.resolve(ui.style());
         let focused = ui.memory(|memory| memory.has_focus(id));
         let popups_open = completion.is_some() || signature.is_some();
@@ -1537,6 +1582,19 @@ fn byte_of(text: &str, index: usize) -> usize {
         .map_or(text.len(), |(byte, _)| byte)
 }
 
+/// Where character `index` of a text is once its characters `range` are replaced by `inserted`
+/// others: where it was if it's before them, or at their start, which inserting at it leaves it
+/// before; after the new ones if it was in or after the old.
+fn moved(index: usize, range: &Range<usize>, inserted: usize) -> usize {
+    if index <= range.start {
+        index
+    } else if index >= range.end {
+        index - range.len() + inserted
+    } else {
+        range.start + inserted
+    }
+}
+
 /// Replaces the characters `range` of `text` with `with`, returning the character after it.
 fn replace(text: &mut String, range: Range<usize>, with: &str) -> usize {
     let start = byte_of(text, range.start);
@@ -1618,6 +1676,20 @@ fn unindent(text: &mut String, selection: Range<usize>) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cursors_keep_their_places_in_text_edited_around_them() {
+        // "abcdef" with "cd" replaced by "XYZ" is "abXYZef".
+        let range = 2..4;
+        assert_eq!(moved(1, &range, 3), 1, "before");
+        assert_eq!(moved(2, &range, 3), 2, "at the start");
+        assert_eq!(moved(3, &range, 3), 5, "inside, to after the new text");
+        assert_eq!(moved(4, &range, 3), 5, "at the end");
+        assert_eq!(moved(6, &range, 3), 7, "after");
+        // Inserting at the cursor leaves it before what's inserted.
+        assert_eq!(moved(2, &(2..2), 3), 2);
+        assert_eq!(moved(3, &(2..2), 3), 6);
+    }
 
     #[test]
     fn enter_indents_after_lines_that_open_blocks() {

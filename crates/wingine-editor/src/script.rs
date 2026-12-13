@@ -1,7 +1,7 @@
 //! A script open in the Script screen: its text as the editor has it, what's on disk, and what
 //! the language server has found wrong with it.
 
-use std::{fs, io, path::Path, time::SystemTime};
+use std::{fs, io, ops::Range, path::Path, time::SystemTime};
 
 use crate::lsp::{self, Diagnostic};
 
@@ -23,6 +23,10 @@ pub struct Script {
     pub synced: Option<i64>,
     /// What the language server found wrong with it, last it said.
     pub diagnostics: Vec<Diagnostic>,
+    /// The edits made to it from outside the editor since it was last shown, oldest first: the
+    /// characters each replaced, and how many it put in their place. Its cursor moves with the
+    /// text around them when it's next shown.
+    pub(crate) edits: Vec<(Range<usize>, usize)>,
 }
 
 impl Script {
@@ -40,6 +44,7 @@ impl Script {
             version: 1,
             synced: None,
             diagnostics: Vec::new(),
+            edits: Vec::new(),
         })
     }
 
