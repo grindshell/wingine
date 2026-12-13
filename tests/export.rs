@@ -1,5 +1,6 @@
 //! Tests for exporting games to ship, end to end: `wingine export`, then the exported executable
-//! started with nothing, as a player double-clicking it starts it, run headlessly by a script.
+//! started with nothing, as a player double-clicking it starts it, run headlessly by a script;
+//! and what the executable takes before a game's arguments, as `--log`.
 
 use std::{
     fs,
@@ -58,7 +59,14 @@ fn play(folder: &Path) -> Image {
 
 /// Runs `command` from `folder`, running a script that takes a screenshot after a few frames, and
 /// returns the screenshot.
-fn play_with(folder: &Path, mut command: Command) -> Image {
+fn play_with(folder: &Path, command: Command) -> Image {
+    run_with(folder, command);
+    Image::load_png(folder.join("check/shot.png")).unwrap()
+}
+
+/// Runs `command` from `folder`, as `play_with` does, and returns what it printed to standard
+/// error.
+fn run_with(folder: &Path, mut command: Command) -> String {
     let script = folder.join("check/play.txt");
     fs::create_dir_all(script.parent().unwrap()).unwrap();
     fs::write(&script, "wait 3\nscreenshot shot.png\n").unwrap();
@@ -71,7 +79,7 @@ fn play_with(folder: &Path, mut command: Command) -> Image {
     let printed = String::from_utf8_lossy(&output.stdout).into_owned()
         + &String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{printed}");
-    Image::load_png(folder.join("check/shot.png")).unwrap()
+    String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
 #[test]
@@ -136,6 +144,54 @@ fn games_get_the_words_after_their_commands_double_dash() {
         play(&folder).pixel(10, 10),
         [0x33, 0x66, 0x99, 0xff],
         "and none, by a double-click"
+    );
+}
+
+#[test]
+fn what_a_game_prints_goes_to_the_file_log_names() {
+    let folder = folder(
+        "logged",
+        &[
+            ("conf.luau", CONF),
+            (
+                "main.luau",
+                "local wg = require('@wingine')
+                print('loaded', wg.arguments()[1], nil)
+                local said = false
+                function update()
+                    if not said then
+                        said = true
+                        print('updated')
+                    end
+                end",
+            ),
+        ],
+    );
+    let log = folder.join("logs/runs/played.log");
+    let mut run = Command::new(env!("CARGO_BIN_EXE_wingine"));
+    run.arg("--log")
+        .arg(&log)
+        .arg(folder.join("source"))
+        .args(["--", "first"]);
+    let printed = run_with(&folder, run);
+    assert_eq!(
+        fs::read_to_string(&log).unwrap(),
+        "loaded\tfirst\tnil\nupdated\n",
+        "made with its folders, untagged"
+    );
+    assert!(!printed.contains("loaded"), "{printed}");
+
+    // Afresh each run, and by an exported game started from a command.
+    export(&folder);
+    let executable = folder
+        .join("shipped")
+        .join(format!("tiny{}", std::env::consts::EXE_SUFFIX));
+    let mut shipped = Command::new(&executable);
+    shipped.arg("--log").arg(&log).args(["--", "second"]);
+    run_with(&folder, shipped);
+    assert_eq!(
+        fs::read_to_string(&log).unwrap(),
+        "loaded\tsecond\tnil\nupdated\n"
     );
 }
 

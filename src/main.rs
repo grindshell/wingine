@@ -2,15 +2,18 @@
 //! exports it to ship:
 //!
 //! ```text
-//! wingine [--watch] path/to/game [-- arguments...]
-//! wingine test [--update] [--ignored] path/to/game [filter] [-- arguments...]
+//! wingine [--log path/to/file] [--watch] path/to/game [-- arguments...]
+//! wingine [--log path/to/file] test [--update] [--ignored] path/to/game [filter] [-- arguments...]
 //! wingine export path/to/game path/to/out
 //! wingine bake path/to/song.song.luau path/to/out.wav [section]
 //! wingine definitions [--check] path/to/game path/to/out
-//! wingine [-- arguments...]
+//! wingine [--log path/to/file] [-- arguments...]
 //! ```
 //!
-//! With `--watch`, the game reloads whenever a file in its folder changes. `test` runs the tests
+//! With `--log`, what scripts and native libraries print goes to that file instead, a line each
+//! as printed, without the tag standard error gives it: made afresh, with the folders it's in, and
+//! each line written as it's printed. The engine's warnings and errors still go to standard
+//! error. With `--watch`, the game reloads whenever a file in its folder changes. `test` runs the tests
 //! in its `*.test.luau` files, or those whose files and names contain `filter`; with `--update`,
 //! it saves screenshots that don't match as their references, and with `--ignored`, it runs only
 //! the tests declared `ignored`, which it otherwise leaves out. `export` makes a folder to
@@ -23,18 +26,28 @@
 //! `runtime` module for what the folder holds, `runtime::testing` for tests, `runtime::export`
 //! for exports, and `music` for songs.
 
-use std::{ffi::OsString, fs, path::Path, process::ExitCode};
+use std::{
+    ffi::OsString,
+    fs::{self, File},
+    io::{LineWriter, Write},
+    path::Path,
+    process::ExitCode,
+    sync::Mutex,
+};
 
 use wingine::{
     music::Song,
     runtime::{self, testing},
 };
 
-const USAGE: &str = "usage: wingine [--watch] <game folder> [-- arguments...]
-       wingine test [--update] [--ignored] <game folder> [filter] [-- arguments...]
+const USAGE: &str = "usage: wingine [--log <file>] [--watch] <game folder> [-- arguments...]
+       wingine [--log <file>] test [--update] [--ignored] <game folder> [filter] [-- arguments...]
        wingine export <game folder> <out folder>
        wingine bake <song file> <out wav> [section]
        wingine definitions [--check] <game folder> <out folder>";
+
+/// The file `--log` named, which what scripts and native libraries print goes to, if it named one.
+static PRINTS: Mutex<Option<LineWriter<File>>> = Mutex::new(None);
 
 /// Frames a second songs bake at.
 const BAKE_RATE: u32 = 48_000;
@@ -49,6 +62,16 @@ fn main() -> ExitCode {
     let (args, arguments) = match args.iter().position(|arg| arg == "--") {
         Some(at) => (&args[..at], Some(game_arguments(&args[at + 1..]))),
         None => (&args[..], None),
+    };
+    let args = match args {
+        [flag, file, rest @ ..] if flag == "--log" => {
+            if let Err(err) = log_to(Path::new(file)) {
+                eprintln!("error: can't log to {}: {err}", Path::new(file).display());
+                return ExitCode::FAILURE;
+            }
+            rest
+        }
+        _ => args,
     };
     let result = match (args, arguments) {
         // As a game shipped to players starts, by double-clicking it.
@@ -76,7 +99,7 @@ fn main() -> ExitCode {
         ([flag, folder], arguments) if flag == "--watch" => {
             runtime::run_watching(folder, arguments.unwrap_or_default())
         }
-        ([folder], arguments) if folder != "--watch" => {
+        ([folder], arguments) if folder != "--watch" && folder != "--log" => {
             runtime::run(folder, arguments.unwrap_or_default())
         }
         _ => {
@@ -257,8 +280,25 @@ fn test(mut args: &[OsString], arguments: Vec<String>) -> ExitCode {
     }
 }
 
+/// Sends what scripts and native libraries print to the file at `path` from now on, made
+/// afresh, with the folders it's in.
+fn log_to(path: &Path) -> std::io::Result<()> {
+    if let Some(folder) = path
+        .parent()
+        .filter(|folder| !folder.as_os_str().is_empty())
+    {
+        fs::create_dir_all(folder)?;
+    }
+    let file = File::create(path)?;
+    *PRINTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(LineWriter::new(file));
+    Ok(())
+}
+
 /// Logs to standard error: whatever scripts and native libraries print, the engine's warnings,
-/// and errors from anywhere.
+/// and errors from anywhere. What scripts and native libraries print goes to the file `--log`
+/// named instead, if it named one, untagged; should writing it fail, to standard error after all.
 struct Logger;
 
 impl log::Log for Logger {
@@ -275,10 +315,33 @@ impl log::Log for Logger {
     }
 
     fn log(&self, record: &log::Record) {
-        if self.enabled(record.metadata()) {
-            eprintln!("[{} {}] {}", record.level(), record.target(), record.args());
+        if !self.enabled(record.metadata()) {
+            return;
         }
+        let target = record.target();
+        if record.level() == log::Level::Info && (target == "lua" || target == "native") {
+            let mut prints = PRINTS
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(file) = prints.as_mut() {
+                if writeln!(file, "{}", record.args()).is_ok() {
+                    return;
+                }
+                // Once it fails, everything goes to standard error, as without the file.
+                *prints = None;
+                eprintln!("[WARN wingine] the log file can't be written: printing here instead");
+            }
+        }
+        eprintln!("[{} {}] {}", record.level(), target, record.args());
     }
 
-    fn flush(&self) {}
+    fn flush(&self) {
+        if let Some(file) = PRINTS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_mut()
+        {
+            let _ = file.flush();
+        }
+    }
 }

@@ -133,6 +133,25 @@ print("score", 1200, nil)
 Native libraries log with the tag `native`, and the engine logs its warnings and errors with tags
 starting `wingine`, such as when a sound can't play because too many are playing at once.
 
+**`--log`** before the game's folder sends what the game prints to a file instead, to read once
+it's over, such as a log of a play test the game writes as it goes:
+
+```bash
+wingine --log logs/play.log path/to/game
+```
+
+```text
+score	1200	nil
+```
+
+Each line is what `print` and native libraries print, as it was printed, without the tag. The file
+is made afresh each run, and the folders it's in, and each line is written as it's printed, so a
+game that stops partway leaves what it printed till then. The engine's warnings and errors, and
+the game's errors, still show in the terminal. It works with `--watch` and
+[`wingine test`](#testing-a-game-in-luau) too (`wingine --log tests.log test path/to/game`), and
+an [exported game](#shipping-a-game) started from a command takes it as well, before its `--`:
+`my-game --log play.log`, which, on Windows, is the only way to see what one prints.
+
 **An error while the game loads**, at the top level of `main.luau` or in a module it requires,
 closes the window, prints the error with the script's file and line, and ends the program with a
 failing exit code:
@@ -524,7 +543,8 @@ the words after its `--`, as [`wingine` does](#handing-a-game-arguments):
 `my-game -- urban 7`. Players see any error loading the game in its window rather than in a
 console, which they don't have: one in `main.luau`, or in `conf.luau`, shown in a window with the
 default settings. On Windows the exported executable opens no console window behind the game,
-and prints nothing; the `wingine` you run in a terminal still does. And if the game has an
+and prints nothing, unless it's started with [`--log`](#errors-and-output); the `wingine` you run
+in a terminal still does. And if the game has an
 [`icon`](project-structure.md#icon), the exported executable shows it in Explorer and in
 shortcuts to it, as its window does.
 

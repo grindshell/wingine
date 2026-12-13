@@ -405,7 +405,9 @@ references in their own right.
   load in a window and once a run in tests, since asking the file system each time was a third of
   a large game's load. `require.rs` is the web's, over the page's files.
 - `src/main.rs`: the `wingine` executable: run a game, `--watch`, `test`, `export`, `bake`, `definitions`, and
-  with no arguments, the `game` folder beside it.
+  with no arguments, the `game` folder beside it. Its `Logger` writes to standard error, but for
+  what scripts and native libraries print, which `--log` sends to a file, untagged, a line at a
+  time (`PRINTS`).
 
 ### Web
 

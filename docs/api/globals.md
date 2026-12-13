@@ -168,6 +168,9 @@ tagged `lua`:
 [INFO lua] score	1200	nil
 ```
 
+Run with [`--log`](../running-games.md#errors-and-output), the line goes to the file it names
+instead, untagged.
+
 ### `require`
 
 ```lua
