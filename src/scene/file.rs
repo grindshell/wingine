@@ -676,6 +676,10 @@ pub struct CellDef {
 pub struct MeshDef {
     pub shape: Shape,
     pub sprite: Option<CellDef>,
+    /// How many world units apart its sprite repeats across each face, above 0, whatever its
+    /// size and scale ([`Canvas3d::set_tile`](crate::graphics::Canvas3d::set_tile)); or `None`
+    /// for once across each face.
+    pub tile: Option<f32>,
     pub tint: Color,
     /// Whether it shades what's behind it from lights with shadows.
     pub casts_shadow: bool,
@@ -1999,9 +2003,14 @@ fn read_kind(
             } else {
                 None
             };
+            let tile = match fields.take("tile") {
+                Some(tile) => Some(positive(finite(tile, "tile")?, "tile")?),
+                None => None,
+            };
             KindDef::Mesh(MeshDef {
                 shape,
                 sprite,
+                tile,
                 tint: optional_color(fields, "tint")?,
                 casts_shadow: optional_boolean(fields, "casts_shadow", true)?,
                 glow: glow(fields)?,
@@ -3172,6 +3181,9 @@ pub(super) fn node_fields(node: &NodeDef) -> BTreeMap<String, Value> {
                 set("sheet", string(&sprite.sheet));
                 set("cell", cell_value(sprite.cell));
             }
+            if let Some(tile) = mesh.tile {
+                set("tile", number(tile));
+            }
             set("tint", hex(mesh.tint));
             set("casts_shadow", Value::Bool(mesh.casts_shadow));
             set("glow", hex(mesh.glow));
@@ -4214,7 +4226,7 @@ mod tests {
                     {
                         name = "stack", kind = "node", x = 1, z = -2, yaw = 0.5,
                         children = {
-                            { name = "crate", kind = "mesh", shape = "cuboid", y = 0.5, sheet = "tiles", cell = { 2, 3 } },
+                            { name = "crate", kind = "mesh", shape = "cuboid", y = 0.5, sheet = "tiles", cell = { 2, 3 }, tile = 0.5 },
                             { name = "ball", kind = "mesh", shape = "sphere", radius = 0.25, y = 1.25 },
                         },
                     },
@@ -4336,6 +4348,7 @@ mod tests {
             KindDef::Mesh(MeshDef {
                 shape: Shape::Plane([8.0, 6.0]),
                 sprite: None,
+                tile: None,
                 tint: Color::rgb8(0x40, 0x40, 0x40),
                 casts_shadow: false,
                 glow: Color::BLACK,
@@ -4363,6 +4376,8 @@ mod tests {
                     sheet: "tiles".into(),
                     cell: [2, 3],
                 }),
+                // Its sprite repeats every half a world unit.
+                tile: Some(0.5),
                 tint: Color::WHITE,
                 casts_shadow: true,
                 glow: Color::BLACK,
@@ -4546,6 +4561,41 @@ mod tests {
                 "a mesh node with a sprite has a `sheet`",
             ),
             (
+                view(
+                    "{ name = 'box', kind = 'mesh', shape = 'cuboid', tile = 0 }",
+                    camera,
+                ),
+                "node `view/box`: `tile` must be above 0, not 0",
+            ),
+            (
+                view(
+                    "{ name = 'box', kind = 'mesh', shape = 'cuboid', tile = -2 }",
+                    camera,
+                ),
+                "`tile` must be above 0, not -2",
+            ),
+            (
+                view(
+                    "{ name = 'box', kind = 'mesh', shape = 'cuboid', tile = 1/0 }",
+                    camera,
+                ),
+                "tile` must be a finite number, not inf",
+            ),
+            (
+                view(
+                    "{ name = 'box', kind = 'mesh', shape = 'cuboid', tile = 'brick' }",
+                    camera,
+                ),
+                "`tile` must be a number, not a string",
+            ),
+            (
+                view(
+                    "{ name = 'barrel', kind = 'model', model = 'barrel.glb', tile = 2 }",
+                    camera,
+                ),
+                "a model node has no field `tile`",
+            ),
+            (
                 view("{ name = 'barrel', kind = 'model' }", camera),
                 "a model node has a `model`, the path of a model file",
             ),
@@ -4603,6 +4653,22 @@ mod tests {
             .overridden(&change("rotation", 1.0), &scene.sheets, None)
             .unwrap_err();
         assert!(err.contains("has no `rotation`"), "{err}");
+        // Its sprite's tile, which it has none of, and which overrides check as files do.
+        let tiled = box_
+            .overridden(&change("tile", 2.5), &scene.sheets, None)
+            .unwrap();
+        assert!(matches!(
+            tiled.kind,
+            KindDef::Mesh(MeshDef {
+                tile: Some(2.5),
+                ..
+            })
+        ));
+        assert_eq!(tiled.placement3, box_.placement3);
+        let err = tiled
+            .overridden(&change("tile", -1.0), &scene.sheets, None)
+            .unwrap_err();
+        assert!(err.contains("`tile` must be above 0, not -1"), "{err}");
         // A plain node a file places in 2D takes a 3D field.
         let group = NodeDef::new("group", KindDef::Node);
         let turned = group

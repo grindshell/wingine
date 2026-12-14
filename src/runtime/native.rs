@@ -1951,11 +1951,12 @@ mod host {
         let Some(mut view) = canvas.open_view() else {
             return no_view(function);
         };
-        // Whatever the script drew last in the view, a library's meshes are opaque, and glow
-        // and cast shadows only as it says: a run at a time, since the ABI's draws have no glow
-        // of their own.
+        // Whatever the script drew last in the view, a library's meshes are opaque, show their
+        // sprites as their corners say, and glow and cast shadows only as it says: a run at a
+        // time, since the ABI's draws have no glow of their own.
         view.set_casts_shadow(options.casts_shadow);
         view.set_blend(None);
+        view.set_tile(0.0);
         view.set_glow(color(options.glow));
         let draws = draws
             .iter()

@@ -17,6 +17,7 @@ var mesh_sampler: sampler;
 
 struct VertexIn {
     @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
     @location(3) color: vec4<f32>,
 }
@@ -28,6 +29,7 @@ struct InstanceIn {
     @location(7) model_translation: vec3<f32>,
     @location(11) uv_bounds: vec4<f32>,
     @location(12) tint: vec4<f32>,
+    @location(15) tile: f32,
 }
 
 // The joints of the skinned meshes a frame draws bent by a pose, three rows each, as `mesh.wgsl`
@@ -55,10 +57,49 @@ struct PosedInstanceIn {
 
 struct VertexOut {
     @builtin(position) clip_position: vec4<f32>,
+    // As `mesh.wgsl` has them: where on its texture it is, or on a tiled mesh, where on its
+    // sprite, in tiles; the sprite's texture coordinates; and 1 if it's tiled, or 0.
     @location(0) uv: vec2<f32>,
+    @location(3) @interpolate(flat) bounds: vec4<f32>,
+    @location(4) @interpolate(flat) tiled: u32,
     @location(1) alpha: f32,
     // Into a sun's map, how far along its light the corner is, which `fs_sun` writes.
     @location(2) depth: f32,
+}
+
+// `v` made of length 1, or nothing for nothing.
+fn unit(v: vec3<f32>) -> vec3<f32> {
+    let length_squared = dot(v, v);
+    return select(vec3<f32>(0.0), v * inverseSqrt(length_squared), length_squared > 0.0);
+}
+
+// Where a corner of a tiled mesh is on its sprite, in tiles, as `mesh.wgsl`'s `tiled_uv` has
+// it: change them together.
+fn tiled_uv(
+    world: vec3<f32>,
+    normal: vec3<f32>,
+    x: vec3<f32>,
+    y: vec3<f32>,
+    z: vec3<f32>,
+    tile: f32,
+) -> vec2<f32> {
+    let along = vec3<f32>(dot(world, unit(x)), dot(world, unit(y)), dot(world, unit(z)));
+    let size = abs(normal);
+    var uv: vec2<f32>;
+    if size.x >= size.y && size.x >= size.z {
+        uv = vec2<f32>(select(along.z, -along.z, normal.x > 0.0), -along.y);
+    } else if size.y >= size.z {
+        uv = vec2<f32>(along.x, select(-along.z, along.z, normal.y > 0.0));
+    } else {
+        uv = vec2<f32>(select(-along.x, along.x, normal.z > 0.0), -along.y);
+    }
+    return uv / tile;
+}
+
+// Where on its texture a pixel is, as `mesh.wgsl`'s `texture_uv` has it.
+fn texture_uv(in: VertexOut) -> vec2<f32> {
+    let wrapped = mix(in.bounds.xy, in.bounds.zw, fract(in.uv));
+    return select(in.uv, wrapped, in.tiled != 0u);
 }
 
 fn placed(vertex: VertexIn, instance: InstanceIn) -> VertexOut {
@@ -68,6 +109,19 @@ fn placed(vertex: VertexIn, instance: InstanceIn) -> VertexOut {
     var out: VertexOut;
     out.clip_position = map.light_proj * vec4<f32>(world, 1.0);
     out.uv = mix(instance.uv_bounds.xy, instance.uv_bounds.zw, vertex.uv);
+    out.bounds = instance.uv_bounds;
+    out.tiled = 0u;
+    if instance.tile > 0.0 {
+        out.uv = tiled_uv(
+            world,
+            vertex.normal,
+            instance.model_x,
+            instance.model_y,
+            instance.model_z,
+            instance.tile,
+        );
+        out.tiled = 1u;
+    }
     out.alpha = vertex.color.a * instance.tint.a;
     out.depth = 0.0;
     return out;
@@ -115,6 +169,8 @@ fn posed(vertex: PosedVertexIn, instance: PosedInstanceIn) -> VertexOut {
     var out: VertexOut;
     out.clip_position = map.light_proj * vec4<f32>(world, 1.0);
     out.uv = mix(instance.uv_bounds.xy, instance.uv_bounds.zw, vertex.uv);
+    out.bounds = instance.uv_bounds;
+    out.tiled = 0u;
     out.alpha = vertex.color.a * instance.tint.a;
     out.depth = 0.0;
     return out;
@@ -134,7 +190,7 @@ fn vs_posed_sun(vertex: PosedVertexIn, instance: PosedInstanceIn) -> VertexOut {
 // no shadow either.
 @fragment
 fn fs_main(in: VertexOut) {
-    if textureSample(mesh_texture, mesh_sampler, in.uv).a * in.alpha < 0.5 {
+    if textureSample(mesh_texture, mesh_sampler, texture_uv(in)).a * in.alpha < 0.5 {
         discard;
     }
 }
@@ -143,7 +199,7 @@ fn fs_main(in: VertexOut) {
 // its far side is where it ends, which is as far as the map is cleared to, so it's drawn over.
 @fragment
 fn fs_sun(in: VertexOut) -> @builtin(frag_depth) f32 {
-    if textureSample(mesh_texture, mesh_sampler, in.uv).a * in.alpha < 0.5 {
+    if textureSample(mesh_texture, mesh_sampler, texture_uv(in)).a * in.alpha < 0.5 {
         discard;
     }
     return clamp(in.depth, 0.0, 1.0);

@@ -108,6 +108,9 @@ struct InstanceIn {
     @location(13) emission: vec4<f32>,
     // How much of its own colors it shows whatever lights it, sRGB, from bytes.
     @location(14) glow: vec4<f32>,
+    // How many world units apart its sprite repeats across each face, or 0 for once across it,
+    // as its corners say.
+    @location(15) tile: f32,
 }
 
 // The joints of the skinned meshes a frame draws bent by a pose, three rows each: what takes a
@@ -143,7 +146,13 @@ struct PosedInstanceIn {
 
 struct VertexOut {
     @builtin(position) clip_position: vec4<f32>,
+    // Where on its texture it is; or on a tiled mesh, where on its sprite, in tiles from the
+    // world's origin, which `texture_uv` wraps into the sprite's bounds.
     @location(0) uv: vec2<f32>,
+    // The sprite's texture coordinates, its top-left's then its bottom-right's, and 1 if it's
+    // tiled, or 0.
+    @location(6) @interpolate(flat) bounds: vec4<f32>,
+    @location(7) @interpolate(flat) tiled: u32,
     // Linear.
     @location(1) color: vec4<f32>,
     // Linear, both: what it gives off, and how much of its own colors it shows, whatever lights it.
@@ -164,6 +173,48 @@ fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
     return select(high, low, c <= vec3<f32>(0.04045));
 }
 
+// `v` made of length 1, or nothing for nothing.
+fn unit(v: vec3<f32>) -> vec3<f32> {
+    let length_squared = dot(v, v);
+    return select(vec3<f32>(0.0), v * inverseSqrt(length_squared), length_squared > 0.0);
+}
+
+// Where a corner of a tiled mesh is on its sprite, in tiles `tile` world units across: where it
+// is in the world, `world`, measured along the mesh's own axes, `x`, `y` and `z` as its transform
+// has them, from the world's origin, so blocks side by side, turned the same way, show their
+// sprites with no seam between, and a turned block's sprite turns with it. It's measured across
+// the axis its normal as modelled, `normal`, is nearest, and laid as a cuboid's sides show a
+// sprite: upright on a side, seen from outside, and on the top and bottom with its top toward
+// `-z`. `shadow.wgsl` has the same: change them together.
+fn tiled_uv(
+    world: vec3<f32>,
+    normal: vec3<f32>,
+    x: vec3<f32>,
+    y: vec3<f32>,
+    z: vec3<f32>,
+    tile: f32,
+) -> vec2<f32> {
+    let along = vec3<f32>(dot(world, unit(x)), dot(world, unit(y)), dot(world, unit(z)));
+    let size = abs(normal);
+    var uv: vec2<f32>;
+    if size.x >= size.y && size.x >= size.z {
+        uv = vec2<f32>(select(along.z, -along.z, normal.x > 0.0), -along.y);
+    } else if size.y >= size.z {
+        uv = vec2<f32>(along.x, select(-along.z, along.z, normal.y > 0.0));
+    } else {
+        uv = vec2<f32>(select(-along.x, along.x, normal.z > 0.0), -along.y);
+    }
+    return uv / tile;
+}
+
+// Where on its texture a pixel shows: where its corners say, or on a tiled mesh, the place in
+// its sprite's bounds that it's at in its tile. Chosen rather than branched to, so the texture is
+// sampled in uniform control flow, as it must be.
+fn texture_uv(in: VertexOut) -> vec2<f32> {
+    let wrapped = mix(in.bounds.xy, in.bounds.zw, fract(in.uv));
+    return select(in.uv, wrapped, in.tiled != 0u);
+}
+
 @vertex
 fn vs_main(vertex: VertexIn, instance: InstanceIn) -> VertexOut {
     let p = vertex.position;
@@ -173,6 +224,19 @@ fn vs_main(vertex: VertexIn, instance: InstanceIn) -> VertexOut {
     var out: VertexOut;
     out.clip_position = view.view_proj * vec4<f32>(world, 1.0);
     out.uv = mix(instance.uv_bounds.xy, instance.uv_bounds.zw, vertex.uv);
+    out.bounds = instance.uv_bounds;
+    out.tiled = 0u;
+    if instance.tile > 0.0 {
+        out.uv = tiled_uv(
+            world,
+            n,
+            instance.model_x,
+            instance.model_y,
+            instance.model_z,
+            instance.tile,
+        );
+        out.tiled = 1u;
+    }
     out.color = vec4<f32>(
         srgb_to_linear(vertex.color.rgb) * srgb_to_linear(instance.tint.rgb),
         vertex.color.a * instance.tint.a,
@@ -223,7 +287,10 @@ fn vs_posed(vertex: PosedVertexIn, instance: PosedInstanceIn) -> VertexOut {
     let mirrored = dot(instance.model_x, normal_x) < 0.0;
     var out: VertexOut;
     out.clip_position = view.view_proj * vec4<f32>(world, 1.0);
+    // A posed mesh never tiles.
     out.uv = mix(instance.uv_bounds.xy, instance.uv_bounds.zw, vertex.uv);
+    out.bounds = instance.uv_bounds;
+    out.tiled = 0u;
     out.color = vec4<f32>(
         srgb_to_linear(vertex.color.rgb) * srgb_to_linear(instance.tint.rgb),
         vertex.color.a * instance.tint.a,
@@ -300,9 +367,10 @@ fn sun_lit(world: vec3<f32>, normal: vec3<f32>) -> f32 {
 
 @fragment
 fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
-    let color = textureSample(mesh_texture, mesh_sampler, in.uv) * in.color;
+    let uv = texture_uv(in);
+    let color = textureSample(mesh_texture, mesh_sampler, uv) * in.color;
     // Sampled before anything can make what follows differ from pixel to pixel, as sampling must.
-    let emitted = in.emission * textureSample(emission_texture, emission_sampler, in.uv).rgb;
+    let emitted = in.emission * textureSample(emission_texture, emission_sampler, uv).rgb;
     if color.a < 0.5 {
         discard;
     }
@@ -324,8 +392,9 @@ override fades_to: u32 = 0u;
 // whatever its alpha, and given as a premultiplied color, as blending wants.
 @fragment
 fn fs_blended(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
-    let color = textureSample(mesh_texture, mesh_sampler, in.uv) * in.color;
-    let emitted = in.emission * textureSample(emission_texture, emission_sampler, in.uv).rgb;
+    let uv = texture_uv(in);
+    let color = textureSample(mesh_texture, mesh_sampler, uv) * in.color;
+    let emitted = in.emission * textureSample(emission_texture, emission_sampler, uv).rgb;
     let shown = shade(in, front_facing, color.rgb, emitted);
     var toward = fades_into(in.world.xyz);
     if fades_to == 1u {

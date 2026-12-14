@@ -1,7 +1,8 @@
 -- A cellar in 2.5D, written entirely in Luau: the hero walks a dark cellar tile by tile and lights
 -- its candles by standing on them. The cellar is a scene, `cellar.scene.luau`, which the editor
--- edits: a 3D view holding a floor, walls of cuboids tagged `solid`, barrels, crates and a table in
--- the way, models made in Blender tagged `solid` and `prop`, candles tagged `candle`, and the hero.
+-- edits: a 3D view holding a floor, one plane whose flagstones repeat a square to a tile (its
+-- `tile`), walls of cuboids tagged `solid`, barrels, crates and a table in the way, models made in
+-- Blender tagged `solid` and `prop`, candles tagged `candle`, and the hero.
 -- The candles and the hero are sprites standing among them, billboards that turn to face the
 -- camera, which follows the hero from above and behind. Each candle holds a `flame`, a light
 -- that's out until the candle is lit, and then lights the cellar around it, the walls and the

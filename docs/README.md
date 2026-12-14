@@ -75,7 +75,7 @@ The repository's examples are complete games, and the best place to see how the 
 | [`examples/shmup`](../examples/shmup) | A bullet hell at a fixed update rate, with an optional native library for its bullets, and a HUD laid out in a scene, whose menu takes the mouse |
 | [`examples/garden`](../examples/garden) | A garden laid out in a scene file: nodes found by path and tag, turned together, solid in a physics world the player walks in, and areas for notes, which F1 outlines |
 | [`examples/orchard`](../examples/orchard) | A character rigged from sprites and animated by clips, layered and crossfaded each frame, catching apples |
-| [`examples/cellar`](../examples/cellar) | A 2.5D cellar in a 3D view of models and billboards, lit by candles that glow and cast shadows, or keep to a box, with props named under the mouse |
+| [`examples/cellar`](../examples/cellar) | A 2.5D cellar in a 3D view of models and billboards on a tiled floor, lit by candles that glow and cast shadows, or keep to a box, with props named under the mouse |
 | [`examples/course`](../examples/course) | A course in a 3D view of models: fixed bodies shaped by their triangles, crates that fall and tumble, a character that walks up stairs and slopes, jumps and pushes crates, and fog fading into a sky |
 | [`examples/quarry`](../examples/quarry) | A level seen from the side in a 2D physics world: a tile map solid where its tiles are, crates that fall and stack, a boulder that rolls and a lift that carries what's on it |
 | [`examples/bonfire`](../examples/bonfire) | A night of particles nodes and blend modes, with fireworks |

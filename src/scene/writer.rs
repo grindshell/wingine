@@ -548,6 +548,9 @@ impl Writer {
                     let [column, row] = sprite.cell;
                     self.field("cell", &format!("{{ {column}, {row} }}"));
                 }
+                if let Some(tile) = mesh.tile {
+                    self.number_field("tile", tile)?;
+                }
                 self.color("tint", mesh.tint);
                 if !mesh.casts_shadow {
                     self.field("casts_shadow", "false");
@@ -1744,6 +1747,7 @@ mod tests {
                             shape = "cuboid",
                             sheet = "tiles",
                             cell = { 2, 3 },
+                            tile = 0.25,
                         },
                         {
                             name = "ball",
@@ -1839,6 +1843,17 @@ mod tests {
             panic!("{:?}", scene.children[1].kind);
         };
         assert_eq!(map.sky, Some(Sky::flat(Color::rgb8(0x20, 0x40, 0x60))));
+        // The crate's sprite repeats every quarter of a world unit, written after its cell; the
+        // floor's shows once across it, and says nothing.
+        let stack = &scene.children[0].children[1];
+        let KindDef::Mesh(crate_) = &stack.children[0].kind else {
+            panic!("{:?}", stack.children[0].kind);
+        };
+        assert_eq!(crate_.tile, Some(0.25));
+        let KindDef::Mesh(floor) = &scene.children[0].children[0].kind else {
+            panic!("{:?}", scene.children[0].children[0].kind);
+        };
+        assert_eq!(floor.tile, None);
         // Its sun casts shadows, and is otherwise the default's, which isn't written.
         let shadows = map.lighting.shadows.expect("the map's sun casts shadows");
         assert_eq!([shadows.reach, shadows.darkness], [12.0, 0.75]);

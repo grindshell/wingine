@@ -2019,6 +2019,69 @@ fn meshes_textured() {
     assert_screenshot_allowing(&headless.adapter_name(), "meshes_textured", frame, 16);
 }
 
+/// Blocks of bricks the same size whatever the block's: a wall of a cube, a taller and wider
+/// block beside it, a slab on the cube, level with it, and a cube stretched along `x` by how it's
+/// drawn rather than its mesh, whose bricks run on unbroken where they meet; in front, on the
+/// left, a block turned about `y`, whose bricks lie along its own faces, and on the right a low
+/// block untiled, showing the bricks squashed once across each face, as it always has. The floor
+/// shows a checker every world unit. A few pixels may differ, as for `meshes_textured`.
+#[test]
+fn meshes_tiled() {
+    let mut headless = headless();
+    let ctx = headless.context();
+    // Two courses of bricks 8 texels long, each 3 high over a texel of mortar, the second half a
+    // brick along from the first.
+    let [brick, mortar] = [[0x9a, 0x4a, 0x32, 0xff], [0xd8, 0xd0, 0xc0, 0xff]];
+    let mut pixels = Vec::new();
+    for y in 0..8 {
+        for x in 0..8 {
+            let joint = if y < 4 { 7 } else { 3 };
+            pixels.extend(if y % 4 == 3 || x == joint {
+                mortar
+            } else {
+                brick
+            });
+        }
+    }
+    let bricks = ctx.create_texture(8, 8, &pixels).unwrap().sprite();
+    let [dark, light] = [[0x3a, 0x44, 0x3c, 0xff], [0x56, 0x62, 0x58, 0xff]];
+    let checker = ctx
+        .create_texture(2, 2, &[dark, light, light, dark].concat())
+        .unwrap()
+        .sprite();
+    let floor = ctx.create_mesh(&MeshData::plane([9.0, 7.0])).unwrap();
+    let cube = ctx.create_mesh(&MeshData::cube(1.0)).unwrap();
+    let wide = ctx.create_mesh(&MeshData::cuboid([2.0, 1.5, 1.0])).unwrap();
+    let slab = ctx.create_mesh(&MeshData::cuboid([1.0, 0.5, 1.0])).unwrap();
+    let long = ctx
+        .create_mesh(&MeshData::cuboid([1.5, 1.0, 0.75]))
+        .unwrap();
+    let bench = ctx
+        .create_mesh(&MeshData::cuboid([2.0, 0.5, 0.75]))
+        .unwrap();
+    let at = |x: f32, y: f32, z: f32| Affine3::from_translation([x, y, z]);
+    let frame = headless
+        .render(192, 128, |canvas| {
+            canvas.clear(Color::rgb8(0x1b, 0x26, 0x1e));
+            let camera = Camera3d::perspective([-0.3, 4.2, 6.8], [-0.3, 0.3, 0.4], 0.8);
+            let rect = Rect::new(0.0, 0.0, 192.0, 128.0);
+            let mut view = canvas.begin_3d(View3d::new(camera, rect));
+            view.set_tile(1.0);
+            view.draw_mesh(&floor, Affine3::IDENTITY, Some(&checker), Color::WHITE);
+            view.draw_mesh(&cube, at(-2.5, 0.5, -0.5), Some(&bricks), Color::WHITE);
+            view.draw_mesh(&wide, at(-1.0, 0.75, -0.5), Some(&bricks), Color::WHITE);
+            view.draw_mesh(&slab, at(-2.5, 1.25, -0.5), Some(&bricks), Color::WHITE);
+            let stretched = at(1.0, 0.25, -0.5) * Affine3::from_scale([2.0, 0.5, 1.0]);
+            view.draw_mesh(&cube, stretched, Some(&bricks), Color::WHITE);
+            let turned = at(-1.5, 0.5, 1.8) * Affine3::from_rotation_y(0.6);
+            view.draw_mesh(&long, turned, Some(&bricks), Color::WHITE);
+            view.set_tile(0.0);
+            view.draw_mesh(&bench, at(1.4, 0.25, 1.8), Some(&bricks), Color::WHITE);
+        })
+        .unwrap();
+    assert_screenshot_allowing(&headless.adapter_name(), "meshes_tiled", frame, 16);
+}
+
 /// The example props, models made in Blender: a barrel colored by its vertices, a crate showing
 /// its texture, and a table whose legs, one mesh placed four times by the file's nodes, hold up
 /// its top, turned and tinted as a whole. A few pixels may differ, as for `meshes_textured`.

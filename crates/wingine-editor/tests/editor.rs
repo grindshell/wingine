@@ -1607,6 +1607,32 @@ fn views_and_their_nodes_are_added_and_inspected() {
         node(&simulation, "view3d/mesh").kind,
         KindDef::Mesh(MeshDef { glow, .. }) if glow == Color::BLACK
     ));
+    // Its sprite shows once across each face, until its tile's box is ticked: then it repeats
+    // every world unit, or as often as it's given.
+    assert!(simulation.gui_rect("tile size").is_none());
+    let tick = *simulation.gui_rects("tile").last().expect("a box for tile");
+    simulation.click(
+        MouseButton::Left,
+        tick.x + tick.w / 2.0,
+        tick.y + tick.h / 2.0,
+    );
+    simulation.run_frames(3);
+    assert!(matches!(
+        node(&simulation, "view3d/mesh").kind,
+        KindDef::Mesh(MeshDef {
+            tile: Some(1.0),
+            ..
+        })
+    ));
+    set_field(&mut simulation, "tile size", "0.5");
+    assert!(matches!(
+        node(&simulation, "view3d/mesh").kind,
+        KindDef::Mesh(MeshDef {
+            tile: Some(0.5),
+            ..
+        })
+    ));
+    assert!(simulation.game().document().unwrap().error.is_none());
 
     // The view's camera.
     select(&mut simulation, "view3d");
@@ -1684,7 +1710,7 @@ fn views_and_their_nodes_are_added_and_inspected() {
     assert_eq!(view.lighting.shadows, Some(SunShadows::new(12.0)));
 
     // Each was a change of its own.
-    for _ in 0..12 {
+    for _ in 0..14 {
         control(&mut simulation, Key::Z);
     }
     assert!(!simulation.game().document().unwrap().is_dirty());

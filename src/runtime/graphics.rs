@@ -12,7 +12,7 @@ use crate::{
         Light, Lighting, Mesh, MeshData, MeshVertex, Model, ModelPart, Pose, Ray, Sprite,
         SpriteSheet, TextLayout, View3d,
     },
-    lua::{SceneNode, check_layer, orientation, packed_color, vector3},
+    lua::{SceneNode, check_layer, mesh_tile, orientation, packed_color, vector3},
     math::{Affine3, Bounds3, Rect},
     particles::{ParticleSettings, ParticleSettings3d, Particles, Particles3d, seed_for},
     scene::{is_3d_settings, particle_settings, particle_settings_3d, plain},
@@ -867,6 +867,8 @@ struct MeshOptions {
     glow: Color,
     /// How it blends with what's behind it, `None` for opaque.
     blend: Option<Blend>,
+    /// How many world units apart its sprite repeats, or 0 for once across each face.
+    tile: f32,
 }
 
 impl MeshOptions {
@@ -879,6 +881,7 @@ impl MeshOptions {
                 casts_shadow: true,
                 glow: Color::BLACK,
                 blend: None,
+                tile: 0.0,
             });
         };
         Ok(Self {
@@ -892,6 +895,7 @@ impl MeshOptions {
                 .get::<Option<Color>>("glow")?
                 .unwrap_or(Color::BLACK),
             blend: options.get("blend")?,
+            tile: mesh_tile(options.get("tile")?)?,
         })
     }
 
@@ -905,6 +909,11 @@ impl MeshOptions {
         let Some(table) = table else {
             return Ok((options, None));
         };
+        if !table.get::<mlua::Value>("tile")?.is_nil() {
+            return Err(mlua::Error::runtime(
+                "model drawing takes no tile: a model's parts show their textures as modelled",
+            ));
+        }
         if !table.get::<mlua::Value>("emission")?.is_nil() {
             return Err(mlua::Error::runtime(
                 "model drawing takes no emission: a model's parts give off their materials'",
@@ -926,6 +935,7 @@ impl MeshOptions {
             view.set_casts_shadow(self.casts_shadow);
             view.set_glow(self.glow);
             view.set_blend(self.blend);
+            view.set_tile(self.tile);
             draw(&mut view, transform);
             Some(())
         })?

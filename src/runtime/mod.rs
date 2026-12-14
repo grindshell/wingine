@@ -207,7 +207,11 @@
 //!   turned by `roll` about `z`, `pitch` about `x` and `yaw` about `y`, in that order, or
 //!   instead turned and stretched by `options.axes`, the three vectors its `x`, `y` and `z` go
 //!   to, as `pose:placed` gives them, showing `sprite` multiplied by `tint`, plus `options.emission`, light of its own whatever its sprite,
-//!   tint and glow, which leaves how see-through it is alone. It casts shadows from lights with
+//!   tint and glow, which leaves how see-through it is alone. The sprite shows once across each
+//!   face, or with `options.tile`, a number of world units (0 for once, and below 0 or not
+//!   finite an error), repeated that far apart whatever the mesh's scale, measured along its
+//!   axes from the world's origin, so blocks side by side show it with no seam, as
+//!   `Canvas3d::set_tile` says. It casts shadows from lights with
 //!   `shadows` unless `options.casts_shadow` is `false`. With `options.blend`, a blend mode's
 //!   name, it blends with what's behind it, as see-through as its colors say: drawn after the
 //!   view's opaque meshes, and while any of the view blends normally, among all that blend the
@@ -217,8 +221,8 @@
 //!   would, placed in the model, and the model placed by `position` and `options` as a mesh is,
 //!   all multiplied by `options.tint`, casting shadows or not by `options.casts_shadow`, and
 //!   blended by `options.blend`, each part ordered by where it is. Its parts show their own
-//!   sprites and give off their materials' emission, so `options.sprite` and
-//!   `options.emission` are errors. A part out of sight is left out. Set
+//!   sprites as modelled and give off their materials' emission, so `options.sprite`,
+//!   `options.tile` and `options.emission` are errors. A part out of sight is left out. Set
 //!   `options.pose` to a pose from `model:new_pose()` to draw it animated. Every model file
 //!   with nodes has one, skinned or not: a part placed by a node moves whole with it, so a
 //!   turret's or a door's parts are posed too. `model:node(name, position, options)` says where

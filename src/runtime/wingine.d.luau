@@ -488,12 +488,16 @@ export type DrawOptions3d = Orientation3d & {
 export type MeshOptions = DrawOptions3d & {
     --- The sprite the mesh shows. By default, none: white.
     sprite: Sprite?,
+    --- How many world units apart the sprite repeats across each face, whatever the mesh's
+    --- scale, measured along its axes from the world's origin, so blocks side by side show it
+    --- with no seam. By default, 0: once across each face, as the mesh's corners say.
+    tile: number?,
     --- RGB light added by `draw_mesh` independently of its tint. Defaults to black.
     emission: Color?,
 }
 
---- Placement and lighting as for a mesh. A model's parts show their own sprites and give off their
---- materials' emission, so it takes neither.
+--- Placement and lighting as for a mesh. A model's parts show their own sprites as modelled and
+--- give off their materials' emission, so it takes no `sprite`, `tile` or `emission`.
 export type ModelOptions = DrawOptions3d & {
     --- Bends the model by this pose. By default it is drawn as modelled.
     pose: Pose?,
@@ -1490,6 +1494,12 @@ declare extern type SceneNode with
     function casts_shadow(self): boolean
     --- Changes whether a mesh or model shades what's behind it from lights with `shadows`.
     function set_casts_shadow(self, casts: boolean): ()
+    --- Returns how many world units apart a mesh's sprite repeats across each face, its file's
+    --- `tile`, or `nil` for once across each face.
+    function tiling(self): number?
+    --- Changes how many world units apart a mesh's sprite repeats across each face, whatever its
+    --- size and scale, or with 0 or `nil`, shows it once across each face.
+    function set_tiling(self, tile: number?): ()
     --- Changes the color of a rect or text node, or the fill of a panel that isn't showing a
     --- sprite.
     function set_color(self, color: Color): ()

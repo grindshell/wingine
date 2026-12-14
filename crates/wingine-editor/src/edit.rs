@@ -507,6 +507,7 @@ pub fn new_node(kind: &str, showing: Showing) -> NodeDef {
         "mesh" => KindDef::Mesh(MeshDef {
             shape: Shape::Cuboid([1.0; 3]),
             sprite: None,
+            tile: None,
             tint: Color::WHITE,
             casts_shadow: true,
             glow: Color::BLACK,

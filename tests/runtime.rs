@@ -4929,6 +4929,121 @@ fn glow_works_from_luau() {
     }
 }
 
+/// A view in full light, filled by the front of a wall 2 across, from `x = -1` to 1, which shows
+/// a sprite half red, half blue, repeating every world unit.
+const TILED: &str = r##"return {
+    format = 4,
+    sheets = { stripes = { path = "stripes.png", tile_width = 2, tile_height = 1 } },
+    children = {
+        {
+            name = "view", kind = "view3d", width = 0, height = 0, stretch = { 1, 1 },
+            camera = { position = { 0, 0, 5 }, target = { 0, 0, 0 }, height = 2 },
+            lighting = { color = "#000000", ambient = "#ffffff" },
+            children = {
+                {
+                    name = "wall", kind = "mesh", shape = "cuboid", size = { 2, 2, 0.1 },
+                    sheet = "stripes", cell = { 0, 0 }, tile = 1,
+                },
+                { name = "lamp", kind = "light", z = 1, energy = 0 },
+            },
+        },
+    },
+}"##;
+
+#[test]
+fn tiling_works_from_luau() {
+    let folder = game(
+        "tiling",
+        &[
+            ("conf.luau", SMALL_WINDOW),
+            ("tiled.scene.luau", TILED),
+            (
+                "main.luau",
+                "local wg = require('@wingine')
+                level = wg.scene.load('tiled.scene.luau')
+                view = level:find('view')
+                wall, lamp = view:find('wall'), view:find('lamp')
+                stripes = wg.graphics.load_sprite_sheet('stripes.png', 2, 1):sprite(0, 0)
+                wide = wg.graphics.new_cuboid(2, 2, 0.1)
+                options = nil
+                function draw()
+                    wg.graphics.clear('#000000')
+                    wg.graphics.draw_scene(level)
+                    if options then
+                        wg.graphics.begin_3d({
+                            camera = { position = vector.create(0, 0, 5), target = vector.zero, height = 2 },
+                            lighting = { color = '#000000', ambient = '#ffffff' },
+                        })
+                        wg.graphics.draw_mesh(wide, vector.create(0, 0, 0.5), options)
+                    end
+                end
+                function attempt(tile)
+                    local options = { sprite = stripes, tile = tile }
+                    return select(2, pcall(wg.graphics.draw_mesh, wide, vector.zero, options))
+                end",
+            ),
+        ],
+    );
+    write_png(&folder.join("stripes.png"), 2, 1, &[RED, BLUE]);
+    let mut simulation = simulation(&folder);
+    simulation.step();
+    assert_eq!(simulation.game().error().map(ToString::to_string), None);
+    // The wall's colors across its middle row, at x = -0.75, -0.25, 0.25 and 0.75.
+    let shown = |simulation: &mut Simulation<LuauGame>| {
+        simulation.step();
+        let image = simulation.screenshot().unwrap();
+        [2, 7, 12, 17].map(|x| image.pixel(x, 10))
+    };
+    // Repeating every world unit from the world's origin: red, then blue, twice across.
+    assert_eq!(shown(&mut simulation), [RED, BLUE, RED, BLUE]);
+    assert_eq!(simulation.eval::<Option<f32>>("wall:tiling()"), Some(1.0));
+
+    // Every 2: its left half is the right half of one, blue, and its right the left of the next.
+    simulation.exec("wall:set_tiling(2)");
+    assert_eq!(shown(&mut simulation), [BLUE, BLUE, RED, RED]);
+    assert_eq!(simulation.eval::<Option<f32>>("wall:tiling()"), Some(2.0));
+
+    // Once across it, as its corners say, by `nil` or 0.
+    for off in ["nil", "0"] {
+        simulation.exec(&format!("wall:set_tiling({off})"));
+        assert_eq!(shown(&mut simulation), [RED, RED, BLUE, BLUE], "{off}");
+        assert_eq!(simulation.eval::<Option<f32>>("wall:tiling()"), None);
+    }
+
+    // `draw_mesh` tiles a mesh in front of it as the scene would, every world unit, and with 0
+    // or none, shows it once across.
+    simulation.exec("options = { sprite = stripes, tile = 1 }");
+    assert_eq!(shown(&mut simulation), [RED, BLUE, RED, BLUE]);
+    for off in ["0", "nil"] {
+        simulation.exec(&format!("options.tile = {off}"));
+        assert_eq!(shown(&mut simulation), [RED, RED, BLUE, BLUE], "{off}");
+    }
+    // Nor does a mesh drawn untiled after the scene's tiled one take its tiling.
+    simulation.exec("wall:set_tiling(1)");
+    assert_eq!(shown(&mut simulation), [RED, RED, BLUE, BLUE]);
+    simulation.exec("options = nil");
+    assert_eq!(shown(&mut simulation), [RED, BLUE, RED, BLUE]);
+
+    for (tile, said) in [
+        ("-1", "0 or more, not -1"),
+        ("0/0", "0 or more, not NaN"),
+        ("math.huge", "0 or more, not inf"),
+    ] {
+        let err: String = simulation.eval(&format!("tostring(attempt({tile}))"));
+        assert!(err.contains(said), "{tile}: {err}");
+        let err: String = simulation.eval(&format!(
+            "tostring(select(2, pcall(function() wall:set_tiling({tile}) end)))"
+        ));
+        assert!(err.contains(said), "{tile}: {err}");
+    }
+    for code in ["lamp:tiling()", "lamp:set_tiling(2)"] {
+        let err: String = simulation.eval(&format!(
+            "tostring(select(2, pcall(function() {code} end)))"
+        ));
+        assert!(err.contains("which has no tiling"), "{code}: {err}");
+    }
+}
+
 #[test]
 fn meshes_blend_from_luau() {
     let folder = game(
@@ -5468,6 +5583,7 @@ fn luau_games_load_and_draw_models() {
                     _, missing = pcall(wg.graphics.load_model, 'models/none.glb')
                     local texture = wg.graphics.load_sprite_sheet('models/crate.png', 12, 12):sprite(0, 0)
                     _, with_sprite = pcall(wg.graphics.draw_model, box, vector.zero, {{ sprite = texture }})
+                    _, with_tile = pcall(wg.graphics.draw_model, box, vector.zero, {{ tile = 2 }})
                     local glowing = {{ emission = '#ffffff' }}
                     _, with_emission = pcall(wg.graphics.draw_model, box, vector.zero, glowing)
                     _, part_with_emission = pcall(wg.graphics.draw_model_part, box:parts()[1], vector.zero, glowing)
@@ -5521,6 +5637,9 @@ fn luau_games_load_and_draw_models() {
     assert!(missing.contains("none.glb"), "{missing}");
     let with_sprite: String = simulation.eval("tostring(with_sprite)");
     assert!(with_sprite.contains("no sprite"), "{with_sprite}");
+    // Nor a tile: parts show their textures as modelled.
+    let with_tile: String = simulation.eval("tostring(with_tile)");
+    assert!(with_tile.contains("no tile"), "{with_tile}");
     // Nor emission, which only `draw_mesh` adds: parts give off their materials'.
     for name in ["with_emission", "part_with_emission"] {
         let error: String = simulation.eval(&format!("tostring({name})"));

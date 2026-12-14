@@ -30,7 +30,8 @@ the files.
   [`set_scale_3d`](#nodeset_scale_3d), [`world_position_3d`](#nodeworld_position_3d),
   [`bounds_3d`](#nodebounds_3d), [`light`](#nodelight), [`set_light`](#nodeset_light),
   [`casts_shadow`](#nodecasts_shadow), [`set_casts_shadow`](#nodeset_casts_shadow),
-  [`glow`](#nodeglow), [`set_glow`](#nodeset_glow)
+  [`glow`](#nodeglow), [`set_glow`](#nodeset_glow), [`tiling`](#nodetiling),
+  [`set_tiling`](#nodeset_tiling)
 - [3D views](#3d-views): [`camera`](#nodecamera), [`set_camera`](#nodeset_camera),
   [`lighting`](#nodelighting), [`set_lighting`](#nodeset_lighting), [`fog`](#nodefog),
   [`set_fog`](#nodeset_fog), [`sky`](#nodesky), [`set_sky`](#nodeset_sky), [`pick`](#nodepick),
@@ -671,6 +672,33 @@ kind.
 ```lua
 -- A candle's flame glows while it burns.
 flame:set_glow(if candle.lit then "#ffffff" else "#000000")
+```
+
+### `node:tiling`
+
+```lua
+node:tiling(): number?
+```
+
+Returns how many world units apart a mesh node's sprite repeats across each face: its file's
+`tile` unless [`set_tiling`](#nodeset_tiling) has changed it, or `nil` if it shows once across
+each face. An error for a node of another kind.
+
+### `node:set_tiling`
+
+```lua
+node:set_tiling(tile: number?)
+```
+
+Changes how many world units apart a mesh node's sprite repeats across each face, whatever the
+mesh's size and its node's scale, or with `nil` or 0, shows it once across each face. See
+[tiling](graphics.md#tiling). A number below 0 or not finite is an error, and so is a node of
+another kind.
+
+```lua
+-- A wall grown to its new length keeps its bricks the size they were.
+wall:set_scale_3d(vector.create(length, 2, 0.5))
+wall:set_tiling(1)
 ```
 
 ## 3D views

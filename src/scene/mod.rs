@@ -195,9 +195,11 @@
 //! - `mesh`, in a view: a built-in shape centered on its origin, `shape`, `"cuboid"` with
 //!   `size = { width, height, depth }`, `"plane"`, facing up, with `size = { width, depth }`, or
 //!   `"sphere"` with a `radius`, sizes 1 and the radius a half by default; optionally a sprite,
-//!   `sheet` and `cell`, a `tint`, and `casts_shadow`, whether it shades what's behind it from
-//!   lights with `shadows` (`true`); and a `glow` (`"#000000"`), how much of its own colors it
-//!   shows whatever lights it, white as full light would show them.
+//!   `sheet` and `cell`, shown once across each face, or with a `tile`, a number of world units
+//!   above 0, repeated that far apart whatever the node's size and scale, as
+//!   [`Canvas3d::set_tile`] has it; a `tint`, and `casts_shadow`, whether it shades what's
+//!   behind it from lights with `shadows` (`true`); and a `glow` (`"#000000"`), how much of its
+//!   own colors it shows whatever lights it, white as full light would show them.
 //! - `model`, in a view: the model file `model`, its path relative to the game's folder, a
 //!   `tint`, `casts_shadow` and `glow`, as a mesh's. Its parts give off their file's emission
 //!   besides.
@@ -890,6 +892,9 @@ pub struct MeshNode {
     pub sprite: Option<Sprite>,
     /// The sheet its sprite is from, whose cells it shows with [`MeshNode::set_cell`] and clips.
     pub sheet: Option<SpriteSheet>,
+    /// How many world units apart its sprite repeats across each face, whatever its size and
+    /// scale ([`Canvas3d::set_tile`]), or `None` for once across each face.
+    pub tile: Option<f32>,
     pub tint: Color,
     /// Whether it shades what's behind it from lights with shadows.
     pub casts_shadow: bool,
@@ -2956,6 +2961,7 @@ impl Scene {
             Kind::Mesh(mesh) => {
                 world.set_casts_shadow(mesh.casts_shadow);
                 world.set_glow(mesh.glow);
+                world.set_tile(mesh.tile.unwrap_or(0.0));
                 world.draw_mesh(&mesh.mesh, transform, mesh.sprite.as_ref(), mesh.tint);
             }
             Kind::Model(model) => {
@@ -3610,6 +3616,7 @@ impl Build<'_> {
                     mesh: self.mesh(&mesh.shape)?,
                     sprite,
                     sheet,
+                    tile: mesh.tile,
                     tint: mesh.tint,
                     casts_shadow: mesh.casts_shadow,
                     glow: mesh.glow,

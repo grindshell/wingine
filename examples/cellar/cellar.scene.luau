@@ -1,6 +1,11 @@
 return {
     format = 4,
     sheets = {
+        floor = {
+            path = "flagstones.png",
+            tile_width = 16,
+            tile_height = 16,
+        },
         tiles = {
             path = "kenney_1-bit-pack.png",
             tile_width = 16,
@@ -30,6 +35,9 @@ return {
                     z = 3.5,
                     shape = "plane",
                     size = { 11, 7 },
+                    sheet = "floor",
+                    cell = { 0, 0 },
+                    tile = 1,
                     tint = "#4a4038",
                 },
                 {

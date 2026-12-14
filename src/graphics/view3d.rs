@@ -1077,9 +1077,10 @@ pub struct Canvas3d<'a> {
 
 impl Canvas3d<'_> {
     /// Draws `mesh` placed by `transform`, showing `sprite`, or white without one, multiplied by
-    /// the mesh's colors and by `tint`. Pixels of the sprite less than half opaque aren't drawn,
-    /// so what's behind shows through them; the rest are drawn opaque, unless the view's meshes
-    /// now blend ([`set_blend`](Self::set_blend)).
+    /// the mesh's colors and by `tint`: once across each face, or repeated if the view's meshes
+    /// now tile ([`set_tile`](Self::set_tile)). Pixels of the sprite less than half opaque aren't
+    /// drawn, so what's behind shows through them; the rest are drawn opaque, unless the view's
+    /// meshes now blend ([`set_blend`](Self::set_blend)).
     pub fn draw_mesh(
         &mut self,
         mesh: &Mesh,
@@ -1100,10 +1101,12 @@ impl Canvas3d<'_> {
         tint: Color,
         emission: Color,
     ) {
+        let segment = self.canvas.segments.last().expect("begin_3d adds one");
         let colors = Colors {
             tint,
             emission,
             emission_sprite: None,
+            tile: segment.tile,
         };
         self.draw_sides(mesh, transform, sprite, colors, false, None);
     }
@@ -1167,6 +1170,7 @@ impl Canvas3d<'_> {
         let bounds = if test { mesh.bounds() } else { None };
         let ([u0, v0], [u1, v1]) = sprite.map_or(([0.0, 0.0], [1.0, 1.0]), Sprite::uv_bounds);
         let (emission, glow) = (Color::BLACK.to_rgba8(), segment.glow.to_rgba8());
+        let tile = segment.tile;
         // Those in sight, then those out of it, unmirrored where each run's go and mirrored apart
         // till the rest are in, so each run's instances are one after another.
         let firsts = [canvas.instances.len(), canvas.shadow_instances.len()];
@@ -1195,6 +1199,7 @@ impl Canvas3d<'_> {
                 tint: tint.to_rgba8(),
                 emission,
                 glow,
+                tile,
             };
             match (in_sight, determinant < 0.0) {
                 (true, false) => canvas.instances.push(instance),
@@ -1481,6 +1486,32 @@ impl Canvas3d<'_> {
         segment.blend = blend;
     }
 
+    /// How many world units apart the sprite of each mesh drawn in the view from now on, by
+    /// [`draw_mesh`](Self::draw_mesh), [`draw_mesh_emitting`](Self::draw_mesh_emitting),
+    /// [`draw_meshes`](Self::draw_meshes) or
+    /// [`draw_meshes_in_sight`](Self::draw_meshes_in_sight), repeats across each of its faces,
+    /// whatever its scale; or 0, as a view begins, for once across each face, as its corners say.
+    /// Anything but a finite number above 0 is 0.
+    ///
+    /// Tiled, a face shows its sprite the same size however far the mesh is stretched, so blocks
+    /// of every size show bricks of one size, and blocks side by side, turned the same way, show
+    /// them with no seam between: where a pixel is on the sprite is where it is in the world,
+    /// measured along the mesh's own axes, as its transform turns them, from the world's origin.
+    /// Each corner takes the axis of the mesh its normal is nearest, and shows the sprite as
+    /// [`MeshData::cuboid`](super::MeshData::cuboid) does on that side: upright on a side, seen
+    /// from outside, and with its top toward `-z` on the top and bottom. So it suits meshes of
+    /// flat faces along their axes, such as boxes and planes; a triangle whose corners take
+    /// different axes, as a sphere's may, smears the sprite across it. A model's parts,
+    /// billboards and particles show their sprites as they are, tiled or not.
+    pub fn set_tile(&mut self, tile: f32) {
+        let segment = self.canvas.segments.last_mut().expect("begin_3d adds one");
+        segment.tile = if tile.is_finite() && tile > 0.0 {
+            tile
+        } else {
+            0.0
+        };
+    }
+
     /// Draws `sprite` standing upright with the middle of its bottom edge at `position`, `size`
     /// world units wide and tall, turned to face the camera across the ground, as characters do
     /// in 2.5D games: it stays upright in the world however far the camera looks down, and turns
@@ -1591,6 +1622,7 @@ impl Canvas3d<'_> {
                 tint: tint.to_rgba8(),
                 emission,
                 glow,
+                tile: 0.0,
             };
             if determinant < 0.0 {
                 mirrored.push(instance);
@@ -1737,6 +1769,7 @@ impl Canvas3d<'_> {
             tint,
             emission: Color::BLACK,
             emission_sprite: None,
+            tile: 0.0,
         };
         self.push(
             None,
@@ -1847,12 +1880,14 @@ impl Canvas3d<'_> {
                     tint: color,
                     emission: Color::BLACK,
                     emission_sprite: None,
+                    tile: 0.0,
                 }
             } else {
                 Colors {
                     tint: Color::rgba(0.0, 0.0, 0.0, color.a),
                     emission: Color::rgb(color.r, color.g, color.b),
                     emission_sprite: sprite,
+                    tile: 0.0,
                 }
             };
             let how = How {
@@ -1929,6 +1964,7 @@ impl Canvas3d<'_> {
             tint: colors.tint.to_rgba8(),
             emission: colors.emission.to_rgba8(),
             glow: how.glow.to_rgba8(),
+            tile: colors.tile,
         });
         draws.push(MeshDraw {
             mesh: mesh.cloned(),
@@ -1984,6 +2020,9 @@ pub(crate) struct Segment3d {
     /// How the meshes and models drawn in it now blend with what's behind them, `None` for
     /// opaque.
     pub blend: Option<Blend>,
+    /// How many world units apart the sprites of the meshes drawn in it now repeat, or 0 for
+    /// once across each face ([`Canvas3d::set_tile`]).
+    pub tile: f32,
     /// The ways its billboards' right and front point ([`Camera3d::billboard_axes`]), the same
     /// for all of them.
     pub billboard_axes: ([f32; 3], [f32; 3]),
@@ -2005,21 +2044,24 @@ impl Segment3d {
     }
 }
 
-/// What a mesh drawn is colored by besides the view's light: its tint, and what it gives off.
+/// What a mesh drawn is colored by besides the view's light: its tint, what it gives off, and
+/// how many world units apart its sprite repeats, or 0 for once across each face.
 #[derive(Clone, Copy)]
 struct Colors<'a> {
     tint: Color,
     emission: Color,
     emission_sprite: Option<&'a Sprite>,
+    tile: f32,
 }
 
 impl<'a> Colors<'a> {
-    /// Those of `part` drawn in `color`.
+    /// Those of `part` drawn in `color`, which shows its textures as it was modelled.
     fn of(part: &'a ModelPart, color: Color) -> Self {
         Self {
             tint: color,
             emission: part.emission,
             emission_sprite: part.emission_sprite.as_ref(),
+            tile: 0.0,
         }
     }
 }
@@ -2455,7 +2497,7 @@ impl MeshOrder {
     }
 }
 
-/// How a mesh drawn is placed and colored, as the GPU reads it: 112 bytes.
+/// How a mesh drawn is placed and colored, as the GPU reads it: 116 bytes.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 pub(crate) struct Instance {
@@ -2471,6 +2513,9 @@ pub(crate) struct Instance {
     pub emission: [u8; 4],
     /// How much of its own colors it shows whatever lights it, sRGB RGB and nothing.
     pub glow: [u8; 4],
+    /// How many world units apart its sprite repeats across each face
+    /// ([`Canvas3d::set_tile`]), or 0 for once across it, as its corners say.
+    pub tile: f32,
 }
 
 impl Instance {

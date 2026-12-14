@@ -796,6 +796,23 @@ impl Inspector {
                         cell_fields(ui, &mut sprite.cell, &mut self.picking_cell);
                         ui.end_row();
                     }
+                    // Whether its sprite repeats every so many world units rather than showing
+                    // once across each face.
+                    over.label(ui, "tile", &["tile"]);
+                    ui.horizontal(|ui| {
+                        let mut tiled = mesh.tile.is_some();
+                        let response = ui.checkbox(&mut tiled, "");
+                        response.widget_info(|| {
+                            egui::WidgetInfo::selected(egui::Role::CheckBox, true, tiled, "tile")
+                        });
+                        if response.changed() {
+                            mesh.tile = tiled.then_some(1.0);
+                        }
+                        if let Some(tile) = &mut mesh.tile {
+                            ranged_number(ui, "tile size", tile, 0.01..=f32::MAX);
+                        }
+                    });
+                    ui.end_row();
                     over.label(ui, "tint", &["tint"]);
                     color(ui, &mut mesh.tint);
                     ui.end_row();

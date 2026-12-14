@@ -1771,10 +1771,12 @@ impl MeshPipelines {
             12 => Unorm8x4,
             13 => Unorm8x4,
             14 => Unorm8x4,
+            15 => Float32,
         ];
-        // The instance of a mesh bent by a pose has where its joints begin in place of what
-        // moves its normals ([`Instance::posed`]), and its corners have their joints and
-        // weights beside them: fifteen attributes, of the sixteen a device is sure to take.
+        // Sixteen attributes, the most a device is sure to take: a mesh's instance can hold
+        // nothing more. The instance of a mesh bent by a pose has where its joints begin in place
+        // of what moves its normals ([`Instance::posed`]), and its corners have their joints and
+        // weights beside them, and it never tiles, so it leaves its `tile` out: fifteen.
         let attribute = |offset, shader_location, format| wgpu::VertexAttribute {
             format,
             offset,

@@ -199,7 +199,10 @@
 //!   (a cell of the sheet the scene file gave a sprite, billboard, mesh or particles),
 //!   `node:set_tint(tint)` (sprites, meshes, models and billboards), `node:casts_shadow()` and
 //!   `node:set_casts_shadow(casts)` (meshes and models: whether one shades what's behind it from
-//!   lights with `shadows`, as it does unless its file says not), `node:set_color(color)`
+//!   lights with `shadows`, as it does unless its file says not), `node:tiling()` and
+//!   `node:set_tiling(tile)` (meshes: how many world units apart its sprite repeats, its file's
+//!   `tile`, or `nil` for once across each face, which `set_tiling` takes 0 for too; a number
+//!   below 0 or not finite is an error), `node:set_color(color)`
 //!   (rects, text and filled panels), `node:text()` and `node:set_text(text)` (text), and
 //!   `node:blend()` and `node:set_blend(blend)` (sprites, rects, text, tile layers and particles).
 //!   Particles: `node:advance_particles(dt)`, `node:particle_count()` and
@@ -2399,6 +2402,19 @@ fn check_finite(numbers: &[f32], what: &str) -> mlua::Result<()> {
     }
 }
 
+/// How many world units apart a mesh's sprite repeats, as `graphics.draw_mesh`'s `tile` and
+/// `node:set_tiling` take it: 0, as `nil` is, for once across each face. Fails for a number
+/// below 0 or not finite.
+pub(crate) fn mesh_tile(tile: Option<f32>) -> mlua::Result<f32> {
+    match tile {
+        None => Ok(0.0),
+        Some(tile) if tile.is_finite() && tile >= 0.0 => Ok(tile),
+        Some(tile) => Err(mlua::Error::runtime(format!(
+            "a mesh's tile is a number of world units, 0 or more, not {tile}"
+        ))),
+    }
+}
+
 impl mlua::UserData for SceneNode {
     fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
         methods.add_method("name", |_, node, ()| {
@@ -2861,6 +2877,22 @@ impl mlua::UserData for SceneNode {
                     _ => return None,
                 }
                 Some(())
+            })
+        });
+        methods.add_method("tiling", |_, node, ()| {
+            node.read_kind("tiling", |kind| match kind {
+                Kind::Mesh(MeshNode { tile, .. }) => Some(*tile),
+                _ => None,
+            })
+        });
+        methods.add_method("set_tiling", |_, node, tile: Option<f32>| {
+            let tile = mesh_tile(tile)?;
+            node.write_kind("tiling", |kind| match kind {
+                Kind::Mesh(mesh) => {
+                    mesh.tile = (tile > 0.0).then_some(tile);
+                    Some(())
+                }
+                _ => None,
             })
         });
         methods.add_method("set_color", |_, node, color: Color| {

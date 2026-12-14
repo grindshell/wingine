@@ -77,6 +77,11 @@ fn the_cellar_starts_dark_with_the_hero_at_the_start() {
         .sum();
     assert_eq!(stats.draw_calls, 1 + 1 + (1 + 1 + 2) + 1 + 2);
     assert_eq!(stats.triangles, 2 + WALLS * 12 + prop_triangles + 6 * 2);
+    // The floor's two triangles show a square of flagstones on every tile, a world unit.
+    assert_eq!(
+        simulation.eval::<Option<f32>>("cellar.world:find('floor'):tiling()"),
+        Some(1.0)
+    );
     // Each candle holds a flame, a light that's out until it's lit.
     assert_eq!(stats.lights, 0);
     assert!(!simulation.eval::<bool>("cellar.candles[1].flame:is_visible()"));

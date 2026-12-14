@@ -196,8 +196,10 @@ references in their own right.
   (`MeshBuffers`), so the vertex stays 36 bytes and unposed draws of it are any mesh's. A posed
   draw's `Instance` has where its joints begin among the frame's (`Canvas::joints`, a storage
   buffer of three rows a joint) and the box round it as posed, where another has what moves its
-  normals (`Instance::posed`), which `vs_posed` works out from the model's transform instead:
-  that keeps it to fifteen vertex attributes of the sixteen a device is sure to take, lets
+  normals (`Instance::posed`), which `vs_posed` works out from the model's transform instead,
+  and leaves out the instance's `tile`, since nothing posed tiles: that keeps it to fifteen
+  vertex attributes of the sixteen a device is sure to take, where an unposed draw's are all
+  sixteen, so an `Instance` can hold nothing more without packing what it has, lets
   copies of a part in poses of their own be one instanced draw, and hands shadow maps each
   one's box (`Casters`). A view works a pose out once for the parts drawn by it one after
   another (`Posing`, by the pose's stamp, which every change to it renews). The pipelines for
@@ -221,7 +223,14 @@ references in their own right.
   are worked out for each pixel in `mesh.wgsl`, and on the CPU by `Light::level_at`,
   `Fog::amount_at` and `Sky::color_at`, which follow the shader: change them together.
   `lights_of` and `shadows_of` choose a view's lights and shadow maps for the renderer and the
-  frame's stats alike. Glow rides each draw's `Instance`, so it never splits a draw call.
+  frame's stats alike. Glow rides each draw's `Instance`, so it never splits a draw call, and so
+  does a mesh's tile (`Canvas3d::set_tile`, Luau's `tile`, a mesh node's `tile`): `vs_main`
+  projects each corner onto the two of the mesh's axes it faces across, in world units from the
+  world's origin, so blocks side by side meet with no seam, and the fragment shaders repeat it
+  within the sprite's cell (`texture_uv`), choosing with `select` so every texture is sampled in
+  uniform control flow. `shadow.wgsl` has the same `tiled_uv` for what a sprite's holes let
+  through: change them together. Model parts, billboards, particles and native libraries' draws
+  never tile.
   A view's sun casts shadows if its `Lighting` says how (`SunShadows`), from one map of its own,
   2048 texels across, made when first wanted: `View3d::sun_map` gives what looks along the
   sunlight, without perspective, at the box a little past the shadows' reach each way from the

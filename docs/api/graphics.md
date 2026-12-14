@@ -29,8 +29,8 @@ functions work in `draw` and inside a [`paint:scene` callback](gui.md#paint).
 - [Text](#text): [`default_font`](#graphicsdefault_font), [`load_font`](#graphicsload_font),
   [font files](#font-files), [`Font`](#font), [`TextLayout`](#textlayout)
 - [3D views](#3d-views): [`begin_3d`](#graphicsbegin_3d) ([lights](#lights),
-  [shadows](#shadows), [fog](#fog), [sky](#sky), [glow](#glow)), [`draw_mesh`](#graphicsdraw_mesh),
-  [`draw_model`](#graphicsdraw_model), [`draw_model_part`](#graphicsdraw_model_part), [`draw_billboard`](#graphicsdraw_billboard),
+  [shadows](#shadows), [fog](#fog), [sky](#sky), [glow](#glow)), [`draw_mesh`](#graphicsdraw_mesh)
+  ([tiling](#tiling)), [`draw_model`](#graphicsdraw_model), [`draw_model_part`](#graphicsdraw_model_part), [`draw_billboard`](#graphicsdraw_billboard),
   [`draw_text_3d`](#graphicsdraw_text_3d),
   [`project`](#graphicsproject), [`ray`](#graphicsray), [`hit_box`](#graphicshit_box)
 - [Meshes](#meshes): [`new_cube`](#graphicsnew_cube), [`new_cuboid`](#graphicsnew_cuboid),
@@ -1631,7 +1631,8 @@ colors it:
 | `roll` | Radians to turn it about `z`, counter-clockwise seen from `+z`. |
 | `scale` | How much to scale it: a number, along every axis, or a vector, along each. A negative scale mirrors it. |
 | `axes` | Instead of `yaw`, `pitch`, `roll` and `scale`, which it can't be given with: the three vectors its `x`, `y` and `z` axes go to, as [`pose:placed`](#posing-a-node) and `model:node` give them, to draw it where a node is, turned as the node is. |
-| `sprite` | The sprite it shows. A mesh's corners show points of the sprite from 0 to 1 across it, so each side of a [cube](#graphicsnew_cube) shows the whole sprite. By default, none: the mesh is white. |
+| `sprite` | The sprite it shows. A mesh's corners show points of the sprite from 0 to 1 across it, so each side of a [cube](#graphicsnew_cube) shows the whole sprite, unless it has a `tile`. By default, none: the mesh is white. |
+| `tile` | How many world units apart its sprite repeats across each face, whatever the mesh's size and scale: see [tiling](#tiling). A number 0 or more: by default, 0, which shows the sprite as its corners say. |
 | `tint` | A color its colors are multiplied by. By default, white. |
 | `casts_shadow` | Whether it shades what's behind it from [lights with `shadows`](#shadows). By default, `true`. |
 | `glow` | How much of its own colors it shows whatever lights it, a [`Color`](README.md#color): white, as full light would show them, black, as by default, none. See [glow](#glow). |
@@ -1669,6 +1670,29 @@ one wholly over the other; and a mesh seen through itself, such as a box or a ba
 side through its near one, in the order its triangles come. So make a pane a flat mesh, such as a
 [plane](#graphicsnew_plane) turned to stand, not a thin box. Billboards and text never blend.
 
+#### Tiling
+
+A mesh drawn with a `tile` shows its sprite repeated every `tile` world units across each face,
+however big the mesh is and however it's scaled, rather than once across it, so one sprite of
+bricks or flagstones suits walls and floors of every size. Each corner of the mesh takes the axis
+of the mesh nearest the way it faces, `x`, `y` or `z`, and shows the sprite on the other two,
+measured along the mesh's own axes, turned as it is, from the world's origin: so blocks turned
+the same way side by side, or one on another, show it running on with no seam where they meet.
+Each face of a [box](#graphicsnew_cuboid) shows it upright seen from outside, as it would once
+across it, and its top and a [plane](#graphicsnew_plane) with its top toward `-z`.
+
+```lua
+-- A wall of any length, its bricks half a world unit high wherever it stands.
+wg.graphics.draw_mesh(block, vector.create(x, 1, 0), {
+    scale = vector.create(length, 2, 0.5), sprite = bricks, tile = 1,
+})
+```
+
+It suits meshes of flat faces at right angles: a [sphere](#graphicsnew_sphere) or a mesh of
+slopes shows the sprite smeared where its corners face between axes. The sprite repeats whole, so
+it should be one of a sheet's cells whose edges meet each other, or a texture of its own. A
+[model](#models)'s parts show their textures as modelled, and never tile.
+
 A view's meshes that are the same mesh, showing the same sprite sheet's texture, are drawn together
 in one draw call wherever they're drawn among its others, so a view of many copies of a few meshes
 takes a draw call for each kind. The kinds showing the same textures, drawn the same way, are drawn
@@ -1685,9 +1709,10 @@ wg.graphics.draw_model(model: Model, position: vector, options: ModelOptions?)
 
 Draws each part of a [model](#models) in the 3D view begun last, as
 [`draw_mesh`](#graphicsdraw_mesh) would, each placed where the model file puts it, and the whole
-model placed by `position` and `options` as a mesh is. Its parts show their own sprites and give
-off their file's materials' emission, whatever `options` say, so `options.sprite` and
-`options.emission` are errors. `options.tint` multiplies all their colors,
+model placed by `position` and `options` as a mesh is. Its parts show their own sprites as
+modelled and give off their file's materials' emission, whatever `options` say, so
+`options.sprite`, `options.tile` and `options.emission` are errors. `options.tint` multiplies all
+their colors,
 `options.casts_shadow` is whether all of them cast shadows, `options.glow` how much of their
 own colors all of them show whatever lights them, and `options.blend` how all of them blend, each
 part ordered by where it is. Each part is a draw call of its own, unless it's
@@ -1873,7 +1898,8 @@ wg.graphics.new_cube(size: number): Mesh
 ```
 
 Returns a cube `size` along each side, centered on its origin. Each side shows the whole sprite it's
-drawn with, upright seen from outside, and the top shows it with its top toward `-z`.
+drawn with, upright seen from outside, and the top shows it with its top toward `-z`; drawn with a
+[`tile`](#tiling), each shows it repeated that way instead, whatever the cube's size.
 
 ### `graphics.new_cuboid`
 
@@ -1882,7 +1908,8 @@ wg.graphics.new_cuboid(width: number, height: number, depth: number): Mesh
 ```
 
 Returns a box `width` along `x`, `height` along `y` and `depth` along `z`, centered on its origin,
-showing the sprite as a cube does.
+showing the sprite as a cube does: stretched across each side, or, drawn with a
+[`tile`](#tiling), repeated at the same size on every side.
 
 ### `graphics.new_plane`
 
@@ -1891,7 +1918,8 @@ wg.graphics.new_plane(width: number, depth: number): Mesh
 ```
 
 Returns a flat rectangle facing up, `width` along `x` and `depth` along `z`, centered on its origin,
-showing the sprite once across it with its top toward `-z`. It shows only from above.
+showing the sprite once across it with its top toward `-z`, or drawn with a [`tile`](#tiling),
+repeated across it, as a floor's flagstones are. It shows only from above.
 
 ### `graphics.new_sphere`
 

@@ -210,8 +210,9 @@ which way is up, perspective with a field of view or orthographic with a height,
 far it sees) and lighting, with **sun's shadows**, a checkbox that has its sun cast them, and then
 how far they reach and how dark they are, **fog**, a checkbox that gives it fog, and then the fog's color
 and how far off it begins and is whole, and **sky**, a checkbox that gives it a sky of its fog's
-color every way, and then the sky's zenith, horizon and ground and its band; a mesh's shape, its size, and a sprite of the scene's sheets to show;
-a model's file; for both, a tint, **casts shadow**, whether it shades what's behind it from
+color every way, and then the sky's zenith, horizon and ground and its band; a mesh's shape, its size, and a sprite of the scene's sheets to show,
+and **tile**, a checkbox that repeats the sprite every world unit, and then how many world units
+apart; a model's file; for both, a tint, **casts shadow**, whether it shades what's behind it from
 lights with shadows, and **glow**, how much of its own colors it shows whatever lights it; a
 billboard's sprite, size, tint and glow; and a light's color, range and energy,
 with a checkbox that gives it a cone, making it a spot light, and then half the cone's angle, in

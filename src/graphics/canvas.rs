@@ -274,6 +274,7 @@ impl Canvas {
             casting: true,
             glow: Color::BLACK,
             blend: None,
+            tile: 0.0,
             billboard_axes: view.camera.billboard_axes(),
             sight,
             out_of_sight: 0,

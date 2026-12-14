@@ -609,10 +609,12 @@ The world is right-handed with `y` up, as glTF's is. The kinds of node in it:
 - **`mesh`**: a built-in shape, `shape`, centered on its origin: `"cuboid"`, `size = { width,
   height, depth }`; `"plane"`, flat and facing up, `size = { width, depth }`; or `"sphere"`, of a
   `radius`. Sizes are 1, and a sphere's radius a half, if left out. Optionally a sprite, `sheet`
-  and `cell`, shown on each face; a `tint`; `casts_shadow`, whether it shades what's behind it
-  from lights with `shadows` (`true`); and `glow` (`"#000000"`), how much of its own colors it
-  shows whatever lights it, white as full light would show them (see
-  [glow](api/graphics.md#glow)).
+  and `cell`, shown once across each face, or with a `tile`, a number of world units above 0,
+  repeated that far apart whatever the mesh's size and its node's scale, as a wall's bricks or a
+  floor's flagstones are (see [tiling](api/graphics.md#tiling)); a `tint`; `casts_shadow`,
+  whether it shades what's behind it from lights with `shadows` (`true`); and `glow`
+  (`"#000000"`), how much of its own colors it shows whatever lights it, white as full light
+  would show them (see [glow](api/graphics.md#glow)).
 - **`model`**: the parts of a model file, `model`, a `.glb` or `.gltf` file's path from the
   game's folder, as [`graphics.load_model`](api/graphics.md#graphicsload_model) loads it, a
   `tint`, `casts_shadow` and `glow`, as a mesh's. Its parts give off what their file's
