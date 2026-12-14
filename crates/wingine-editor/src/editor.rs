@@ -1440,7 +1440,7 @@ impl Game for Editor {
                         let opener = |path: &str| {
                             let plugins = plugins?;
                             let (_, screen) = plugins.screens().nth(plugins.opener(path)?)?;
-                            Some(screen.title.clone())
+                            Some(filesystem::Opens::in_plugin(&screen.title))
                         };
                         file_action = self.files.ui(ui, &project.name, project.files(), &opener);
                     });

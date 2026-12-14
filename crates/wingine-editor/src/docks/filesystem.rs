@@ -36,6 +36,24 @@ pub enum Action {
     Refresh,
 }
 
+/// How the dock says a file opens elsewhere than where the editor opens files of its kind.
+pub struct Opens {
+    /// What the file says when the pointer rests on it, as "Opens in 🔌 Cards".
+    pub hint: String,
+    /// The file's menu's button that opens it there, as "Open in 🔌 Cards".
+    pub button: String,
+}
+
+impl Opens {
+    /// Opening in a tab of the plugin's screen titled `title`.
+    pub fn in_plugin(title: &str) -> Self {
+        Self {
+            hint: format!("Opens in 🔌 {title}"),
+            button: format!("Open in 🔌 {title}"),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct FileSystem {
     filter: String,
@@ -44,14 +62,15 @@ pub struct FileSystem {
 }
 
 impl FileSystem {
-    /// Lays out the dock, of the game `name`'s `files`, where `opener` gives the title of the
-    /// plugin's screen a file opens in, by its path, if one does.
+    /// Lays out the dock, of the game `name`'s `files`, where `opener` says how a file opens
+    /// elsewhere, by its path, if it does, as in the screen of a plugin of the game's.
+    /// Double-clicking such a file asks for [`Action::OpenInPlugin`].
     pub fn ui(
         &mut self,
         ui: &mut egui::Ui,
         name: &str,
         files: &[Entry],
-        opener: &dyn Fn(&str) -> Option<String>,
+        opener: &dyn Fn(&str) -> Option<Opens>,
     ) -> Option<Action> {
         let mut action = None;
         ui.horizontal(|ui| {
@@ -92,7 +111,7 @@ impl FileSystem {
         ui: &mut egui::Ui,
         entry: &Entry,
         filter: &str,
-        opener: &dyn Fn(&str) -> Option<String>,
+        opener: &dyn Fn(&str) -> Option<Opens>,
         action: &mut Option<Action>,
     ) {
         if !matches(entry, filter) {
@@ -153,13 +172,13 @@ impl FileSystem {
             dragged_name(ui, &response, &entry.name);
         }
         let response = match &opens_in {
-            Some(title) => response.on_hover_text(format!("Opens in 🔌 {title}")),
+            Some(opens) => response.on_hover_text(&opens.hint),
             None => response,
         };
         if is_scene || opens_in.is_some() {
             response.context_menu(|ui| {
-                if let Some(title) = &opens_in
-                    && ui.button(format!("Open in 🔌 {title}")).clicked()
+                if let Some(opens) = &opens_in
+                    && ui.button(&opens.button).clicked()
                 {
                     *action = Some(Action::OpenInPlugin(path()));
                 }
