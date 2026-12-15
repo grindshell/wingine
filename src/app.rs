@@ -720,6 +720,14 @@ where
         };
         event_loop.set_control_flow(control_flow);
     }
+
+    /// Closes the window and drops the game while the event loop is still alive. On Wayland,
+    /// egui's clipboard talks to the event loop's display from a thread of its own, and
+    /// `run_app` drops the event loop before it returns: a clipboard dropped after that destroys
+    /// what it made on a display that's gone, and the program crashes as it quits.
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        self.state = None;
+    }
 }
 
 /// Whether `event` is one egui doesn't hear, which then goes to the game alone: a key it doesn't
