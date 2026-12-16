@@ -21,7 +21,8 @@ and games laid out in [scenes](docs/scenes.md). Scenes and scripts are edited in
 - **3D views** among the 2D: meshes, glTF models and billboarded sprites, meshes showing a sprite
   once across each face or repeated at a fixed size whatever theirs, lit by a sun that can
   cast shadows and by
-  lights at places that can cast shadows or keep to a box, glowing where they give off light of
+  lights at places that can cast shadows or keep to a box, their light passing white and easing
+  toward it where a view has highlights, glowing where they give off light of
   their own, see-through where they're drawn blended, fading
   into fog with distance, under a sky that fog fades into, for 2.5D games, rendered at the
   canvas's resolution, leaving out what's out of sight, drawing the meshes that show one texture
@@ -209,7 +210,8 @@ standing on them. Its level is a [3D view](docs/scenes.md#3d-views) of meshes an
 Blender, on a floor of one plane whose flagstones repeat a square to each tile, with billboarded
 sprites for the hero and candles, each candle a light once it's lit, glowing: four with shadows,
 which take every shadow map a view has, and the fifth, in a gap between two walls, kept to a box
-round the gap instead.
+round the gap instead. A candle flares as it's lit, its light passing white by the view's
+highlights.
 
 ![The hero after lighting every candle in the cellar, with the mouse naming a barrel](docs/screenshots/cellar.png)
 

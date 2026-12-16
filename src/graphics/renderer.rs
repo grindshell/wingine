@@ -94,6 +94,10 @@ struct ViewUniform {
     /// The point the sun's shadows reach out from, then how far short of their reach they begin
     /// to fade.
     sun_center: [f32; 4],
+    /// How many times white its light can be on a surface, and the brightness past which what it
+    /// shows eases toward white, then nothing, then 1 if it has highlights, or 0, for light that
+    /// stops at white.
+    highlights: [f32; 4],
     lights: [LightUniform; Light::MAX],
     /// What maps the world onto each of its lights' shadow maps.
     shadow_maps: [Mat4; Light::SHADOW_MAPS],
@@ -2126,6 +2130,10 @@ fn view_uniform(
         }
         None => (Zeroable::zeroed(), [0.0; 4], [0.0; 4]),
     };
+    let highlights = match lighting.highlights() {
+        Some(highlights) => [highlights.most, highlights.knee, 0.0, 1.0],
+        None => [0.0; 4],
+    };
     let mut uniform = ViewUniform {
         view_proj,
         light_direction: [x, y, z, 0.0],
@@ -2145,6 +2153,7 @@ fn view_uniform(
         sun_map,
         sun_shadow,
         sun_center,
+        highlights,
         lights: Zeroable::zeroed(),
         shadow_maps: Zeroable::zeroed(),
     };

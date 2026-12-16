@@ -5506,6 +5506,26 @@ fn scene_views_work_from_luau() {
             .eval::<(f32, f32)>("view:lighting().shadows.reach, view:lighting().shadows.darkness"),
         (6.0, 1.0)
     );
+    // Its light stops at white until it has highlights, which then say how far past it.
+    assert!(simulation.eval::<bool>("view:lighting().highlights == nil"));
+    simulation.exec("view:set_lighting({ highlights = { most = 3 } })");
+    assert_eq!(
+        simulation
+            .eval::<(f32, f32)>("view:lighting().highlights.most, view:lighting().highlights.knee"),
+        (3.0, 0.8)
+    );
+    let mut refused = |highlights: &str| {
+        simulation.eval::<String>(&format!(
+            "tostring(select(2, pcall(view.set_lighting, view, {{ highlights = {highlights} }})))"
+        ))
+    };
+    let said = refused("{ most = 0.5 }");
+    assert!(said.contains("1 or more"), "{said}");
+    let said = refused("{}");
+    assert!(said.contains("`most`"), "{said}");
+    simulation.exec(
+        "view:set_lighting({ color = '#000000', ambient = '#ffffff', shadows = { reach = 6 } })",
+    );
 
     // Moved, turned, stretched and recolored, as the next frame shows.
     simulation.exec(

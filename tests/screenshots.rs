@@ -15,9 +15,9 @@ use image::{RgbaImage, imageops};
 use wingine::{
     Context,
     graphics::{
-        Align, Blend, Camera, Camera3d, Canvas, Color, Fog, Font, Light, Lighting, Mesh, MeshData,
-        MeshVertex, Model, ModelPart, Resolution, Scaling, Sky, Sprite, SpriteSheet, SunShadows,
-        Texture, View3d,
+        Align, Blend, Camera, Camera3d, Canvas, Color, Fog, Font, Highlights, Light, Lighting,
+        Mesh, MeshData, MeshVertex, Model, ModelPart, Resolution, Scaling, Sky, Sprite,
+        SpriteSheet, SunShadows, Texture, View3d,
     },
     headless::{Comparison, Headless, Image},
     math::{Affine, Affine3, Bounds3, Rect},
@@ -1661,6 +1661,7 @@ fn blended_meshes_mirrored_are_lit_by_the_way_they_face() {
             color: Color::WHITE,
             ambient: Color::BLACK,
             shadows: None,
+            highlights: None,
         },
         ..View3d::new(camera, Rect::new(0.0, 0.0, 20.0, 20.0))
     };
@@ -2193,6 +2194,7 @@ fn models_repeat_textures_and_show_double_sided_backs() {
                         color: Color::WHITE,
                         ambient: Color::BLACK,
                         shadows: None,
+                        highlights: None,
                     },
                     ..View3d::new(camera, Rect::new(0.0, 0.0, 64.0, 64.0))
                 };
@@ -2597,6 +2599,7 @@ fn meshes_normals() {
                         color: Color::WHITE,
                         ambient: Color::BLACK,
                         shadows: None,
+                        highlights: None,
                     },
                     ..View3d::new(camera, Rect::new(0.0, 0.0, 64.0, 64.0))
                 };
@@ -2638,6 +2641,7 @@ fn lights_at_places() {
             color: Color::BLACK,
             ambient: Color::rgb8(0x18, 0x18, 0x20),
             shadows: None,
+            highlights: None,
         },
         ..View3d::new(camera, Rect::new(0.0, 0.0, 128.0, 96.0))
     };
@@ -2715,6 +2719,7 @@ fn lights_spots() {
             color: Color::BLACK,
             ambient: Color::BLACK,
             shadows: None,
+            highlights: None,
         },
         ..View3d::new(camera, Rect::new(0.0, 0.0, 128.0, 64.0))
     };
@@ -2783,6 +2788,7 @@ fn lights_on_billboards() {
             color: Color::BLACK,
             ambient: Color::BLACK,
             shadows: None,
+            highlights: None,
         },
         ..View3d::new(camera, Rect::new(0.0, 0.0, 64.0, 32.0))
     };
@@ -2905,6 +2911,105 @@ fn fog_over_distance() {
     }
 
     assert_screenshot(&headless.adapter_name(), "fog_over_distance", frame);
+}
+
+/// A sunlit floor, a block and a ball under a lamp three times as bright as white, as a blast's
+/// light would be. With light stopping at white, the lamp shows little on the sunlit floor; with
+/// highlights, it shows past white, easing toward it. What's lit no brighter than their knee
+/// shows as it did.
+#[test]
+fn highlights_past_white() {
+    let mut headless = headless();
+    let ctx = headless.context();
+    let ground = ctx.create_mesh(&MeshData::plane([8.0, 8.0])).unwrap();
+    let cube = ctx.create_mesh(&MeshData::cube(1.0)).unwrap();
+    let sphere = ctx.create_mesh(&MeshData::sphere(0.6, 16, 8)).unwrap();
+    let camera = Camera3d::perspective([0.03, 3.51, 5.02], [0.0, 0.3, 0.0], 0.8);
+    let sunlit = Lighting {
+        direction: [0.0, -1.0, 0.0],
+        color: Color::rgb8(0xc0, 0xc0, 0xc0),
+        ambient: Color::rgb8(0x40, 0x40, 0x40),
+        shadows: None,
+        highlights: None,
+    };
+    let view = View3d {
+        lighting: sunlit,
+        ..View3d::new(camera, Rect::new(0.0, 0.0, 128.0, 96.0))
+    };
+    let lamp = Light {
+        energy: 3.0,
+        ..Light::point([0.0, 1.5, 0.0], Color::rgb8(0xff, 0xb0, 0x60), 5.0)
+    };
+    let floor = Color::rgb8(0xd0, 0xd0, 0xd0);
+    let mut render = |highlights: Option<Highlights>| {
+        let view = View3d {
+            lighting: Lighting {
+                highlights,
+                ..sunlit
+            },
+            ..view
+        };
+        headless
+            .render(128, 96, |canvas| {
+                canvas.clear(Color::rgb8(0x08, 0x08, 0x10));
+                let mut view = canvas.begin_3d(view);
+                view.add_light(lamp);
+                view.draw_mesh(&ground, Affine3::IDENTITY, None, floor);
+                let left =
+                    Affine3::from_translation([-1.4, 0.5, -0.4]) * Affine3::from_rotation_y(0.5);
+                view.draw_mesh(&cube, left, None, Color::rgb8(0xd0, 0x60, 0x30));
+                let right = Affine3::from_translation([1.3, 0.6, 0.0]);
+                view.draw_mesh(&sphere, right, None, Color::WHITE);
+            })
+            .unwrap()
+    };
+    let highlights = Highlights::new(3.0);
+    let plain = render(None);
+    let frame = render(Some(highlights));
+    // Highlights that can't be are none.
+    let none = render(Some(Highlights::new(0.5)));
+    assert_alike(&plain, &none, 0, "highlights whose most is below 1");
+
+    let pixel = |image: &Image, point: [f32; 3]| {
+        let [x, y] = view.project(point).expect("it's in view");
+        image.pixel(x as u32, y as u32)
+    };
+    // The floor's far corner is out of the lamp's reach, lit by the sun and ambient light below
+    // the knee, so it shows as it did.
+    let corner = [3.5, 0.0, -3.5];
+    assert_eq!(lamp.level_at(corner), 0.0);
+    assert_eq!(pixel(&frame, corner), pixel(&plain, corner));
+    // Under the lamp, its light and the sun's together are past white. Stopping at white, the
+    // floor shows little warmer than the sun leaves it; with highlights, its red and green ease
+    // toward white, as `Highlights::shown` says, and its blue, below the knee, is as it was.
+    let under = [0.0, 0.0, 0.0];
+    let [sun, ambient, warm, grey] =
+        [sunlit.color, sunlit.ambient, lamp.color, floor].map(Color::to_linear);
+    let level = lamp.level_at(under);
+    let lit = |channel: usize, most: f32| {
+        let light = sun[channel] + ambient[channel] + level * warm[channel];
+        grey[channel] * light.min(most)
+    };
+    let bytes = |[r, g, b]: [f32; 3]| {
+        let color = Color::from_linear([r, g, b, 1.0]);
+        [color.r, color.g, color.b].map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8)
+    };
+    let stopped = bytes([0, 1, 2].map(|channel| lit(channel, 1.0)));
+    let past = bytes([0, 1, 2].map(|channel| highlights.shown(lit(channel, highlights.most))));
+    for (image, expected) in [(&plain, stopped), (&frame, past)] {
+        let shown = pixel(image, under);
+        assert!(
+            (0..3).all(|channel| shown[channel].abs_diff(expected[channel]) <= 3),
+            "{shown:?} isn't {expected:?}"
+        );
+    }
+    assert!(
+        past[0] > stopped[0] + 30 && past[1] > stopped[1] + 20,
+        "{past:?}"
+    );
+    assert_eq!(past[2], stopped[2]);
+
+    assert_screenshot(&headless.adapter_name(), "highlights_past_white", frame);
 }
 
 /// Whether two pixels are the same color, within what GPUs differ by.
@@ -3233,6 +3338,7 @@ fn dark_view(camera: Camera3d, [width, height]: [f32; 2]) -> View3d {
             color: Color::BLACK,
             ambient: Color::BLACK,
             shadows: None,
+            highlights: None,
         },
         ..View3d::new(camera, Rect::new(0.0, 0.0, width, height))
     }
@@ -3686,6 +3792,7 @@ fn sun_view(camera: Camera3d, [width, height]: [f32; 2], shadows: Option<SunShad
             color: Color::WHITE,
             ambient: Color::BLACK,
             shadows,
+            highlights: None,
         },
         ..View3d::new(camera, Rect::new(0.0, 0.0, width, height))
     }
@@ -4225,6 +4332,7 @@ fn particles_in_a_view() {
                 color: Color::rgb8(0xa0, 0xa0, 0xa0),
                 ambient: Color::rgb8(0x30, 0x30, 0x38),
                 shadows: None,
+                highlights: None,
             },
             fog: Some(Fog {
                 color: Color::rgb8(0x08, 0x08, 0x0c),

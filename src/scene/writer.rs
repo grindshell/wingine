@@ -16,7 +16,7 @@ use super::{
     },
 };
 use crate::{
-    graphics::{Align, Blend, Camera3d, Color, Fog, Lighting, Projection, Sky},
+    graphics::{Align, Blend, Camera3d, Color, Fog, Highlights, Lighting, Projection, Sky},
     lua::{DEFAULT_FOV, is_identifier},
     particles::ParticleSettings,
 };
@@ -215,7 +215,8 @@ impl Writer {
         let direction = lighting.direction != default.direction;
         let color = !same_color(lighting.color, default.color);
         let ambient = !same_color(lighting.ambient, default.ambient);
-        if !(direction || color || ambient || lighting.shadows.is_some()) {
+        let others = lighting.shadows.is_some() || lighting.highlights.is_some();
+        if !(direction || color || ambient || others) {
             return Ok(());
         }
         self.key("lighting");
@@ -238,6 +239,17 @@ impl Writer {
             if shadows.darkness != 1.0 {
                 self.number_field("darkness", shadows.darkness)
                     .map_err(at)?;
+            }
+            self.close();
+            self.end_field();
+        }
+        if let Some(highlights) = lighting.highlights {
+            let at = |err: String| format!("lighting.highlights: {err}");
+            self.key("highlights");
+            self.open();
+            self.number_field("most", highlights.most).map_err(at)?;
+            if highlights.knee != Highlights::KNEE {
+                self.number_field("knee", highlights.knee).map_err(at)?;
             }
             self.close();
             self.end_field();
@@ -1712,6 +1724,9 @@ mod tests {
             lighting = {
                 direction = { 0, -1, 0 },
                 ambient = "#202020",
+                highlights = {
+                    most = 3,
+                },
             },
             fog = {
                 color = "#102030",
@@ -1797,6 +1812,10 @@ mod tests {
                     reach = 12,
                     darkness = 0.75,
                 },
+                highlights = {
+                    most = 2,
+                    knee = 0.5,
+                },
             },
             fog = {
                 far = 20,
@@ -1859,6 +1878,10 @@ mod tests {
         assert_eq!([shadows.reach, shadows.darkness], [12.0, 0.75]);
         assert_eq!(map.lighting.direction, Lighting::default().direction);
         assert_eq!(view.lighting.shadows, None);
+        // Their light passes white, the first's easing past the usual knee, which isn't written.
+        assert_eq!(view.lighting.highlights, Some(Highlights::new(3.0)));
+        let highlights = map.lighting.highlights.expect("the map has highlights");
+        assert_eq!([highlights.most, highlights.knee], [2.0, 0.5]);
         // Written and read back from Rust, every field the same.
         let written = scene.to_luau().unwrap();
         assert_eq!(parse(&written), scene);

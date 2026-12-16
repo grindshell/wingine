@@ -37,4 +37,4 @@ pub use sprite::{Sprite, SpriteSheet};
 pub use texture::Texture;
 #[cfg(any(feature = "egui", feature = "models"))]
 pub(crate) use texture::WeakTexture;
-pub use view3d::{Canvas3d, Fog, Light, Lighting, Sky, SunShadows, View3d};
+pub use view3d::{Canvas3d, Fog, Highlights, Light, Lighting, Sky, SunShadows, View3d};

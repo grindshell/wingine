@@ -120,11 +120,15 @@
 //!   table `{ position, target, up, fov, height, near, far }`: `position` and `target` are
 //!   vectors, and the rest optional, `fov` (radians, for perspective, 0.8 by default) and
 //!   `height` (world units, for none) being the projection, one or the other. [`Lighting`] is a
-//!   table `{ direction, color, ambient, shadows }`, any of them left out keeping its default:
-//!   `shadows` ([`SunShadows`], none) is a table `{ reach, darkness }`, with which the view's
-//!   meshes and models in the sunlight's way shade what's behind them, out to `reach` world
-//!   units, which it must have, above 0, from the point the camera looks at, fading over its
-//!   last tenth, a shadow taking `darkness` (1, from 0 to 1) of the sun's light. [`Fog`] is
+//!   table `{ direction, color, ambient, shadows, highlights }`, any of them left out keeping
+//!   its default: `shadows` ([`SunShadows`], none) is a table `{ reach, darkness }`, with which
+//!   the view's meshes and models in the sunlight's way shade what's behind them, out to `reach`
+//!   world units, which it must have, above 0, from the point the camera looks at, fading over
+//!   its last tenth, a shadow taking `darkness` (1, from 0 to 1) of the sun's light; and
+//!   `highlights` ([`Highlights`], none, for light that stops at white) is a table
+//!   `{ most, knee }`, with which the view's light can be as much as `most` times white, which
+//!   it must have, 1 or more, and what it shows eases toward white past `knee` (0.8, from 0 to
+//!   below 1). [`Fog`] is
 //!   a table `{ color, near, far }`: what a view shows fades to `color` (white) from `near` (0)
 //!   world units from its camera to `far`, which it must have, more than `near`. [`Sky`] is a
 //!   table `{ zenith, horizon, ground, band }`: what a view shows wherever nothing is drawn,
@@ -319,9 +323,9 @@ use crate::{
     audio::{PlaySettings, Sound},
     folders::{Entry, EntryKind, Folder},
     graphics::{
-        Animation, Blend, Camera3d, Color, Fog, Font, Light, Lighting, Mesh, Model, ModelClip,
-        ModelPart, Pose, Projection, Scaling, Sky, Sprite, SpriteSheet, SunShadows, TextLayout,
-        Texture,
+        Animation, Blend, Camera3d, Color, Fog, Font, Highlights, Light, Lighting, Mesh, Model,
+        ModelClip, ModelPart, Pose, Projection, Scaling, Sky, Sprite, SpriteSheet, SunShadows,
+        TextLayout, Texture,
     },
     grid::{Direction, GridMover},
     input::{Control, GamepadButton, Key, MouseButton},
@@ -1690,7 +1694,8 @@ impl FromLua for Camera3d {
 impl FromLua for Lighting {
     fn from_lua(value: mlua::Value, _: &mlua::Lua) -> mlua::Result<Self> {
         let mlua::Value::Table(table) = &value else {
-            let message = "expected a table { direction, color, ambient, shadows }".into();
+            let message =
+                "expected a table { direction, color, ambient, shadows, highlights }".into();
             return Err(conversion_error(&value, "Lighting", message));
         };
         let default = Lighting::default();
@@ -1705,7 +1710,33 @@ impl FromLua for Lighting {
                 .get::<Option<Color>>("ambient")?
                 .unwrap_or(default.ambient),
             shadows: table.get("shadows")?,
+            highlights: table.get("highlights")?,
         })
+    }
+}
+
+impl FromLua for Highlights {
+    /// A table of a `most`, and a `knee` unless it's [`Highlights::KNEE`].
+    fn from_lua(value: mlua::Value, _: &mlua::Lua) -> mlua::Result<Self> {
+        let mlua::Value::Table(table) = &value else {
+            let message = "expected a table { most, knee }".into();
+            return Err(conversion_error(&value, "Highlights", message));
+        };
+        let Some(most) = table.get::<Option<f32>>("most")? else {
+            let message = "a view's highlights have a `most`, how many times white light can be \
+                           on a surface";
+            return Err(mlua::Error::runtime(message));
+        };
+        let highlights = Highlights {
+            most,
+            knee: table
+                .get::<Option<f32>>("knee")?
+                .unwrap_or(Highlights::KNEE),
+        };
+        match highlights.problem() {
+            Some(problem) => Err(mlua::Error::runtime(problem)),
+            None => Ok(highlights),
+        }
     }
 }
 
@@ -1938,9 +1969,10 @@ impl IntoLua for Camera3d {
 
 impl IntoLua for Lighting {
     /// A table `{ direction, color, ambient }`, its colors numbers `0xRRGGBBAA`, with `shadows`,
-    /// a table `{ reach, darkness }`, if its sun casts them.
+    /// a table `{ reach, darkness }`, if its sun casts them, and `highlights`, a table
+    /// `{ most, knee }`, if its light passes white.
     fn into_lua(self, lua: &mlua::Lua) -> mlua::Result<mlua::Value> {
-        let table = lua.create_table_with_capacity(0, 4)?;
+        let table = lua.create_table_with_capacity(0, 5)?;
         table.set("direction", vector(self.direction))?;
         table.set("color", packed_color(self.color))?;
         table.set("ambient", packed_color(self.ambient))?;
@@ -1949,6 +1981,12 @@ impl IntoLua for Lighting {
             sun.set("reach", shadows.reach)?;
             sun.set("darkness", shadows.darkness)?;
             table.set("shadows", sun)?;
+        }
+        if let Some(highlights) = self.highlights {
+            let past = lua.create_table_with_capacity(0, 2)?;
+            past.set("most", highlights.most)?;
+            past.set("knee", highlights.knee)?;
+            table.set("highlights", past)?;
         }
         Ok(mlua::Value::Table(table))
     }

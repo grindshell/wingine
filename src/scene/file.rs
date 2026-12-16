@@ -17,7 +17,8 @@ use super::{
 use crate::{
     Error, Result,
     graphics::{
-        Align, Blend, Camera3d, Color, Fog, Light, Lighting, MeshData, Projection, Sky, SunShadows,
+        Align, Blend, Camera3d, Color, Fog, Highlights, Light, Lighting, MeshData, Projection, Sky,
+        SunShadows,
     },
     lua::{
         DEFAULT_FOV, is_identifier,
@@ -2571,7 +2572,8 @@ fn read_camera(camera: Value) -> Result<Camera3d, String> {
     }
 }
 
-/// A view's lighting, `{ direction, color, ambient, shadows }`, each the default's if left out.
+/// A view's lighting, `{ direction, color, ambient, shadows, highlights }`, each the default's if
+/// left out.
 fn read_lighting(lighting: Value) -> Result<Lighting, String> {
     let mut fields = Fields::new(lighting, "`lighting`")?;
     let default = Lighting::default();
@@ -2595,13 +2597,34 @@ fn read_lighting(lighting: Value) -> Result<Lighting, String> {
     let color = light("color", default.color)?;
     let ambient = light("ambient", default.ambient)?;
     let shadows = fields.take("shadows").map(read_sun_shadows).transpose()?;
+    let highlights = fields.take("highlights").map(read_highlights).transpose()?;
     fields.finish("`lighting`")?;
     Ok(Lighting {
         direction,
         color,
         ambient,
         shadows,
+        highlights,
     })
+}
+
+/// A view's highlights, `{ most, knee }`: easing past [`Highlights::KNEE`] where that's left out.
+fn read_highlights(highlights: Value) -> Result<Highlights, String> {
+    let mut fields = Fields::new(highlights, "`lighting.highlights`")?;
+    let Some(most) = fields.take("most") else {
+        return Err("`lighting.highlights` must have a `most`".into());
+    };
+    let most = finite(most, "lighting.highlights.most")?;
+    let knee = match fields.take("knee") {
+        Some(knee) => finite(knee, "lighting.highlights.knee")?,
+        None => Highlights::KNEE,
+    };
+    fields.finish("`lighting.highlights`")?;
+    let highlights = Highlights { most, knee };
+    match highlights.problem() {
+        Some(problem) => Err(problem),
+        None => Ok(highlights),
+    }
 }
 
 /// A sun's shadows, `{ reach, darkness }`: taking all of its light where that's left out.
@@ -3320,6 +3343,13 @@ fn lighting_value(lighting: &Lighting) -> Value {
             ),
         ];
         fields.insert("shadows".to_owned(), Value::Map(shadows.into()));
+    }
+    if let Some(highlights) = lighting.highlights {
+        let highlights = [
+            ("most".to_owned(), Value::Number(highlights.most.into())),
+            ("knee".to_owned(), Value::Number(highlights.knee.into())),
+        ];
+        fields.insert("highlights".to_owned(), Value::Map(highlights.into()));
     }
     Value::Map(fields)
 }
@@ -4337,6 +4367,43 @@ mod tests {
             ("shadows = true", "shadows"),
         ] {
             let err = shadows_of(fields).unwrap_err();
+            assert!(err.contains(said), "{fields}: {err}");
+        }
+        // A view's light stops at white unless it says how light past white shows, easing past
+        // the usual knee unless it says where.
+        let highlights_of = |fields: &str| -> std::result::Result<Option<Highlights>, String> {
+            let source = format!(
+                "return {{ format = 4, children = {{ {{ name = 'view', kind = 'view3d', \
+                 width = 1, height = 1, {bare} lighting = {{ {fields} }} }} }} }}"
+            );
+            let scene = parse(&source).map_err(|err| err.to_string())?;
+            match &scene.children[0].kind {
+                KindDef::View3d(def) => Ok(def.lighting.highlights),
+                kind => panic!("{kind:?}"),
+            }
+        };
+        assert_eq!(highlights_of(""), Ok(None));
+        assert_eq!(def.lighting.highlights, None);
+        assert_eq!(
+            highlights_of("highlights = { most = 3 }"),
+            Ok(Some(Highlights::new(3.0)))
+        );
+        assert_eq!(
+            highlights_of("highlights = { most = 2, knee = 0.6 }"),
+            Ok(Some(Highlights {
+                most: 2.0,
+                knee: 0.6
+            }))
+        );
+        for (fields, said) in [
+            ("highlights = {}", "`most`"),
+            ("highlights = { most = 0.5 }", "most"),
+            ("highlights = { most = 2, knee = 1 }", "knee"),
+            ("highlights = { most = 2, knee = -0.1 }", "knee"),
+            ("highlights = { most = 2, bloom = true }", "bloom"),
+            ("highlights = 2", "highlights"),
+        ] {
+            let err = highlights_of(fields).unwrap_err();
             assert!(err.contains(said), "{fields}: {err}");
         }
 

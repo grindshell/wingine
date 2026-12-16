@@ -11,8 +11,10 @@
 -- the fifth, in the gap between two walls, casts none: it keeps to a box round the gap, its
 -- `bounds`, and lights nothing through the walls either side. A lit candle smokes: each holds a
 -- `smoke`, particles in the view rising from its wick, lit by the flames and fading as they rise,
--- which start as it's lit. Walk with the arrow keys or WASD, and point at a prop with the mouse to
--- name it.
+-- which start as it's lit. A candle flares as it's lit, its flame three times as bright for a
+-- moment: the view's `highlights` let its light pass white, so the flagstones round it turn pale
+-- rather than stopping at their own color. Walk with the arrow keys or WASD, and point at a prop
+-- with the mouse to name it.
 --
 -- A tile is a world unit, with columns along `x` and rows along `z`, so up the map is away from
 -- the camera, and each node of the view stands on the tile its position is in.
@@ -34,6 +36,10 @@ local STEP_TIME = 0.18
 local _, HERO_HEIGHT = hero:size()
 -- Where the camera is from the hero, whom it looks at.
 local CAMERA_OFFSET = vector.create(0, 7, 3.5)
+-- How much brighter than it burns a candle's flame is as it's lit, and for how many seconds it
+-- fades from that.
+local FLARE = 2
+local FLARE_TIME = 0.35
 
 local DIRECTIONS = { "up", "down", "left", "right" }
 for _, direction in DIRECTIONS do
@@ -54,6 +60,8 @@ type Candle = {
     column: number,
     row: number,
     lit: boolean,
+    -- When it was lit, in `cellar.time`.
+    lit_at: number,
 }
 
 -- The column and row of the tile a node of the view stands on.
@@ -84,6 +92,7 @@ for _, node in view:tagged("candle") do
         column = column,
         row = row,
         lit = false,
+        lit_at = 0,
     })
 end
 
@@ -172,6 +181,7 @@ function update(dt: number)
     for _, candle in cellar.candles do
         if not candle.lit and candle.column == column and candle.row == row then
             candle.lit = true
+            candle.lit_at = cellar.time
             candle.flame:set_visible(true)
             candle.smoke:set_emitting(true)
             cellar.lit += 1
@@ -199,7 +209,9 @@ function draw()
             local color = wg.graphics.color({ r = glow, g = glow * 0.85, b = glow * 0.45 })
             candle.node:set_tint(color)
             candle.node:set_glow(color)
-            candle.flame:set_light({ energy = glow })
+            -- Flaring as it's lit, and fading fast, then slower, to how it burns.
+            local left = math.max(1 - (cellar.time - candle.lit_at) / FLARE_TIME, 0)
+            candle.flame:set_light({ energy = glow + FLARE * left * left })
         end
     end
     hero:set_position_3d(cellar.hero_position())

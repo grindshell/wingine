@@ -57,6 +57,10 @@ struct View {
     // The point the sun's shadows reach out from, then how far short of their reach they begin
     // to fade.
     sun_center: vec4<f32>,
+    // How many times white its light can be on a surface, and the brightness past which what it
+    // shows eases toward white, then nothing, then 1 if it has highlights, or 0, for light that
+    // stops at white.
+    highlights: vec4<f32>,
     lights: array<Light, 32>,
     // What maps the world onto each shadow map, as a camera at its light would see it.
     shadow_maps: array<mat4x4<f32>, 24>,
@@ -532,9 +536,25 @@ fn shade(in: VertexOut, front_facing: bool, color: vec3<f32>, emitted: vec3<f32>
         light += color_inner.rgb * level;
     }
     // What it gives off, and how much of its own colors it shows, whatever lights it: added to
-    // what light shows of it, unshaded, and as bright as white at most, as light is.
+    // what light shows of it, unshaded, and as bright as white at most, as light is; or with the
+    // view's highlights, light up to their most, and what it shows eased toward white past their
+    // knee.
+    if view.highlights.w > 0.5 {
+        let most = vec3<f32>(view.highlights.x);
+        return eased(color * min(light, most) + emitted + color * in.glow, view.highlights.y);
+    }
     return min(
         color * min(light, vec3<f32>(1.0)) + emitted + color * in.glow,
         vec3<f32>(1.0),
     );
+}
+
+// What a view with highlights shows of `shown`, each channel apart: as it is up to `knee`, and
+// past it, nearer white the brighter it is, without reaching it, as steep at the knee either
+// side. `Highlights::shown` works it out on the CPU: change them together.
+fn eased(shown: vec3<f32>, knee: f32) -> vec3<f32> {
+    let room = 1.0 - knee;
+    let over = max(shown - vec3<f32>(knee), vec3<f32>(0.0));
+    let past = vec3<f32>(knee) + room * (vec3<f32>(1.0) - exp(-over / room));
+    return select(shown, past, shown > vec3<f32>(knee));
 }

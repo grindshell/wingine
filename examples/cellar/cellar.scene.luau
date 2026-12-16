@@ -26,6 +26,9 @@ return {
             lighting = {
                 color = "#807870",
                 ambient = "#383844",
+                highlights = {
+                    most = 3,
+                },
             },
             children = {
                 {

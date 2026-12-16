@@ -186,14 +186,18 @@
 //!   `reach` and optionally a `darkness` (1), with which the view's meshes and models in the
 //!   sunlight's way shade what's behind them, out to `reach` world units from the point the
 //!   camera looks at, a shadow taking `darkness` of the sun's light, from 0 to 1, in a shadow
-//!   map of the sun's own, 2048 texels across the reach each way; and `lights`, a list of
+//!   map of the sun's own, 2048 texels across the reach each way; `highlights`, a table of a
+//!   `most`, 1 or more, and optionally a `knee` (0.8), with which the view's light can be as much
+//!   as `most` times white, and what it shows eases toward white past `knee`, from 0 to below 1,
+//!   rather than stopping there; and `lights`, a list of
 //!   lights at places: each a table of a `position` (a vector), and optionally a `color`
 //!   (white), a `range` in world units (5), across which its light falls off in a straight line
 //!   to nothing, and an `energy` (1), times its color; and for a spot light, a `cone`, half its
 //!   angle in radians, the `direction` it shines (a vector), and the `edge` of the cone it fades
 //!   across, a part of it from 0 to 1 (0). A view is lit by 32 lights at once: of those reaching
 //!   what its camera sees, the nearest to the camera. All a view's light together lights a
-//!   surface no brighter than white. With `shadows` (`false`), the view's meshes and models in
+//!   surface no brighter than white, or with `highlights`, than their `most` times white. With
+//!   `shadows` (`false`), the view's meshes and models in
 //!   a light's way shade what's behind them, with hard edges; billboards shade nothing. A view
 //!   has 24 shadow maps, which the lights nearest its camera take first: a spot light whose
 //!   `cone` is no more than a sixth of a turn takes one, and any other light six. A light there

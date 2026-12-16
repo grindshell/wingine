@@ -181,21 +181,27 @@ fn standing_on_every_candle_lights_them_all() {
     let [up, down, left, right] = [Key::Up, Key::Down, Key::Left, Key::Right];
     walk(&mut simulation, &[right, right, up]);
     assert_eq!(simulation.eval::<u32>("cellar.lit"), 1);
-    // Its flame lights the cellar around it, flickering.
+    // Its flame lights the cellar around it, flaring as it's lit, past white, which the view's
+    // highlights show.
     assert_eq!(simulation.context().frame_stats().lights, 1);
     // It's a point light with shadows, which are in six maps.
     assert_eq!(simulation.context().frame_stats().shadow_maps, 6);
-    let energy: f32 = simulation.eval(
-        "(function()
-            for _, candle in cellar.candles do
-                if candle.lit then
-                    return candle.flame:light().energy
+    let energy = |simulation: &mut Simulation<LuauGame>| -> f32 {
+        simulation.eval(
+            "(function()
+                for _, candle in cellar.candles do
+                    if candle.lit then
+                        return candle.flame:light().energy
+                    end
                 end
-            end
-            return 0
-        end)()",
-    );
-    assert!((0.8..=1.0).contains(&energy), "{energy}");
+                return 0
+            end)()",
+        )
+    };
+    let flare = energy(&mut simulation);
+    assert!(flare > 1.5, "{flare}");
+    let most: f32 = simulation.eval("cellar.world:lighting().highlights.most");
+    assert!(most > 1.0, "{most}");
     // And it glows warm, its red the most.
     let glow: u32 = simulation.eval(
         "(function()
@@ -222,6 +228,9 @@ fn standing_on_every_candle_lights_them_all() {
         end)()",
     );
     assert!(smoke.0 > 0 && smoke.1 == 0, "{smoke:?}");
+    // Its flare is over by now, and it burns, flickering.
+    let burning = energy(&mut simulation);
+    assert!((0.8..=1.0).contains(&burning), "{burning}");
     walk(&mut simulation, &[down, right, right, up, up, up, up]);
     assert_eq!(simulation.eval::<u32>("cellar.lit"), 2);
     // Standing on a lit candle again lights nothing more.

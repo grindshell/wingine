@@ -1910,6 +1910,7 @@ mod host {
                         color: color(lighting.color),
                         ambient: color(lighting.ambient),
                         shadows: None,
+                        highlights: None,
                     },
                     fog: None,
                     sky: None,

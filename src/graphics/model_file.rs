@@ -1832,6 +1832,7 @@ mod tests {
                             color: Color::WHITE,
                             ambient: Color::BLACK,
                             shadows: None,
+                            highlights: None,
                         },
                         ..View3d::new(camera, Rect::new(0.0, 0.0, 32.0, 32.0))
                     };

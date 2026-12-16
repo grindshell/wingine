@@ -242,8 +242,11 @@ references in their own right.
   farther. A first-person camera looks at a point half the reach ahead for shadows to reach
   ahead of it, which changes nothing it sees. A view showing only its sky takes no lights or
   shadow maps.
+  With `Highlights`, `shade` caps light at their `most` rather than white and eases what it
+  shows past their knee (`eased`, which `Highlights::shown` follows); the sky and blending still
+  stop at white, the canvas being 8 bits a channel.
   `Lighting` and `View3d` stay `Copy`, and the ABI's view is unchanged, so native libraries can't
-  add lights, a sun's shadows, fog or a sky, and their draws glow and cast shadows a batch at a
+  add lights, a sun's shadows, highlights, fog or a sky, and their draws glow and cast shadows a batch at a
   time, not each (`draw_meshes_with`, `draw_meshes_glowing`, `draw_billboards_with`,
   `draw_billboards_glowing`;
   `native.rs` sets glow black and shadows cast for the rest).

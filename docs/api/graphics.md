@@ -29,7 +29,8 @@ functions work in `draw` and inside a [`paint:scene` callback](gui.md#paint).
 - [Text](#text): [`default_font`](#graphicsdefault_font), [`load_font`](#graphicsload_font),
   [font files](#font-files), [`Font`](#font), [`TextLayout`](#textlayout)
 - [3D views](#3d-views): [`begin_3d`](#graphicsbegin_3d) ([lights](#lights),
-  [shadows](#shadows), [fog](#fog), [sky](#sky), [glow](#glow)), [`draw_mesh`](#graphicsdraw_mesh)
+  [shadows](#shadows), [fog](#fog), [sky](#sky), [glow](#glow), [highlights](#highlights)),
+  [`draw_mesh`](#graphicsdraw_mesh)
   ([tiling](#tiling)), [`draw_model`](#graphicsdraw_model), [`draw_model_part`](#graphicsdraw_model_part), [`draw_billboard`](#graphicsdraw_billboard),
   [`draw_text_3d`](#graphicsdraw_text_3d),
   [`project`](#graphicsproject), [`ray`](#graphicsray), [`hit_box`](#graphicshit_box)
@@ -1325,11 +1326,12 @@ The lighting's table:
 | `color` | The sun's light, a [`Color`](README.md#color), on surfaces facing it, and less on those turned partly away. By default, `"#cccccc"`. |
 | `ambient` | The light on every surface, even those facing away from the sun. By default, `"#808080"`. |
 | `shadows` | How the sun casts [shadows](#the-suns-shadows): a table of a `reach` and, optionally, a `darkness`. By default, the sun casts none. |
+| `highlights` | How light past white shows: a table of a `most` and, optionally, a `knee`, below. By default, light stops at white. |
 | `lights` | Lights at places in the view, such as lamps and torches: a list of tables, below. By default, none. |
 
 White light shows a surface as it is, and all of a view's light together lights it no brighter
-than that. For no shading at all, light everything with ambient light alone:
-`{ color = "#000000", ambient = "#ffffff" }`.
+than that, unless the view has [highlights](#highlights). For no shading at all, light
+everything with ambient light alone: `{ color = "#000000", ambient = "#ffffff" }`.
 
 #### Lights
 
@@ -1592,6 +1594,40 @@ counts toward the view's 32 lights. It fades into fog as anything does.
 -- A sign that reads in the dark, and the lamp over it, which lights what's under it.
 wg.graphics.draw_model(sign, vector.create(0, 3, -4), { glow = "#ffffff" })
 wg.graphics.draw_mesh(bulb, lamp, { casts_shadow = false, glow = "#ffffff" })
+```
+
+#### Highlights
+
+All of a view's light together lights a surface no brighter than white does, so a surface shows
+no brighter than its own color. Where the sun already lights a surface nearly that brightly, a
+flash, a muzzle's or a blast's, shows little on it. A view's `highlights` let light past white:
+
+| Field | What it is |
+|---|---|
+| `most` | How many times white the view's light can be on a surface, 1 or more. A surface then shows up to that many times its color. |
+| `knee` | How bright a channel of what the view shows can be before it eases toward white, from 0 to below 1, in linear light, as light adds up: 0.8 is a channel of `e7`. By default, 0.8. |
+
+What a pixel shows, lit, glowing and giving off light, is as it would be without highlights up
+to `knee`, and past it, nearer white the brighter it is, without reaching it, so what's lit
+brighter than white turns pale rather than flat. Each channel eases apart from the others, so a
+bright orange turns yellow, then white, as fire does. In exchange, what showed as white shows a
+little below it: `#f7f7f7`, with the knee at 0.8. Fog fades what's shown as it does
+without highlights. The view's [sky](#sky) still stops at white, and so does what
+[blends](#blend-modes) onto what the canvas holds, such as particles that add: each particle eases,
+but those over each other add up to white at most.
+
+```lua
+-- A sunlit yard, where a blast's light, 3 times white, still shows on the sunlit ground.
+wg.graphics.begin_3d({
+    camera = camera,
+    lighting = {
+        direction = vector.create(-0.45, -1, 0.35),
+        color = "#e8dcc8",
+        ambient = "#6a7078",
+        highlights = { most = 3 },
+        lights = { { position = blast + vector.create(0, 3, 0), color = "#ffb060", range = 20, energy = 2.5 } },
+    },
+})
 ```
 
 #### What's out of sight

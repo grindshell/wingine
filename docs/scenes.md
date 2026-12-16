@@ -589,8 +589,11 @@ fills the canvas; it moves with its node, but doesn't turn or stretch. Its other
   the sun casts them: the view's meshes and models shade what's behind them from it, out to
   `reach` world units, which shadows must have, from the point the camera looks at, a shadow
   taking `darkness` (`1`) of the sun's light, from 0 to 1. See
-  [the sun's shadows](api/graphics.md#the-suns-shadows). Lights at places aren't listed here:
-  they're the view's `light` nodes.
+  [the sun's shadows](api/graphics.md#the-suns-shadows). With `highlights`, `{ most = 3 }`, the
+  view's light can be as much as `most` times white, 1 or more, and what it shows eases toward
+  white past `knee` (`0.8`), from 0 to below 1, rather than stopping there. See
+  [highlights](api/graphics.md#highlights). Lights at places aren't listed here: they're the
+  view's `light` nodes.
 - `fog`, if the view has any: `{ color = "#10141f", near = 24, far = 48 }`. What the view shows
   fades to `color` (`"#ffffff"`) with its distance from the camera, from none at `near` (`0`)
   world units to nothing else at `far`, which a fog must have, more than `near`. A view without

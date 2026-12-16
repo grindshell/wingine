@@ -90,7 +90,8 @@ impl View3d {
 
 /// How a 3D view is lit: by a sun, whose light comes from one direction, and by ambient light from
 /// all around. Colors multiply what surfaces show, so white lights them as they are, and
-/// together they light them no brighter than that.
+/// together they light them no brighter than that, unless the view's [`Highlights`] let light
+/// past white.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Lighting {
     /// The way the sun's light goes: `[0.0, -1.0, 0.0]` straight down. Its length doesn't matter.
@@ -102,6 +103,10 @@ pub struct Lighting {
     /// How the sun casts shadows, or `None` for a sun that casts none. Shadows that can't be,
     /// such as ones with no `reach`, are none, and so are those of a sun that gives no light.
     pub shadows: Option<SunShadows>,
+    /// How light past white shows, or `None` for light that stops at white, as it did before
+    /// views had highlights. Highlights that can't be, such as ones whose `most` is below 1, are
+    /// none.
+    pub highlights: Option<Highlights>,
 }
 
 impl Lighting {
@@ -111,19 +116,95 @@ impl Lighting {
         color: Color::BLACK,
         ambient: Color::WHITE,
         shadows: None,
+        highlights: None,
     };
+
+    /// Its highlights, if it has ones that can be.
+    pub(crate) fn highlights(&self) -> Option<Highlights> {
+        self.highlights.filter(|h| h.problem().is_none())
+    }
 }
 
 impl Default for Lighting {
     /// A sun high above and a little in front, to the right, so the tops of things are brightest,
-    /// then their fronts, then their right-hand sides. It casts no shadows.
+    /// then their fronts, then their right-hand sides. It casts no shadows, and its light stops
+    /// at white.
     fn default() -> Self {
         Self {
             direction: [-0.3, -1.0, -0.5],
             color: Color::rgb(0.8, 0.8, 0.8),
             ambient: Color::rgb(0.5, 0.5, 0.5),
             shadows: None,
+            highlights: None,
         }
+    }
+}
+
+/// Light past white in a view ([`Lighting::highlights`]). Without them, a view's light, its sun's,
+/// its ambient light and its lights at places together, lights a surface no brighter than
+/// white does, so a surface shows no brighter than its own color: a flash in sunlight shows
+/// little where the sun lights a surface nearly as brightly already. With them, light on a
+/// surface can be as much as `most` times white, so it shows up to that many times its color,
+/// and what the view shows, lit, glowing and giving off light, eases toward white past `knee`
+/// rather than stopping there ([`Highlights::shown`]), so what's lit brighter than white turns
+/// pale rather than flat.
+///
+/// Each channel of a pixel eases apart from the others, so a bright orange turns yellow and then
+/// white, as fire does. The view's sky, and what blends onto what the canvas already holds, such
+/// as particles that add, still stop at white, as before.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Highlights {
+    /// How many times white light can be on a surface: 1 or more.
+    pub most: f32,
+    /// How bright a channel of what the view shows can be before it eases toward white: from 0
+    /// to below 1, in linear light, as [`Color::to_linear`] gives it, so the usual 0.8 is a
+    /// channel of `0xe7`. What's no brighter shows as it would without highlights; what's at
+    /// white shows a little below it.
+    pub knee: f32,
+}
+
+impl Highlights {
+    /// The `knee` highlights have unless they say: what's brighter than this much of white
+    /// eases toward it.
+    pub const KNEE: f32 = 0.8;
+
+    /// Light up to `most` times white, easing toward white past [`Highlights::KNEE`].
+    pub const fn new(most: f32) -> Self {
+        Self {
+            most,
+            knee: Self::KNEE,
+        }
+    }
+
+    /// What's wrong with them, if they can't be.
+    pub(crate) fn problem(&self) -> Option<String> {
+        if !(self.most >= 1.0 && self.most.is_finite()) {
+            return Some(format!(
+                "the most of a view's highlights is 1 or more, not {}",
+                self.most
+            ));
+        }
+        if !(0.0..1.0).contains(&self.knee) {
+            return Some(format!(
+                "the knee of a view's highlights is from 0 to below 1, not {}",
+                self.knee
+            ));
+        }
+        None
+    }
+
+    /// What a view with these highlights shows of a channel `value` bright in linear light, of
+    /// what a pixel is lit, glowing and giving off, before fog: as it is up to `knee`, and past
+    /// it, nearer white
+    /// the brighter it is, without reaching it. It bends at the knee without a crease, being as
+    /// steep there either side. `mesh.wgsl`'s `eased` works it out for each pixel: change them
+    /// together.
+    pub fn shown(&self, value: f32) -> f32 {
+        if value <= self.knee {
+            return value;
+        }
+        let room = 1.0 - self.knee;
+        self.knee + room * (1.0 - (-(value - self.knee) / room).exp())
     }
 }
 
@@ -1452,7 +1533,8 @@ impl Canvas3d<'_> {
     /// How much of their own colors the meshes, models and billboards drawn in the view from now
     /// on show whatever lights them, each channel from black, nothing, as a view begins, to
     /// white, as full light would show them. It adds to the light that falls on them, which
-    /// stops at white, and isn't shaded: they glow, though they light nothing round them.
+    /// stops at white, or with the view's [`Highlights`] eases toward it, and isn't shaded: they
+    /// glow, though they light nothing round them.
     pub fn set_glow(&mut self, glow: Color) {
         let segment = self.canvas.segments.last_mut().expect("begin_3d adds one");
         segment.glow = glow;
@@ -2564,6 +2646,57 @@ mod tests {
             (0..N).all(|i| (actual[i] - expected[i]).abs() < 1e-4),
             "{actual:?} is not {expected:?}"
         );
+    }
+
+    #[test]
+    fn highlights_ease_toward_white_past_their_knee() {
+        let highlights = Highlights::new(3.0);
+        // Up to the knee, what's lit shows as it is.
+        for value in [0.0, 0.25, 0.5, Highlights::KNEE] {
+            assert_eq!(highlights.shown(value), value);
+        }
+        // Past it, brighter and brighter, as steep at first, and short of white until it's too
+        // near to tell apart, never past it.
+        let mut last = Highlights::KNEE;
+        for step in 1..=40 {
+            let value = Highlights::KNEE + step as f32 * 0.05;
+            let shown = highlights.shown(value);
+            assert!(shown > last && shown < 1.0, "{value} shows as {shown}");
+            last = shown;
+        }
+        assert!(highlights.shown(1e6) <= 1.0);
+        let nudge = 1e-3;
+        let slope = (highlights.shown(Highlights::KNEE + nudge) - Highlights::KNEE) / nudge;
+        assert!((slope - 1.0).abs() < 0.01, "{slope}");
+        // White shows a little below it, and a channel of 0.8 as 0xe7.
+        assert!((highlights.shown(1.0) - 0.9264).abs() < 1e-4);
+        assert_eq!(
+            Color::from_linear([Highlights::KNEE; 4]).to_rgba8()[0],
+            0xe7
+        );
+        // With the knee at 0, all of it eases.
+        let all = Highlights {
+            most: 2.0,
+            knee: 0.0,
+        };
+        assert!(all.shown(0.5) < 0.5);
+        // Ones that can't be.
+        for (most, knee) in [
+            (0.5, 0.8),
+            (f32::INFINITY, 0.8),
+            (f32::NAN, 0.8),
+            (2.0, 1.0),
+        ] {
+            assert!(
+                Highlights { most, knee }.problem().is_some(),
+                "{most} {knee}"
+            );
+        }
+        let lighting = Lighting {
+            highlights: Some(Highlights::new(0.5)),
+            ..Lighting::default()
+        };
+        assert_eq!(lighting.highlights(), None);
     }
 
     #[test]
@@ -4041,6 +4174,7 @@ mod tests {
                 color: Color::WHITE,
                 ambient: Color::BLACK,
                 shadows: Some(SunShadows::new(20.0)),
+                highlights: None,
             },
             ..View3d::new(camera, Rect::new(0.0, 0.0, 64.0, 48.0))
         };

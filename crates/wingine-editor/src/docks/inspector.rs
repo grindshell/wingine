@@ -14,7 +14,7 @@ use std::{
 
 use wingine::{
     Context,
-    graphics::{Align, Blend, Camera3d, Color, Fog, Projection, Sky, SunShadows},
+    graphics::{Align, Blend, Camera3d, Color, Fog, Highlights, Projection, Sky, SunShadows},
     gui::egui,
     math::Bounds3,
     particles::{Look, ParticleSettings},
@@ -702,6 +702,29 @@ impl Inspector {
                         // They reach somewhere, and take none of the sun's light to all of it.
                         shadows.reach = shadows.reach.max(0.01);
                         shadows.darkness = shadows.darkness.clamp(0.0, 1.0);
+                    }
+                    over.label(ui, "highlights", &["lighting"]);
+                    let mut past = lighting.highlights.is_some();
+                    let response = ui.checkbox(&mut past, "");
+                    response.widget_info(|| {
+                        let label = "highlights";
+                        egui::WidgetInfo::selected(egui::Role::CheckBox, true, past, label)
+                    });
+                    if response.changed() {
+                        // Twice white, to begin with.
+                        lighting.highlights = past.then(|| Highlights::new(2.0));
+                    }
+                    ui.end_row();
+                    if let Some(highlights) = &mut lighting.highlights {
+                        over.label(ui, "highlights' most", &["lighting"]);
+                        number(ui, "highlights' most", &mut highlights.most, 0.05);
+                        ui.end_row();
+                        over.label(ui, "highlights' knee", &["lighting"]);
+                        number(ui, "highlights' knee", &mut highlights.knee, 0.01);
+                        ui.end_row();
+                        // Light up to white or past it, easing from somewhere below white.
+                        highlights.most = highlights.most.max(1.0);
+                        highlights.knee = highlights.knee.clamp(0.0, 0.99);
                     }
                 });
                 ui.strong("Fog");

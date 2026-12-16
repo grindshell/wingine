@@ -313,7 +313,8 @@ export type Camera3d = {
 }
 
 --- How a 3D view is lit: by a sun, from one direction, and ambient light from all around. White
---- light shows surfaces as they are, and the two together light them no brighter than that.
+--- light shows surfaces as they are, and the two together light them no brighter than that,
+--- unless the view's highlights let light past white.
 export type Lighting = {
     --- The way the sun's light goes. By default, down from above, a little to the right and in
     --- front: `vector.create(-0.3, -1, -0.5)`.
@@ -324,6 +325,9 @@ export type Lighting = {
     ambient: Color?,
     --- How the sun casts shadows. By default, it casts none.
     shadows: SunShadows?,
+    --- How light past white shows. By default, light stops at white, and a surface shows no
+    --- brighter than its own color.
+    highlights: Highlights?,
     --- Lights at places in the view, for `graphics.begin_3d`. A scene's view is lit by its light
     --- nodes instead. A view is lit by 32 at once: of those that reach what its camera sees, the
     --- nearest to the camera.
@@ -342,9 +346,23 @@ export type SunShadows = {
     darkness: number?,
 }
 
+--- Light past white in a view: all its light together can be as much as `most` times white on a
+--- surface, which then shows up to that many times its color, and what the view shows eases
+--- toward white past `knee` rather than stopping there, each channel apart, so what's lit
+--- brighter than white turns pale. Its sky, and what blends onto the canvas, such as particles
+--- that add, still stop at white.
+export type Highlights = {
+    --- How many times white light can be on a surface, 1 or more.
+    most: number,
+    --- How bright a channel of what the view shows can be before it eases toward white, from 0
+    --- to below 1: no brighter, it shows as it would without highlights, and white shows a little
+    --- below white. By default, 0.8.
+    knee: number?,
+}
+
 --- What a light gives: a light node's settings, for `node:light` and `node:set_light`. Its light
 --- falls off in a straight line, to nothing at its range, and adds to the view's other light, all
---- of it together no brighter than white.
+--- of it together no brighter than white, or than its highlights' `most` times white.
 export type LightSettings = {
     --- Its light on a surface facing it squarely, at its place. By default, white. From
     --- `node:light`, a number.
