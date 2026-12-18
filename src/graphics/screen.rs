@@ -48,13 +48,16 @@ impl Scaling {
 }
 
 impl Resolution {
-    /// Why the GPU of `device` can't render a canvas at this resolution, if it can't.
-    pub(crate) fn problem(self, device: &wgpu::Device) -> Option<String> {
+    /// Why the GPU of `device` can't render a canvas at this resolution, `density` times its size,
+    /// if it can't.
+    pub(crate) fn problem(self, density: u32, device: &wgpu::Device) -> Option<String> {
         match self {
             Self::Window => None,
-            Self::Fixed { width, height } => {
-                super::gpu::texture_size_problem(device, "a fixed resolution", [width, height])
-            }
+            Self::Fixed { width, height } => super::gpu::texture_size_problem(
+                device,
+                "a fixed resolution at its density",
+                [width, height].map(|v| v.saturating_mul(density)),
+            ),
         }
     }
 }
@@ -64,7 +67,11 @@ impl Resolution {
 pub(crate) struct Screen {
     resolution: Resolution,
     scaling: Scaling,
-    /// For a fixed resolution: the canvas renders here, then is scaled onto the output.
+    /// How many pixels across a canvas pixel of a fixed resolution renders as, before it's scaled
+    /// onto the output, so sprites drawn smaller than their texels keep them.
+    density: u32,
+    /// For a fixed resolution: the canvas renders here, `density` times its size, then is scaled
+    /// onto the output.
     target: Option<RenderTarget>,
     /// Draws `target` onto the output.
     present: Canvas,
@@ -75,6 +82,7 @@ impl Screen {
         let mut screen = Self {
             resolution: Resolution::Window,
             scaling: Scaling::default(),
+            density: 1,
             target: None,
             present: Canvas::new(),
         };
@@ -96,6 +104,10 @@ impl Screen {
         }
     }
 
+    pub fn resolution(&self) -> Resolution {
+        self.resolution
+    }
+
     pub fn scaling(&self) -> Scaling {
         self.scaling
     }
@@ -103,6 +115,30 @@ impl Screen {
     /// Scales later canvases of a fixed resolution by `scaling`. It changes nothing without one.
     pub fn set_scaling(&mut self, scaling: Scaling) {
         self.scaling = scaling;
+    }
+
+    pub fn density(&self) -> u32 {
+        self.density
+    }
+
+    /// Renders later canvases of a fixed resolution `density` times their size, before scaling
+    /// them onto the output. It changes nothing without one.
+    pub fn set_density(&mut self, density: u32) {
+        assert!(density > 0, "a density must be at least 1");
+        if density != self.density {
+            self.density = density;
+            self.target = None;
+        }
+    }
+
+    /// The size, in pixels, a fixed resolution's canvas renders at before it's scaled: the
+    /// resolution, `density` times over. `None` without a fixed resolution, whose canvas renders
+    /// straight onto the output.
+    fn target_size(&self) -> Option<[u32; 2]> {
+        match self.resolution {
+            Resolution::Window => None,
+            Resolution::Fixed { width, height } => Some([width, height].map(|v| v * self.density)),
+        }
     }
 
     /// The canvas size for an output of `output` physical pixels at `scale_factor`.
@@ -153,16 +189,19 @@ impl Screen {
         output: &wgpu::TextureView,
         output_size: [u32; 2],
     ) {
-        let Resolution::Fixed { width, height } = self.resolution else {
+        let (Resolution::Fixed { width, height }, Some(size)) =
+            (self.resolution, self.target_size())
+        else {
             renderer.render(device, queue, canvas, output, output_size);
             return;
         };
         let target = self
             .target
-            .get_or_insert_with(|| renderer.create_render_target(device, width, height));
+            .get_or_insert_with(|| renderer.create_render_target(device, size[0], size[1]));
         // Drawn through the quad pipeline, which multiplies colors by their alpha again, so it
-        // must stay opaque, as a window's frame is.
-        renderer.render_opaque(device, queue, canvas, &target.view, [width, height]);
+        // must stay opaque, as a window's frame is. The canvas fills the target whatever its
+        // size, so at a density above 1 each of its pixels is that many across.
+        renderer.render_opaque(device, queue, canvas, &target.view, size);
 
         // `begin` clears to black, which fills the bars around the scaled canvas.
         self.present
@@ -350,6 +389,45 @@ mod tests {
             window.to_output([200.0, 100.0], [800, 600], 1.5),
             [300.0, 150.0]
         );
+    }
+
+    #[test]
+    fn density_renders_a_fixed_resolution_finer_on_the_same_canvas() {
+        let mut screen = Screen::new(Resolution::Fixed {
+            width: 320,
+            height: 180,
+        });
+        assert_eq!(screen.target_size(), Some([320, 180]));
+        screen.set_density(2);
+        assert_eq!(screen.target_size(), Some([640, 360]));
+        // The canvas, and where the output's points are on it, stay as they were.
+        assert_eq!(screen.canvas_size([1280, 720], 1.0), [320.0, 180.0]);
+        assert_eq!(
+            screen.to_canvas([640.0, 360.0], [1280, 720], 1.0),
+            [160.0, 90.0]
+        );
+        assert_eq!(
+            screen.to_output([160.0, 90.0], [1280, 720], 1.0),
+            [640.0, 360.0]
+        );
+        // Changing the resolution keeps the density.
+        screen.set_resolution(Resolution::Fixed {
+            width: 32,
+            height: 16,
+        });
+        assert_eq!(screen.target_size(), Some([64, 32]));
+
+        // Without a fixed resolution, the canvas renders straight onto the output.
+        let mut window = Screen::new(Resolution::Window);
+        window.set_density(3);
+        assert_eq!(window.target_size(), None);
+        assert_eq!(window.canvas_size([800, 600], 1.0), [800.0, 600.0]);
+    }
+
+    #[test]
+    #[should_panic(expected = "a density must be at least 1")]
+    fn density_is_at_least_1() {
+        Screen::new(Resolution::Window).set_density(0);
     }
 
     #[test]

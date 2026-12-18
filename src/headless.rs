@@ -74,10 +74,26 @@ impl Headless {
     ///
     /// If it's a fixed resolution smaller than 1x1, or larger than the GPU renders.
     pub fn set_resolution(&mut self, resolution: Resolution) {
-        if let Some(problem) = resolution.problem(&self.ctx.gpu.device) {
+        if let Some(problem) = resolution.problem(self.ctx.screen.density(), &self.ctx.gpu.device) {
             panic!("{problem}");
         }
         self.ctx.screen.set_resolution(resolution);
+    }
+
+    /// Renders later frames of a fixed resolution `density` times its size before scaling them
+    /// onto the frame, as [`WindowConfig::density`] does for a window.
+    ///
+    /// [`WindowConfig::density`]: crate::WindowConfig::density
+    ///
+    /// # Panics
+    ///
+    /// If it's 0, or makes the fixed resolution larger than the GPU renders.
+    pub fn set_density(&mut self, density: u32) {
+        let resolution = self.ctx.screen.resolution();
+        if let Some(problem) = resolution.problem(density, &self.ctx.gpu.device) {
+            panic!("{problem}");
+        }
+        self.ctx.screen.set_density(density);
     }
 
     /// Engine services, for loading the assets a frame draws.
@@ -326,9 +342,13 @@ impl<G: Game> Simulation<G> {
                 Some(folder)
             }
         };
-        if let Some(problem) = config.resolution.problem(&headless.ctx.gpu.device) {
+        if let Some(problem) = config
+            .resolution
+            .problem(config.density, &headless.ctx.gpu.device)
+        {
             return Err(Error::WindowConfig(problem));
         }
+        headless.ctx.screen.set_density(config.density);
         headless.set_resolution(config.resolution);
         headless.ctx.set_scaling(config.scaling);
         // Noted, as the game sets it: frames keep the window's size.

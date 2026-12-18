@@ -1200,6 +1200,68 @@ fn fixed_resolution_fit() {
     assert_screenshot(&headless.adapter_name(), "fixed_resolution_fit", frame);
 }
 
+/// A fixed resolution at a density of 2 renders each canvas pixel 2 pixels across before scaling
+/// the canvas to the frame, so a sprite drawn smaller than its texels keeps them: a 2x2 sprite
+/// drawn a canvas pixel square shows all four, where at a density of 1 it shows one of them. What's
+/// drawn in whole canvas pixels looks as it did, and the canvas is the same size.
+#[test]
+fn fixed_resolution_density() {
+    let mut headless = headless();
+    headless.set_resolution(Resolution::Fixed {
+        width: 4,
+        height: 2,
+    });
+    let red = [0xe0, 0x30, 0x30, 0xff];
+    let green = [0x30, 0xc0, 0x40, 0xff];
+    let blue = [0x30, 0x50, 0xe0, 0xff];
+    let gold = [0xf0, 0xc0, 0x30, 0xff];
+    let texture = headless
+        .context()
+        .create_texture(2, 2, &[red, green, blue, gold].concat())
+        .unwrap();
+    let sprite = texture.sprite();
+    let behind = [0x20, 0x20, 0x28, 0xff];
+    let draw = |canvas: &mut Canvas| {
+        assert_eq!((canvas.width(), canvas.height()), (4.0, 2.0));
+        canvas.clear(Color::rgb8(behind[0], behind[1], behind[2]));
+        canvas.draw_sprite(&sprite, Rect::new(1.0, 0.0, 1.0, 1.0), Color::WHITE);
+        canvas.fill_rect(Rect::new(3.0, 1.0, 1.0, 1.0), Color::WHITE);
+    };
+    // 4x a 4x2 canvas fills a 16x8 frame, a canvas pixel 4 pixels square.
+    let coarse = headless.render(16, 8, draw).unwrap();
+    headless.set_density(2);
+    let fine = headless.render(16, 8, draw).unwrap();
+    let near = |frame: &Image, at: [u32; 2], color: [u8; 4]| {
+        let shown = frame.pixel(at[0], at[1]);
+        let off = |i: usize| shown[i].abs_diff(color[i]) <= CHANNEL_TOLERANCE;
+        assert!((0..4).all(off), "{shown:?} at {at:?} is not {color:?}");
+    };
+    // At a density of 1, the sprite's canvas pixel is one of its texels all over.
+    let one = coarse.pixel(4, 0);
+    assert!([red, green, blue, gold].contains(&one), "{one:?}");
+    for at in [[7, 0], [4, 3], [7, 3]] {
+        near(&coarse, at, one);
+    }
+    // At 2, each texel is a quarter of it, 2 pixels square.
+    for (corner, color) in [
+        ([4, 0], red),
+        ([6, 0], green),
+        ([4, 2], blue),
+        ([6, 2], gold),
+    ] {
+        for at in [corner, [corner[0] + 1, corner[1] + 1]] {
+            near(&fine, at, color);
+        }
+    }
+    // Whole canvas pixels are as they were, and so is what's behind them.
+    for frame in [&coarse, &fine] {
+        near(frame, [12, 4], [0xff; 4]);
+        near(frame, [15, 7], [0xff; 4]);
+        near(frame, [0, 0], behind);
+        near(frame, [11, 7], behind);
+    }
+}
+
 /// A fixed resolution stretched to fill the frame both ways: 7/3 across and 8/3 down a 70x40
 /// frame, with no bars.
 #[test]

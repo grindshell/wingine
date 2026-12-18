@@ -146,7 +146,10 @@ wg.graphics.draw_sprite(coin, 80, 20, { r = 1, g = 1, b = 1, a = 0.5 }) -- half 
 wg.graphics.draw_sprite(coin, 100, 20, nil, 32, 32) -- twice the size of a 16x16 sprite
 ```
 
-Sprites are sampled nearest-neighbor, so pixel art stays crisp. Consecutive sprites from the same
+Sprites are sampled nearest-neighbor, so pixel art stays crisp. Drawn smaller than its texels, a
+sprite loses some, unless the game has a fixed resolution with a
+[`density`](../project-structure.md#density) that keeps them: at 2, a 64x64 sprite drawn 32x32
+shows every texel. Consecutive sprites from the same
 image are drawn together in one draw call, so drawing everything from one sprite sheet in a row is
 cheaper than alternating between sheets.
 
@@ -1256,7 +1259,7 @@ canvas. It takes its place among what's drawn in 2D: what's drawn before it is u
 drawn after it, such as a HUD, is over it. Within a view, nearer things hide farther ones, whatever
 order they're drawn in. A view renders at the canvas's resolution, so with a fixed
 [`resolution`](../project-structure.md#resolution) it has the same large pixels as the rest of the
-game.
+game, or finer ones at a [`density`](../project-structure.md#density) above 1.
 
 3D positions are Luau's vectors, made with `vector.create(x, y, z)`, which add, subtract and
 scale with `+`, `-` and `*`. Coordinates are right-handed with `y` up: looking along `-z`, `x` points

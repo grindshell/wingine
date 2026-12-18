@@ -42,6 +42,9 @@
 //!     -- that fits, with black bars, the default; "fit", as large as fits keeping its shape; or
 //!     -- "stretch", filling it both ways.
 //!     scaling = "fit",
+//!     -- How many pixels across each canvas pixel of a fixed resolution renders as, before the
+//!     -- canvas is scaled: at 2, a sprite drawn at half its size keeps every texel. By default, 1.
+//!     density = 2,
 //!     -- Whether frames wait for the display's refresh (true by default). Turning it off shows
 //!     -- how long frames really take.
 //!     vsync = false,
@@ -872,6 +875,12 @@ pub fn config(folder: impl AsRef<Path>) -> Result<Config> {
             message: "`scaling`: it scales a fixed `resolution`, and there's none".into(),
         });
     }
+    if settings.contains_key("density")? && config.window.resolution == Resolution::Window {
+        return Err(Error::Script {
+            path,
+            message: "`density`: it renders a fixed `resolution` finer, and there's none".into(),
+        });
+    }
     Ok(config)
 }
 
@@ -896,6 +905,7 @@ fn apply_setting(
         "resizable" => window.resizable = lua.unpack(value)?,
         "fullscreen" => window.fullscreen = lua.unpack(value)?,
         "scaling" => window.scaling = lua.unpack(value)?,
+        "density" => window.density = positive(lua.unpack(value)?)?,
         "vsync" => window.vsync = lua.unpack(value)?,
         "debug_key" => window.debug_key = Some(lua.unpack(value)?),
         "identity" => {

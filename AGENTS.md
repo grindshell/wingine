@@ -101,6 +101,8 @@ references in their own right.
   worked out on the CPU as quads are recorded. Vertices are 20 bytes, colors sRGB bytes made
   linear in the shader. A fixed resolution renders offscreen, its target cleared opaque since
   drawing it onto the output premultiplies again, then onto the output as its `Scaling` says.
+  Its target is `density` times its size (`WindowConfig::density`), the canvas filling it, so
+  drawing stays in canvas pixels while a sprite drawn smaller than its texels keeps them.
   Sprites aren't instanced: rendering is a fifth of the shmup's frame, so it isn't the limit. An
   `Animation` doesn't keep time; games ask it for the frame at a time. Shaders are WGSL files
   beside the code that loads them.
@@ -558,7 +560,8 @@ game's tests check: after editing one, write it again with `SceneFile::write`.
 
 - Drawing coordinates are canvas pixels, origin top-left, `y` down. The canvas is the window's
   logical size (`Resolution::Window`), or a fixed size scaled up by whole numbers with bars
-  (`Resolution::Fixed`, for pixel art), or by `Scaling::Fit` or `Stretch`.
+  (`Resolution::Fixed`, for pixel art), or by `Scaling::Fit` or `Stretch`, rendered at its
+  size or `density` times it, for art finer than the canvas.
 - `Canvas::set_camera` switches to world coordinates, applied on the CPU as quads are recorded,
   so switching costs nothing. Draw the world with a camera, then `set_camera(None)` for the HUD.
 - Tiles are `[column, row]` (`[i32; 2]`), the map's top-left at the world origin. A `GridMover`

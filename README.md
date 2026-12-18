@@ -15,7 +15,8 @@ and games laid out in [scenes](docs/scenes.md). Scenes and scripts are edited in
 - **Rendering** with [wgpu](https://wgpu.rs): sprites, sprite sheets, rectangles, lines and
   circles, batched by texture, blended normally or added, multiplied or screened over what's under
   them, and textures of pixels a game works out, written again as they change. A fixed resolution scales up by whole numbers for crisp pixel art, or to fit or fill the
-  window, which can cover the screen.
+  window, which can cover the screen, and may render finer than its size, for art drawn finer
+  than its pixels.
 - **Timing**: an update a frame, or at a fixed rate so games play the same at any frame rate.
   Frame stats and a headless benchmark show where the time goes.
 - **3D views** among the 2D: meshes, glTF models and billboarded sprites, meshes showing a sprite

@@ -234,6 +234,7 @@ return {
     fullscreen = "borderless",
     resolution = { width = 320, height = 180 },
     scaling = "fit",
+    density = 2,
     vsync = true,
     update_rate = 60,
     debug_key = "F3",
@@ -307,6 +308,30 @@ It's an error without a fixed resolution, since the canvas is then the window. T
 as it plays with [`window.set_scaling`](api/window.md#windowset_scaling), and
 [Scaling a fixed resolution](api/window.md#scaling-a-fixed-resolution) says how each fills
 screens of different shapes.
+
+### `density`
+
+How finely a fixed [`resolution`](#resolution) renders: each of its canvas pixels is `density`
+pixels across, before the canvas is scaled to the window as [`scaling`](#scaling) says. By
+default, 1, the canvas's own size. A whole number of at least 1:
+
+```lua
+return { resolution = { width = 320, height = 180 }, density = 2 }
+```
+
+The canvas stays the resolution's size, and the game draws in its pixels, as the mouse's position
+is: what it draws a whole number of canvas pixels wide looks as it does at 1. But it renders at
+`density` times that size, 640x360 at 2, so a sprite drawn smaller than its texels keeps them: a
+64x64 sprite drawn 32x32 shows every one, where at 1 it shows a quarter of them. That's art drawn
+finer than the canvas, such as characters with twice the detail of the tiles they stand on, or a
+game moving from coarse art to finer art a sprite at a time.
+
+What it renders is scaled to the window by the canvas's scale over the density, which is whole
+only where the canvas's scale is a multiple of it. At 2, a 640x360 canvas renders at 1280x720,
+which a 2560x1440 screen shows twice over, but a 1920x1080 screen one and a half times, so art
+drawn finer than the canvas looks uneven there, its texels 1 and 2 pixels wide by turns, as
+[`"fit"`](#scaling) makes them. It's an error without a fixed resolution, since the canvas is then
+the window, which renders at the screen's own pixels.
 
 ### `vsync`
 

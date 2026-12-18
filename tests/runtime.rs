@@ -64,6 +64,7 @@ fn settings_come_from_conf_luau() {
                 fullscreen = 'exclusive',
                 resolution = { width = 160, height = 120 },
                 scaling = 'stretch',
+                density = 2,
                 vsync = false,
                 update_rate = 60,
                 debug_key = 'F3',
@@ -79,6 +80,7 @@ fn settings_come_from_conf_luau() {
     assert!(!window.resizable);
     assert_eq!(window.fullscreen, Fullscreen::Exclusive);
     assert_eq!(window.scaling, Scaling::Stretch);
+    assert_eq!(window.density, 2);
     assert!(!window.vsync);
     assert_eq!(window.update_rate, Some(60.0));
     assert_eq!(window.debug_key, Some(Key::F3));
@@ -143,6 +145,7 @@ fn without_settings_the_title_is_the_folders_name() {
     assert_eq!(config.window.resolution, Resolution::Window);
     assert_eq!(config.window.fullscreen, Fullscreen::Off);
     assert_eq!(config.window.scaling, Scaling::Whole);
+    assert_eq!(config.window.density, 1);
     assert!(config.window.vsync);
     assert_eq!(config.window.update_rate, None);
     assert!(config.libraries.is_empty());
@@ -568,6 +571,16 @@ fn unknown_or_invalid_settings_are_errors() {
             "scaling_without_resolution",
             "return { scaling = 'fit' }",
             "`scaling`: it scales a fixed `resolution`, and there's none",
+        ),
+        (
+            "density_without_resolution",
+            "return { density = 2 }",
+            "`density`: it renders a fixed `resolution` finer, and there's none",
+        ),
+        (
+            "density_zero",
+            "return { resolution = { width = 10, height = 10 }, density = 0 }",
+            "`density`: runtime error: must be at least 1",
         ),
     ] {
         let folder = game(test, &[("conf.luau", conf)]);

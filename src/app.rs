@@ -90,6 +90,12 @@ pub struct WindowConfig {
     /// game changes it with [`Context::set_scaling`]. Without a fixed resolution, it changes
     /// nothing.
     pub scaling: Scaling,
+    /// How many pixels across each pixel of a fixed resolution's canvas renders as, before the
+    /// canvas is scaled to the window: at 2, a 320x180 canvas renders at 640x360, so a sprite
+    /// drawn at half its size keeps every texel, as art drawn twice as fine as the canvas wants.
+    /// Drawing stays in canvas pixels. 1, the default, renders the canvas at its own size.
+    /// Without a fixed resolution, it changes nothing. A density must be at least 1.
+    pub density: u32,
     /// Whether frames wait for the display's refresh. Without vsync, frames come as fast as the
     /// game can make them (and may tear), which shows how much time a frame really takes.
     pub vsync: bool,
@@ -126,6 +132,7 @@ impl Default for WindowConfig {
             fullscreen: Fullscreen::Off,
             resolution: Resolution::Window,
             scaling: Scaling::Whole,
+            density: 1,
             vsync: true,
             update_rate: None,
             debug_key: None,
@@ -1016,7 +1023,7 @@ impl<G: Game> State<G> {
         init: impl FnOnce(&mut Context) -> Result<G>,
     ) -> Result<Self> {
         let timestep = Timestep::new(config.update_rate);
-        if let Some(problem) = config.resolution.problem(&gpu.device) {
+        if let Some(problem) = config.resolution.problem(config.density, &gpu.device) {
             return Err(Error::WindowConfig(problem));
         }
         let surface = WindowSurface::new(&gpu, window.clone(), surface, config.vsync);
@@ -1036,6 +1043,7 @@ impl<G: Game> State<G> {
         // The game is built knowing the canvas size, as it is in a `Simulation`.
         ctx.screen.set_resolution(config.resolution);
         ctx.screen.set_scaling(config.scaling);
+        ctx.screen.set_density(config.density);
         let size = window.inner_size();
         ctx.canvas_size = ctx
             .screen
