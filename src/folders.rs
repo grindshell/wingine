@@ -680,7 +680,24 @@ mod tests {
             folder.read("deep/er/down.md").unwrap().as_deref(),
             Some(&b"\xff not UTF-8"[..])
         );
-        assert!(!folder.path().join("wanderer.md.partial").exists());
+        // Nothing a write went to first is left beside what it wrote.
+        let names: Vec<_> = fs::read_dir(folder.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert!(
+            !names.iter().any(|name| name.ends_with(".partial")),
+            "{names:?}"
+        );
+
+        // And a file of the player's own named like one is never written over.
+        folder.write("wanderer.md.partial", b"mine").unwrap();
+        folder.write("wanderer.md", b"# Again\n").unwrap();
+        assert_eq!(
+            text(&folder, "wanderer.md.partial").as_deref(),
+            Some("mine")
+        );
+        assert_eq!(text(&folder, "wanderer.md").as_deref(), Some("# Again\n"));
     }
 
     #[test]

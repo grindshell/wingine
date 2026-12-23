@@ -255,27 +255,51 @@ impl Saves {
     }
 }
 
-/// Writes `contents` to the file at `path`, replacing any: in full to `<path>.partial` first,
+/// Writes `contents` to the file at `path`, replacing any: in full to a new file beside it first,
 /// which then takes the old file's place, so stopping partway through leaves the old one as it
-/// was.
+/// was. The new file is this write's own (see [`create_partial`]), so writes of one file at
+/// once, as two windows of a game saving make, each replace it whole, in either order.
 pub(crate) fn write_replacing(path: &Path, contents: &[u8]) -> Result<()> {
-    let mut partial = path.as_os_str().to_owned();
-    partial.push(".partial");
-    let partial = PathBuf::from(partial);
-    write_synced(&partial, contents)
+    let error = |source| Error::WriteFile {
+        path: path.to_owned(),
+        source,
+    };
+    let (partial, file) = create_partial(path).map_err(error)?;
+    write_synced(file, contents)
         .and_then(|()| fs::rename(&partial, path))
         .map_err(|source| {
             let _ = fs::remove_file(&partial);
-            Error::WriteFile {
-                path: path.to_owned(),
-                source,
-            }
+            error(source)
         })
 }
 
-/// Writes `contents` to a new file at `path`, and waits until it's on the disk.
-fn write_synced(path: &Path, contents: &[u8]) -> io::Result<()> {
-    let mut file = File::create(path)?;
+/// Makes the file a write of `path` goes to first, `<path>.<process>-<count>.partial`, and gives
+/// it with its path. It's always a new file: a name something has already is passed over,
+/// whether a process with this one's ID left it, stopping partway, or it's a file of the
+/// player's own, which is never written over.
+fn create_partial(path: &Path) -> io::Result<(PathBuf, File)> {
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    // The web has no processes to tell apart, and no files to make either.
+    let process = if cfg!(target_arch = "wasm32") {
+        0
+    } else {
+        process::id()
+    };
+    loop {
+        let count = COUNT.fetch_add(1, Ordering::Relaxed);
+        let mut partial = path.as_os_str().to_owned();
+        partial.push(format!(".{process}-{count}.partial"));
+        let partial = PathBuf::from(partial);
+        match File::create_new(&partial) {
+            Ok(file) => return Ok((partial, file)),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(err) => return Err(err),
+        }
+    }
+}
+
+/// Writes `contents` to `file`, and waits until it's on the disk.
+fn write_synced(mut file: File, contents: &[u8]) -> io::Result<()> {
     file.write_all(contents)?;
     file.sync_all()
 }
@@ -491,21 +515,73 @@ mod tests {
         assert_eq!(saves.list().unwrap(), ["slot"]);
     }
 
+    /// The names of what's in `folder`, in order.
+    fn names(folder: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
     #[test]
-    fn a_file_that_fails_to_be_replaced_stays_as_it_was() {
+    fn a_file_is_replaced_by_one_written_whole_beside_it() {
         let folder = TemporaryFolder::new();
         fs::create_dir(folder.path()).unwrap();
         let path = folder.path().join("level.scene.luau");
         write_replacing(&path, b"return 1\n").unwrap();
         write_replacing(&path, b"return 2\n").unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "return 2\n");
-        assert!(!folder.path().join("level.scene.luau.partial").exists());
+        assert_eq!(names(folder.path()), ["level.scene.luau"]);
 
-        // Something in the way of the new file.
-        fs::create_dir(folder.path().join("level.scene.luau.partial")).unwrap();
-        let err = write_replacing(&path, b"return 3\n").unwrap_err();
-        assert!(err.to_string().contains("level.scene.luau"), "{err}");
-        assert_eq!(fs::read_to_string(&path).unwrap(), "return 2\n");
+        // A file of someone's own beside it, whatever it's named, is left as it is.
+        let theirs = folder.path().join("level.scene.luau.partial");
+        fs::write(&theirs, "theirs").unwrap();
+        write_replacing(&path, b"return 3\n").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "return 3\n");
+        assert_eq!(fs::read_to_string(&theirs).unwrap(), "theirs");
+
+        // What can't be replaced stays as it was, with nothing left beside it.
+        let blocked = folder.path().join("blocked.luau");
+        fs::create_dir(&blocked).unwrap();
+        let err = write_replacing(&blocked, b"return 4\n").unwrap_err();
+        assert!(err.to_string().contains("blocked.luau"), "{err}");
+        assert!(blocked.is_dir());
+        assert_eq!(
+            names(folder.path()),
+            [
+                "blocked.luau",
+                "level.scene.luau",
+                "level.scene.luau.partial"
+            ]
+        );
+    }
+
+    #[test]
+    fn writes_of_one_file_at_once_each_replace_it_whole() {
+        let folder = TemporaryFolder::new();
+        fs::create_dir(folder.path()).unwrap();
+        let path = folder.path().join("slot.luau");
+        let contents = |writer: usize| format!("return {writer}\n").repeat(2000);
+        let writers: Vec<_> = (0..8)
+            .map(|writer| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    for _ in 0..20 {
+                        // Windows may refuse to replace a file as another write replaces it;
+                        // a write that fails still leaves a whole file and nothing beside it.
+                        let _ = write_replacing(&path, contents(writer).as_bytes());
+                    }
+                })
+            })
+            .collect();
+        for writer in writers {
+            writer.join().unwrap();
+        }
+        let written = fs::read_to_string(&path).unwrap();
+        assert!((0..8).any(|writer| written == contents(writer)));
+        assert_eq!(names(folder.path()), ["slot.luau"]);
     }
 
     #[test]

@@ -287,9 +287,10 @@ references in their own right.
     note and a bake pinned in tests check platforms agree.
   - `render.rs` bakes a song to a 16-bit WAV, a loop's tails mixed into its start
     (`wingine bake`). `live.rs` plays one on the audio thread (`Audio::play_song`,
-    `PlayingSong`): commands in and reports out over bounded channels, nothing allocated there,
-    the sequencer made at the mixer's rate on its first `process`. A live song and a bake at that
-    rate are the same samples.
+    `PlayingSong`): commands in and events out over bounded channels, nothing allocated there,
+    the sequencer made at the mixer's rate on its first `process`. Where it is and that it ended
+    aren't queued but kept for the game to read (`Shared`), so a game that stops updating, as a
+    minimized one does, loses neither. A live song and a bake at that rate are the same samples.
   - Events and positions reach the game in `Audio::advance`, after each update, so an update
     hears what the mixer played to the last. A Luau test resumes after its frame's advance, so it
     hears a song's events an update before the game does.

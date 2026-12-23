@@ -2,11 +2,15 @@
 //! the [`PlayingSong`] by which the game changes it and hears what happens.
 //!
 //! The game sends the sound changes through a queue, which it takes in before each buffer it
-//! renders, and the sound sends back what happens and where it is through another, which
+//! renders, and the sound sends back what happens through another, which
 //! [`Audio::advance`](crate::audio::Audio) takes in once an update. Both queues are bounded, so
 //! neither side allocates as they're used, and neither waits for the other: a change sent to a
 //! full queue is dropped with a warning, and so is an event the game hasn't taken in, which only
-//! a game stalled for seconds leaves.
+//! a game that stopped updating for a long while leaves, as a minimized one does.
+//!
+//! Where the song is and whether it has ended aren't queued: the sound keeps the latest where the
+//! game reads it (`Shared`), so a game that took nothing in for however long still finds where
+//! its song is, and hears that it ended, whatever the queue dropped.
 //!
 //! The sound makes its sequencer at the rate it's first asked to render at, which the audio
 //! thread knows and the game doesn't. Without a sound device, the mixer renders at game time, as
@@ -16,6 +20,7 @@ use std::{
     convert::Infallible,
     sync::{
         Arc,
+        atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
         mpsc::{Receiver, SyncSender, TrySendError, sync_channel},
     },
 };
@@ -32,8 +37,8 @@ use crate::{Error, Result, audio::setting_problem};
 /// How many changes may wait for the audio thread.
 const COMMANDS: usize = 256;
 
-/// How many events and positions may wait for the game.
-const REPORTS: usize = 4096;
+/// How many events may wait for the game.
+const EVENTS: usize = 4096;
 
 /// Frames rendered at a time, within what the mixer asks for.
 const CHUNK: usize = 256;
@@ -119,11 +124,61 @@ enum Command {
     Stop(f32),
 }
 
-/// What the audio thread tells the game.
-#[derive(Clone, Copy, Debug)]
-enum Report {
-    Heard(SongEvent),
-    Position(SongPosition),
+/// What the audio thread keeps for the game to read whenever it next looks, rather than queue:
+/// only the latest matters, and a queue the game doesn't take in fills.
+#[derive(Debug)]
+struct Shared {
+    /// Odd while the position is being written, and changed by every write, so a read knows
+    /// whether what it read was one position, whole.
+    writes: AtomicU32,
+    section: AtomicUsize,
+    /// The beat, as an `f64`'s bits.
+    beat: AtomicU64,
+    /// The tempo, as an `f64`'s bits.
+    tempo: AtomicU64,
+    /// Whether the song has ended, set once [`SongEvent::End`] has been sent, or dropped.
+    ended: AtomicBool,
+    /// How many events the full queue has dropped since the game last asked.
+    dropped: AtomicU32,
+}
+
+impl Shared {
+    fn at(position: SongPosition) -> Self {
+        Self {
+            writes: AtomicU32::new(0),
+            section: AtomicUsize::new(position.section),
+            beat: AtomicU64::new(position.beat.to_bits()),
+            tempo: AtomicU64::new(position.tempo.to_bits()),
+            ended: AtomicBool::new(false),
+            dropped: AtomicU32::new(0),
+        }
+    }
+
+    /// Says where the song is. Only the audio thread writes, and it never waits.
+    fn set_position(&self, position: SongPosition) {
+        let writes = self.writes.load(Ordering::SeqCst);
+        self.writes.store(writes.wrapping_add(1), Ordering::SeqCst);
+        self.section.store(position.section, Ordering::SeqCst);
+        self.beat.store(position.beat.to_bits(), Ordering::SeqCst);
+        self.tempo.store(position.tempo.to_bits(), Ordering::SeqCst);
+        self.writes.store(writes.wrapping_add(2), Ordering::SeqCst);
+    }
+
+    /// Where the song was last said to be, reading again if the audio thread wrote meanwhile.
+    fn position(&self) -> SongPosition {
+        loop {
+            let writes = self.writes.load(Ordering::SeqCst);
+            let position = SongPosition {
+                section: self.section.load(Ordering::SeqCst),
+                beat: f64::from_bits(self.beat.load(Ordering::SeqCst)),
+                tempo: f64::from_bits(self.tempo.load(Ordering::SeqCst)),
+            };
+            if writes.is_multiple_of(2) && self.writes.load(Ordering::SeqCst) == writes {
+                return position;
+            }
+            std::hint::spin_loop();
+        }
+    }
 }
 
 /// A song playing, by which the game changes it and hears what happens in it, as
@@ -133,7 +188,8 @@ pub struct PlayingSong {
     performance: Performance,
     song: Song,
     commands: SyncSender<Command>,
-    reports: Receiver<Report>,
+    heard: Receiver<SongEvent>,
+    shared: Arc<Shared>,
     events: Vec<SongEvent>,
     position: SongPosition,
     paused: bool,
@@ -166,7 +222,13 @@ impl PlayingSong {
             return Err(Error::PlayAudio(problem));
         }
         let (commands, received) = sync_channel(COMMANDS);
-        let (reporter, reports) = sync_channel(REPORTS);
+        let (hearer, heard) = sync_channel(EVENTS);
+        let position = SongPosition {
+            section,
+            beat: settings.beat.max(0.0),
+            tempo: data.tempo,
+        };
+        let shared = Arc::new(Shared::at(position));
         let volume = settings.volume.max(0.0);
         let mut gain = Gain::at(0.0);
         gain.to(volume, settings.fade_in);
@@ -174,7 +236,8 @@ impl PlayingSong {
             start: Some((Arc::clone(data), section, settings.beat)),
             sequencer: None,
             commands: received,
-            reports: reporter,
+            heard: hearer,
+            shared: Arc::clone(&shared),
             gain,
             volume,
             then: Then::Play,
@@ -186,13 +249,10 @@ impl PlayingSong {
             performance,
             song: song.clone(),
             commands,
-            reports,
+            heard,
+            shared,
             events: Vec::new(),
-            position: SongPosition {
-                section,
-                beat: settings.beat.max(0.0),
-                tempo: data.tempo,
-            },
+            position,
             paused: false,
             stopped: false,
             ended: false,
@@ -323,23 +383,31 @@ impl PlayingSong {
     }
 
     /// Takes in what the audio thread has said since the last update, forgetting what it said
-    /// before, and whether the song ended an update ago, so it's over.
+    /// before, and whether the song ended an update ago, so it's over. A song whose end the full
+    /// queue dropped hears it all the same, after what the queue held.
     pub(crate) fn hear(&mut self) {
         if self.ended {
             self.stopped = true;
         }
         self.events.clear();
-        for report in self.reports.try_iter() {
-            match report {
-                Report::Heard(event) => {
-                    if event == SongEvent::End {
-                        self.ended = true;
-                    }
-                    self.events.push(event);
-                }
-                Report::Position(position) => self.position = position,
-            }
+        // Read before the queue is, so an end said by now is in the queue unless it was dropped.
+        let ended = self.shared.ended.load(Ordering::SeqCst);
+        for event in self.heard.try_iter() {
+            self.ended |= event == SongEvent::End;
+            self.events.push(event);
         }
+        if ended && !self.ended {
+            self.ended = true;
+            self.events.push(SongEvent::End);
+        }
+        let dropped = self.shared.dropped.swap(0, Ordering::Relaxed);
+        if dropped > 0 {
+            log::warn!(
+                "a song had more happen than the game took in, so {dropped} of its events were \
+                 dropped"
+            );
+        }
+        self.position = self.shared.position();
     }
 
     fn track(&self, track: &str) -> Result<usize> {
@@ -433,7 +501,8 @@ struct SongSound {
     start: Option<(Arc<SongData>, usize, f64)>,
     sequencer: Option<Sequencer>,
     commands: Receiver<Command>,
-    reports: SyncSender<Report>,
+    heard: SyncSender<SongEvent>,
+    shared: Arc<Shared>,
     gain: Gain,
     /// The volume it plays at, unless it's fading out.
     volume: f32,
@@ -479,6 +548,11 @@ impl SongSound {
             Command::Stop(fade) => {
                 self.then = Then::Stop;
                 self.gain.to(0.0, fade.max(MIN_FADE));
+                // Paused, it renders nothing, so no fade would ever arrive to stop it, and the
+                // mixer would keep it, and its place among the track's sounds, for good.
+                if self.paused {
+                    self.stopped = true;
+                }
             }
         }
     }
@@ -507,9 +581,16 @@ impl Sound for SongSound {
             };
             let scratch = &mut self.scratch[..chunk.len()];
             scratch.fill([0.0; 2]);
-            let reports = &self.reports;
+            let (events, shared) = (&self.heard, &*self.shared);
             sequencer.render(scratch, &mut |heard| {
-                let _ = reports.try_send(Report::Heard(heard.event));
+                if events.try_send(heard.event).is_err() {
+                    shared.dropped.fetch_add(1, Ordering::Relaxed);
+                }
+                // After it's sent, so the game, reading this first, finds the end in the queue
+                // unless it was dropped.
+                if heard.event == SongEvent::End {
+                    shared.ended.store(true, Ordering::SeqCst);
+                }
             });
             for (frame, [left, right]) in chunk.iter_mut().zip(scratch.iter()) {
                 let volume = self.gain.next(dt);
@@ -528,11 +609,11 @@ impl Sound for SongSound {
         }
         if let Some(sequencer) = &self.sequencer {
             let (section, beat) = sequencer.position();
-            let _ = self.reports.try_send(Report::Position(SongPosition {
+            self.shared.set_position(SongPosition {
                 section,
                 beat,
                 tempo: sequencer.tempo(),
-            }));
+            });
         }
     }
 
@@ -611,6 +692,95 @@ mod tests {
         render(&mut sound, 2000, 48_000);
         assert!(sound.finished());
         assert!(playing.is_over());
+    }
+
+    #[test]
+    fn a_paused_song_stops_when_asked() {
+        let song = song();
+        let (mut playing, LiveSong(mut sound)) =
+            PlayingSong::start(Performance(0), &song, &SongSettings::default()).unwrap();
+        render(&mut sound, 4800, 48_000);
+        playing.pause(0.01);
+        render(&mut sound, 1000, 48_000);
+        assert!(sound.paused);
+        playing.stop(0.5);
+        render(&mut sound, 128, 48_000);
+        assert!(
+            sound.finished(),
+            "nothing is left to fade, so the mixer lets it go"
+        );
+
+        // And one stopped as it fades to a pause.
+        let (mut playing, LiveSong(mut sound)) =
+            PlayingSong::start(Performance(1), &song, &SongSettings::default()).unwrap();
+        render(&mut sound, 4800, 48_000);
+        playing.pause(1.0);
+        render(&mut sound, 1000, 48_000);
+        assert!(!sound.paused);
+        playing.stop(0.01);
+        render(&mut sound, 1000, 48_000);
+        assert!(sound.finished());
+    }
+
+    #[test]
+    fn a_game_that_takes_nothing_in_still_hears_its_song_end() {
+        let song = song();
+        let frames = song.render(48_000, None).unwrap().samples.len() / 2;
+        let (mut playing, LiveSong(mut sound)) =
+            PlayingSong::start(Performance(0), &song, &SongSettings::default()).unwrap();
+        // More buffers than events may wait, with nothing happening: where it is fills no queue.
+        playing.pause(0.0);
+        render(&mut sound, 128 * (EVENTS + 100), 48_000);
+        assert!(sound.paused);
+        playing.resume(0.0);
+        render(&mut sound, frames + 1024, 48_000);
+        assert!(sound.finished());
+        playing.hear();
+        assert!(playing.has_ended());
+        assert_eq!(playing.events().last(), Some(&SongEvent::End));
+        assert_eq!(playing.position().section, 1);
+        playing.hear();
+        assert!(playing.events().is_empty());
+        assert!(playing.is_over());
+    }
+
+    #[test]
+    fn an_end_the_full_queue_dropped_is_heard() {
+        let song = song();
+        let frames = song.render(48_000, None).unwrap().samples.len() / 2;
+        let (mut playing, LiveSong(mut sound)) =
+            PlayingSong::start(Performance(0), &song, &SongSettings::default()).unwrap();
+        let beat = SongEvent::Beat { bar: 1, beat: 1 };
+        while sound.heard.try_send(beat).is_ok() {}
+        render(&mut sound, frames + 1024, 48_000);
+        assert!(sound.finished());
+        playing.hear();
+        assert!(playing.has_ended());
+        assert_eq!(playing.events().len(), EVENTS + 1);
+        assert_eq!(playing.events().last(), Some(&SongEvent::End));
+        assert_eq!(playing.position().section, 1);
+        // Once, though the sound said so twice over.
+        playing.hear();
+        assert!(playing.events().is_empty());
+        assert!(playing.is_over());
+    }
+
+    #[test]
+    fn positions_are_read_as_they_were_written() {
+        let start = SongPosition {
+            section: 2,
+            beat: 1.5,
+            tempo: 90.0,
+        };
+        let shared = Shared::at(start);
+        assert_eq!(shared.position(), start);
+        let next = SongPosition {
+            section: 3,
+            beat: 0.25,
+            tempo: 132.5,
+        };
+        shared.set_position(next);
+        assert_eq!(shared.position(), next);
     }
 
     #[test]
