@@ -385,7 +385,9 @@ references in their own right.
   script authors, and `wingine.d.luau` declares the API's types for luau-lsp, every one exported,
   the module as `Wingine`, which `wingine.luau` returns for luau-lsp to read through that alias;
   `tests/runtime.rs` checks it declares exactly what the module and its tables hold.
-- `Textures` caches images, fonts and models by path, so each is read once.
+- `Textures` caches images, fonts and models by path, so each is read once, and the `scene`
+  table its files and the scene built of each, until `graphics.unload` forgets them all: what
+  scripts still hold stays, and the rest is freed.
 - `ui.menu`, `audio.play` and `audio.play_song` hand out userdata holding the `Lent`, so they're
   documented with their tables. A performance's `on`, `off` and `wait_for` are Luau
   (`SONG_LISTENERS`, in `runtime/audio.rs`) over its `events`. A game's `gui(ui)` gets egui's

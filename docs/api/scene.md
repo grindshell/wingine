@@ -62,7 +62,8 @@ laid out again each time it's drawn.
 
 Each call returns a scene of its own, so loading a file twice gives two scenes that change
 independently, such as two of the same enemy. Each file is read once, however many times it's
-loaded or placed, and each image once, however many scenes and sprite sheets use it.
+loaded or placed, and each image once, however many scenes and sprite sheets use it, until
+[`graphics.unload`](graphics.md#graphicsunload) forgets them.
 
 A file that can't be read, or that isn't a scene, is an error naming the file and the node where
 the problem is. Works while the game loads, in `update` and in `gui`, as

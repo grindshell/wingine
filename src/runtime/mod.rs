@@ -85,8 +85,8 @@
 //! `arguments`, and eleven tables:
 //!
 //! `graphics`, for drawing in `draw` or in a `paint:scene` callback. `graphics.size`, `graphics.color`, `graphics.default_font`,
-//! `graphics.frame_stats`, `graphics.new_animation`, `graphics.new_particles` and
-//! `graphics.hit_box` work anywhere,
+//! `graphics.frame_stats`, `graphics.new_animation`, `graphics.new_particles`,
+//! `graphics.hit_box` and `graphics.unload` work anywhere,
 //! `graphics.load_sprite_sheet`, `graphics.new_texture`, `graphics.load_model` and the functions
 //! that make meshes while the game loads and in `update`, and `graphics.project` and
 //! `graphics.ray` then and in `draw`.
@@ -279,6 +279,12 @@
 //!   vertex colors, materials' base colors and PNG textures. Each file is read once; loading it
 //!   again returns the same model. See `Context::load_model` for what's read. An engine built
 //!   without its `models` feature fails to load any.
+//! - `graphics.unload()` forgets every image, font, model and scene file the game has loaded,
+//!   which the engine otherwise keeps as long as the game runs, so each is read once. A game
+//!   calls it when it's done with what it loaded, as between levels, to give their memory back:
+//!   each is freed once nothing of the game's holds it, a sprite, a font, a model or a scene's
+//!   node, and Luau has collected what did. What's still held works as it did, and a file
+//!   loaded again is read again, apart from any copy still held.
 //!
 //! `tilemap`, for building maps of tiles, anywhere:
 //!
@@ -324,7 +330,7 @@
 //! - `scene.load(path)`, while the game loads and in `update`, loads the scene file at `path`,
 //!   the scene files its instances place, the tileset files its tilemaps use and the images they
 //!   all name, and returns the scene's root node, laid out on the canvas. Each file is read once,
-//!   and each load returns a copy of its own.
+//!   until `graphics.unload` forgets it, and each load returns a copy of its own.
 //! - `scene.clips(path)`, at any time, returns the clips of the scene file at `path`, a table of
 //!   `Clip`s by name, for posing nodes with `node:pose(clip, time, weight)`. A clip poses any node
 //!   whose nodes its tracks' paths lead to, such as each instance of the file.
@@ -1529,7 +1535,8 @@ impl Require for Requirer {
 }
 
 /// The images, fonts and model files a game has loaded, by path, so each is read once however
-/// many sprite sheets, scenes and scripts use it.
+/// many sprite sheets, scenes and scripts use it, until the game unloads them
+/// (`graphics.unload`): held here, each would otherwise stay loaded as long as the game runs.
 #[derive(Clone, Default)]
 struct Textures(Rc<Loaded>);
 
@@ -1541,9 +1548,30 @@ struct Loaded {
     /// first loaded at; other sizes share their files.
     vector_fonts: RefCell<HashMap<(PathBuf, bool), Font>>,
     models: RefCell<HashMap<PathBuf, Model>>,
+    /// What else forgets what it holds as the game unloads: the `scene` table's files and scenes.
+    others: RefCell<Vec<Box<dyn Fn()>>>,
 }
 
 impl Textures {
+    /// Forgets everything loaded, and has whatever else asked to ([`Textures::on_unload`])
+    /// forget what it holds. What a script or a scene still holds stays as it is, freed when
+    /// that lets go of it, and a file loaded again is read again.
+    fn unload(&self) {
+        // Each map taken before it's dropped, so nothing is borrowed as what it held goes.
+        drop(self.0.textures.take());
+        drop(self.0.fonts.take());
+        drop(self.0.vector_fonts.take());
+        drop(self.0.models.take());
+        for forget in self.0.others.borrow().iter() {
+            forget();
+        }
+    }
+
+    /// Has `forget` run whenever the game unloads what it loaded.
+    fn on_unload(&self, forget: impl Fn() + 'static) {
+        self.0.others.borrow_mut().push(Box::new(forget));
+    }
+
     /// The image at `path`, loading it if it hasn't been.
     fn load(&self, ctx: &mut Context, path: PathBuf) -> Result<Texture> {
         if let Some(texture) = self.0.textures.borrow().get(&path) {

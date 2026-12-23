@@ -38,6 +38,7 @@ functions work in `draw` and inside a [`paint:scene` callback](gui.md#paint).
   [`new_plane`](#graphicsnew_plane), [`new_sphere`](#graphicsnew_sphere),
   [`new_mesh`](#graphicsnew_mesh), [`Mesh`](#mesh)
 - [Models](#models): [`load_model`](#graphicsload_model), [`Model`](#model)
+- [Unloading](#unloading): [`unload`](#graphicsunload)
 
 ## Drawing
 
@@ -2232,3 +2233,40 @@ model:bounds(pose: Pose?): (vector?, vector?)
 Returns the least and greatest corners of the box its parts take up, placed in the model, or
 nothing if they have no vertices. A model made to stand on its origin has its box's least `y` at 0.
 Pass a pose for a conservative box enclosing its parts in that pose.
+
+## Unloading
+
+The engine keeps every image, font, model and scene file a game loads for as long as the game
+runs, so each is read once however often it's loaded. A game that moves on from what it loaded,
+as from one level to the next, would hold more and more.
+
+### `graphics.unload`
+
+```lua
+wg.graphics.unload()
+```
+
+Forgets every image, font, model and scene file the game has loaded:
+[sprite sheets](#graphicsload_sprite_sheet), [fonts](#graphicsload_font),
+[models](#graphicsload_model), and the scenes, tilesets and images
+[`scene.load`](scene.md#sceneload) read. Works at any time.
+
+Nothing a game holds changes. A sprite, a font, a model or a scene's node still held works as it
+did, and what it uses stays loaded; the rest is freed, each thing once nothing the game holds uses
+it and Luau has collected what did. A file loaded again afterwards is read again, and is a copy
+apart from any still held.
+
+```lua
+local level
+
+local function enter(name: string)
+    -- Let go of the last level's scene, then of what the engine kept for it.
+    level = nil
+    wg.graphics.unload()
+    level = wg.scene.load(`levels/{name}.scene.luau`)
+end
+```
+
+Unload between levels or screens, not every frame: what's loaded next is read from its files
+again. Textures a game made itself ([`new_texture`](#graphicsnew_texture)), meshes and sounds
+aren't kept by the engine, and are freed once the game lets go of them.

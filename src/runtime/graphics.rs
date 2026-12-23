@@ -530,6 +530,13 @@ pub(super) fn module(
             Animation::try_new(frames, frame_time).map_err(mlua::Error::runtime)
         })?,
     )?;
+    graphics.set("unload", {
+        let loaded = textures.clone();
+        lua.create_function(move |_, ()| {
+            loaded.unload();
+            Ok(())
+        })?
+    })?;
     graphics.set("load_sprite_sheet", {
         let lent = lent.clone();
         let root = folder.to_owned();

@@ -1932,6 +1932,10 @@ export type GraphicsApi = {
     --- Loads the model file at `path`, glTF 2.0 as `.glb` or `.gltf`. Each file is read once,
     --- and models whose files store the same texture share it.
     load_model: (path: string) -> Model,
+    --- Forgets every image, font, model and scene file the game has loaded, which the engine
+    --- otherwise keeps as long as the game runs: each is freed once nothing the game holds uses
+    --- it. What's still held works as it did, and a file loaded again is read again.
+    unload: () -> (),
     --- Returns a mesh of `data`'s triangles.
     new_mesh: (data: MeshData) -> Mesh,
     --- Returns a cube `size` along each side, centered on its origin, showing the whole sprite on

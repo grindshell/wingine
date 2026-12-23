@@ -20,25 +20,31 @@ pub(super) fn module(
     textures: Textures,
 ) -> mlua::Result<Table> {
     let scene = lua.create_table()?;
-    // Each file is read once, for loading scenes and their clips.
+    // Each file is read once, for loading scenes and their clips, until the game unloads what
+    // it loaded.
     let files = Rc::new(Files {
         folder,
         scenes: RefCell::default(),
         tilesets: RefCell::default(),
+        built: RefCell::default(),
+    });
+    textures.on_unload({
+        let files = Rc::clone(&files);
+        move || files.forget()
     });
     scene.set("load", {
         let lent = lent.clone();
         let files = Rc::clone(&files);
-        // Each load copies the scene a file describes, built once.
-        let loaded: RefCell<HashMap<String, Scene>> = RefCell::default();
         lua.create_function(move |_, path: String| {
             // Through the context even when loaded already, so this works at the same times
             // either way.
             let scene = lent
                 .context(|ctx| -> Result<Scene> {
                     let size = ctx.canvas_size();
-                    let mut scene = match loaded.borrow().get(&path) {
-                        Some(scene) => scene.clone(),
+                    // Each load copies the scene a file describes, built once.
+                    let built = files.built.borrow().get(&path).cloned();
+                    let mut scene = match built {
+                        Some(scene) => scene,
                         None => {
                             let font = ctx.default_font().clone();
                             let mut assets = GameAssets {
@@ -50,7 +56,8 @@ pub(super) fn module(
                             Scene::new(&file, &path, &font, &mut assets)?
                         }
                     };
-                    loaded
+                    files
+                        .built
                         .borrow_mut()
                         .entry(path.clone())
                         .or_insert_with(|| scene.clone());
@@ -77,14 +84,26 @@ pub(super) fn module(
     Ok(scene)
 }
 
-/// The scene and tileset files a game has read, by their paths in its folder.
+/// The scene and tileset files a game has read, by their paths in its folder, and the scenes
+/// built of them.
 struct Files {
     folder: PathBuf,
     scenes: RefCell<HashMap<String, Rc<SceneFile>>>,
     tilesets: RefCell<HashMap<String, Rc<TilesetFile>>>,
+    /// The scene each file loaded describes, which each load of it copies. It holds the scene's
+    /// images, fonts, models and meshes.
+    built: RefCell<HashMap<String, Scene>>,
 }
 
 impl Files {
+    /// Forgets every file read and scene built, as the game unloads what it loaded. Scenes
+    /// loaded already are copies of their own, and stay as they are.
+    fn forget(&self) {
+        drop(self.scenes.take());
+        drop(self.tilesets.take());
+        drop(self.built.take());
+    }
+
     /// The scene file at `path`, reading it if it hasn't been.
     fn scene(&self, path: &str) -> Result<Rc<SceneFile>> {
         if let Some(file) = self.scenes.borrow().get(path) {

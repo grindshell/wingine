@@ -2534,6 +2534,98 @@ fn scenes_load_and_their_nodes_are_found() {
 }
 
 #[test]
+fn unloading_forgets_what_was_loaded_and_leaves_what_is_held() {
+    let folder = game(
+        "unload",
+        &[
+            ("conf.luau", SMALL_WINDOW),
+            ("room.scene.luau", ROOM),
+            (
+                "main.luau",
+                "local wg = require('@wingine')
+                held = wg.graphics.load_sprite_sheet('sheet.png', 1, 1)
+                room = wg.scene.load('room.scene.luau')
+                local level
+                local function enter(name: string)
+                    level = nil
+                    wg.graphics.unload()
+                    level = wg.scene.load(`{name}.scene.luau`)
+                    title = level:props().title
+                end
+                local function look()
+                    columns = wg.graphics.load_sprite_sheet('sheet.png', 1, 1):size()
+                    title = wg.scene.load('room.scene.luau'):props().title
+                end
+                look()
+                function update()
+                    if entering then
+                        entering = false
+                        enter('room')
+                    end
+                    if looking then
+                        looking = false
+                        look()
+                    end
+                end
+                function draw()
+                    wg.graphics.clear('#000000')
+                    wg.graphics.draw_scene(room)
+                    if unload_in_draw then
+                        unload_in_draw = false
+                        wg.graphics.unload()
+                    end
+                end",
+            ),
+        ],
+    );
+    let sheet = folder.join("sheet.png");
+    write_png(&sheet, 2, 1, &[RED, BLUE]);
+    let mut simulation = simulation(&folder);
+    simulation.step();
+    assert_eq!(simulation.game().error().map(ToString::to_string), None);
+    assert_eq!(
+        simulation.eval::<(u32, String)>("columns, title"),
+        (2, "Room".into())
+    );
+
+    // Each file is read once, so changes to them aren't seen.
+    write_png(&sheet, 3, 1, &[RED, BLUE, RED]);
+    fs::write(
+        folder.join("room.scene.luau"),
+        ROOM.replace("\"Room\"", "\"Hall\""),
+    )
+    .unwrap();
+    simulation.exec("looking = true");
+    simulation.step();
+    assert_eq!(
+        simulation.eval::<(u32, String)>("columns, title"),
+        (2, "Room".into())
+    );
+
+    // Until they're unloaded, when they're read again.
+    simulation.exec("entering = true looking = true");
+    simulation.step();
+    assert_eq!(simulation.game().error().map(ToString::to_string), None);
+    assert_eq!(
+        simulation.eval::<(u32, String)>("columns, title"),
+        (3, "Hall".into())
+    );
+
+    // What the game held stays as it was, and draws as it did, unloaded while drawing too.
+    simulation.exec("unload_in_draw = true");
+    simulation.step();
+    simulation.step();
+    assert_eq!(simulation.game().error().map(ToString::to_string), None);
+    assert_eq!(
+        simulation.eval::<(u32, String)>("(held:size()), room:props().title"),
+        (2, "Room".into())
+    );
+    let image = simulation.screenshot().unwrap();
+    assert_eq!(image.pixel(10, 14), BLUE);
+    assert_eq!(image.pixel(8, 13), BLACK);
+}
+
+#[test]
 fn scenes_draw_and_change() {
     let folder = game(
         "scenes_draw",

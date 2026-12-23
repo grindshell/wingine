@@ -97,7 +97,7 @@ time raises an error saying when it works.
 - **Everything else** works any time: `graphics.size`, `graphics.color`,
   `graphics.default_font`, `graphics.frame_stats`, `graphics.new_animation`,
   `graphics.new_particles`,
-  `graphics.hit_box`, `audio.load`, `audio.make`, `audio.load_song`,
+  `graphics.hit_box`, `graphics.unload`, `audio.load`, `audio.make`, `audio.load_song`,
   `tilemap`, `grid`, `physics`, `save`, the rest of `files`, `ui.menu`, `window.reloaded`, and the
   methods of every object, scene nodes, folders,
   physics worlds, menus and songs included, but `menu:update`, voices' and performances'.
