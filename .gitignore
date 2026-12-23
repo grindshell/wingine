@@ -1,6 +1,5 @@
 /target
-# The web workspace's build, and the page `web/build.sh` builds.
-/web/target
+# The page `web/build.sh` builds.
 /web/dist
 # Screenshots of games' tests that didn't match, from `wingine test`.
 .test-output/

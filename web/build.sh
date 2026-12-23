@@ -21,7 +21,7 @@ set -euo pipefail
 die() { echo "build.sh: $*" >&2; exit 1; }
 
 web=$(cd "$(dirname "$0")" && pwd)
-manifest=$web/Cargo.toml
+manifest=
 package=wingine-player
 out=$web/dist
 page=$web/page
@@ -48,6 +48,13 @@ if [ -n "${WINGINE_GAME:-}" ]; then
     MINGW* | MSYS* | CYGWIN*) WINGINE_GAME=$(cygpath -m "$WINGINE_GAME") ;;
   esac
   export WINGINE_GAME
+fi
+
+if [ -z "$manifest" ]; then
+  manifest=$web/../Cargo.toml
+  # Luau and the renderer are too slow to play unoptimized. A crate elsewhere has a workspace of its
+  # own to say so.
+  export CARGO_PROFILE_DEV_OPT_LEVEL=1
 fi
 
 command -v wasm-bindgen >/dev/null || die "wasm-bindgen-cli isn't installed"

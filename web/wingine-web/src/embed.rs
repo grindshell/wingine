@@ -35,7 +35,8 @@ pub fn embed_game(default: impl AsRef<Path>) {
     let name = fs::canonicalize(&game).unwrap();
     let name = name.file_name().unwrap().to_string_lossy();
     // A constant, so the files are `'static` wherever `game!` is used.
-    let mut source = String::from("{\n    const GAME: ::wingine_web::Game = ::wingine_web::Game {\n");
+    let mut source =
+        String::from("{\n    const GAME: ::wingine_web::Game = ::wingine_web::Game {\n");
     source += &format!("        name: {name:?},\n        files: &[\n");
     for (path, file) in &files {
         let file = file.display().to_string();

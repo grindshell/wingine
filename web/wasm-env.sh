@@ -1,6 +1,7 @@
 # Sets the environment for building Luau, through mlua, into a wasm32-unknown-unknown module, with
 # WASI SDK's C and C++ compilers and its WASI Preview 1 libc, libc++ and Wasm exceptions, as mlua's
-# tests/wasm/setup.sh does. Source it: `. web/wasm-env.sh`. `build.sh` does.
+# tests/wasm/setup.sh does. Source it: `. web/wasm-env.sh`. `build.sh` does. Build for the desktop
+# in another shell: `LUAU_CXXFLAGS` is for whatever target Luau is built for.
 #
 # WASI SDK, 34 or later, is found through WASI_SDK_PATH, or else as the last wasi-sdk-* folder in
 # ~/.local/wasi-sdk. On Windows, run it from Git Bash.

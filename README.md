@@ -68,7 +68,7 @@ and games laid out in [scenes](docs/scenes.md). Scenes and scripts are edited in
   add screens to.
 
 Wingine targets Windows, macOS and Linux. CI builds and tests it on Windows and Linux. Games also
-run in a browser, experimentally: see [the web](docs/web.md).
+run in a browser: see [the web](docs/web.md).
 
 ## Getting started
 

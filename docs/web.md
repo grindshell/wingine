@@ -1,12 +1,11 @@
 # The web
 
 The engine also builds for `wasm32-unknown-unknown`, and Luau games run in a browser, drawing with
-WebGPU in a canvas on the page. This is experimental: it builds against mlua's unreleased master
-branch, and CI neither builds nor tests it.
+WebGPU in a canvas on the page. CI builds it, but runs no games in a browser.
 
 ## Building a game
 
-The `web` folder is a Cargo workspace of its own, which builds a game into a page:
+`web/build.sh` builds a game into a page:
 
 ```bash
 web/build.sh
@@ -42,22 +41,16 @@ tests' `.test-output`.
 
 ## How it's built
 
-Luau is C++, which Rust's `wasm32-unknown-unknown` target can't compile on its own. mlua's master
-branch builds it with WASI SDK, against WASI libc and libc++, with Wasm exceptions for Luau's
-errors: see mlua's
-[Compiling for WebAssembly](https://github.com/mlua-rs/mlua/blob/master/docs/wasm32.md). The
+Luau is C++, which Rust's `wasm32-unknown-unknown` target can't compile on its own. mlua builds
+it with WASI SDK, against WASI libc and libc++, with Wasm exceptions for Luau's errors: see mlua's
+[Compiling for WebAssembly](https://github.com/mlua-rs/mlua/blob/v0.12.3/docs/wasm32.md). The
 compilers, flags and libraries to link are set through environment variables, as
-`web/wasm-env.sh` sets them; source it to run Cargo by hand.
-
-No release of mlua does this, and Cargo can't take mlua from two places in one workspace, so the
-engine depends on mlua's release, and the `web` workspace, with a `Cargo.lock` of its own, patches
-in its master branch, in the `[patch.crates-io]` of `web/Cargo.toml`. A patch counts only in the
-root of the workspace being built, so building in the repository's root keeps the release, and
-building in `web` takes master.
+`web/wasm-env.sh` sets them; source it to run Cargo by hand, in a shell of its own, since Luau
+doesn't build for the desktop with them.
 
 Luau's native code generation (mlua's `luau-jit`) is only built off the web.
 
-The workspace has two crates:
+The `web` folder has two crates:
 
 - `wingine-web`: what a module needs beside the engine, which imports WASI's functions from the
   page's `wasi.js`. Its `start` hands the engine a game's files and runs it, logging to the
@@ -71,11 +64,10 @@ The browser needs WebGPU and Wasm exception handling with `exnref`.
 ## A game with native libraries
 
 The web can't load native library files, so a game that lists libraries of its own needs a module
-that links them in. That's a crate of its own, a `cdylib`, in a workspace whose root has the same
-patch as `web/Cargo.toml`. It depends on `wingine-web` (also among its build dependencies),
-`wingine`, `wingine-native`, `wasm-bindgen` and `js-sys` from the same checkout, and on its
-libraries' crates,
-built as `rlib`s too, and its `start` links each in before starting the game:
+that links them in. That's a crate of its own, a `cdylib`, in a workspace of its own. It depends on
+`wingine-web` (also among its build dependencies), `wingine` and `wingine-native` from the same
+checkout, on `wasm-bindgen` and `js-sys`, and on its libraries' crates, built as `rlib`s too, and
+its `start` links each in before starting the game:
 
 ```toml
 [lib]
@@ -114,8 +106,8 @@ pub fn start(on_error: js_sys::Function) -> Result<(), JsValue> {
 ```
 
 Then `web/build.sh --manifest path/to/Cargo.toml --package name --out dist` builds its page. The
-libraries' own dependencies are in the module too, so one that uses mlua must use the engine's,
-patched the same way.
+libraries' own dependencies are in the module too, so one that uses mlua must use the engine's
+version.
 
 ## What's different
 

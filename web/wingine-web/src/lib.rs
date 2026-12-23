@@ -1,8 +1,7 @@
 //! What a WebAssembly module running a Wingine game needs beside the engine.
 //!
-//! A game's module is a `cdylib` crate built for `wasm32-unknown-unknown` in a workspace that
-//! patches in mlua's master branch, as `web/Cargo.toml` does. It depends on this crate, embeds
-//! the game's folder from its build script with [`embed_game`], and exports a `start` for the
+//! A game's module is a `cdylib` crate built for `wasm32-unknown-unknown`. It depends on this crate,
+//! embeds the game's folder from its build script with [`embed_game`], and exports a `start` for the
 //! page, which links in the native libraries the game lists, if any, and calls [`start`]:
 //!
 //! ```ignore

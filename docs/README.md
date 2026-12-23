@@ -1,6 +1,6 @@
 # Making games with Wingine
 
-Wingine is a 2D game engine for desktops: Windows, macOS and Linux, and experimentally the web.
+Wingine is a 2D game engine for desktops (Windows, macOS and Linux) and the web.
 You write a game as a folder of [Luau](https://luau.org) scripts and assets, and the `wingine`
 executable runs it. The engine draws sprites, tilemaps, text and particles with the GPU, with 3D
 views among them, lays levels and screens out in scenes, makes them solid with physics, plays
@@ -54,7 +54,7 @@ When a game needs compiled code:
 8. [Native library quick start](native-quick-start.md): build one, load it into a game, and call
    it from Luau.
 
-To put a game on a web page, experimentally:
+To put a game on a web page:
 
 9. [The web](web.md): building a game into a page, and what's different in a browser.
 
