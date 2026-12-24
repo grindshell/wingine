@@ -2754,12 +2754,18 @@ impl mlua::UserData for SceneNode {
         methods.add_method(
             "add",
             |_, node, (source, name): (mlua::UserDataRef<SceneNode>, Option<String>)| {
-                // Copied out first, so a node can be copied into its own scene.
-                let (copy, from) = source.read(|scene, id| scene.copy_of(id))?;
-                let id = node
-                    .write(|scene, parent| scene.add(parent, &copy, from, name.as_deref()))?
-                    .map_err(mlua::Error::runtime)?;
-                Ok(node.at(id))
+                let name = name.as_deref();
+                let id = if Rc::ptr_eq(&source.scene, &node.scene) {
+                    // Copied out first, so a node can be copied into its own scene.
+                    let (copy, from) = source.read(|scene, id| scene.copy_of(id))?;
+                    node.write(|scene, parent| scene.add(parent, &copy, from, name))?
+                } else {
+                    // From another scene, as a prefab is, it's copied from where it is.
+                    source.read(|from, id| {
+                        node.write(|scene, parent| scene.add(parent, from, id, name))
+                    })??
+                };
+                Ok(node.at(id.map_err(mlua::Error::runtime)?))
             },
         );
         methods.add_method("remove", |_, node, ()| {
