@@ -1667,7 +1667,7 @@ impl Scene {
     }
 
     /// Has the scene keep which of its nodes change from now on, for
-    /// [`Scene::changes_since`]: what follows a few of a large scene's nodes, as a 3D physics
+    /// [`Scene::changes_since`]: what follows a few of a large scene's nodes, as a physics
     /// world does its bodies', then looks only at those that changed, not at them all whenever
     /// [`Scene::revision`] does. A scene nothing has asked keeps none, and a copy of a scene
     /// keeps them if it did.

@@ -1,6 +1,10 @@
 //! The 2D physics world as scripts hold it, from `physics.world()`.
 
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
 use super::{Tags, except_tagged, excepted, followed, ray_distance};
 use crate::{
@@ -18,6 +22,12 @@ use crate::{
 /// nodes moved and characters walked among them; and sensors. Queries (`ray`, `overlap_circle`,
 /// `overlap_box` and a sensor's `inside`) follow the nodes first, and return nodes, in the order
 /// they were added.
+///
+/// Following costs by what has changed, not by how many colliders there are, as it does for
+/// [`PhysicsWorld3d`](super::PhysicsWorld3d): the world has its scene keep which nodes change
+/// ([`Scene::keep_changes`]), and reads again only the colliders a change could have placed anew
+/// (see [`PhysicsWorld::follow`]). So a write to a node with no collider at it or in it, and in
+/// no stack that lays one out, costs the next query a walk up from the node and a lookup.
 pub struct PhysicsWorld {
     world: World,
     /// How many of the scene's units make a metre: densities are of a square metre.
@@ -31,6 +41,15 @@ pub struct PhysicsWorld {
     by_node: HashMap<NodeId, usize>,
     /// The [`Scene::revision`] the colliders last followed their nodes at.
     followed: Option<u64>,
+    /// How many of the scene's changes ([`Scene::changes_seen`]) they had followed then, or
+    /// `None` if only reading every collider again brings them up to date: none has followed
+    /// yet, one is placed by a number that isn't one, or the world moved a node that a stack
+    /// lays out with others.
+    seen: Option<u64>,
+    /// The scene's size then, which changes without the scene listing a change.
+    size: [f32; 2],
+    /// The nodes with a collider at them or inside them.
+    holders: HashMap<NodeId, Holder>,
     /// The tags its queries have named, which its colliders hold as bits.
     tags: Tags,
 }
@@ -40,6 +59,45 @@ struct Covered {
     node: NodeId,
     collider: ColliderId,
     what: What,
+}
+
+/// A node with colliders at it or inside it, which a [`PhysicsWorld`] goes down through to find
+/// them.
+struct Holder {
+    /// How many colliders are at it and inside it.
+    colliders: u32,
+    /// The node it's in, kept here since it may be gone itself by the time a collider is.
+    parent: Option<NodeId>,
+}
+
+/// Reading every collider again is quicker than going through more changes than this for each
+/// collider there is: a change costs a walk up from its node and a lookup, and a collider read
+/// again, placing its node from the scene's root down, about twice that. `benches/physics`
+/// measured a thousand changes at no more than reading its five hundred colliders again.
+const CHANGES_A_COLLIDER: usize = 2;
+
+/// The node whose colliders, at it and inside it, a change to the node `id` may place anew: the
+/// highest stack or panel it's in, which lays out everything in it by everything else in it, or
+/// in none, `id` itself, which places only what's inside it. Nothing else is placed by `id`: a
+/// node is placed by the nodes it's in, by itself, and if it or a node it's in is a stack or a
+/// panel, by what that holds.
+fn placing(scene: &Scene, id: NodeId) -> NodeId {
+    let mut top = id;
+    let mut at = scene.node(id).parent();
+    while let Some(above) = at {
+        let node = scene.node(above);
+        if node.kind().stack().is_some() {
+            top = above;
+        }
+        at = node.parent();
+    }
+    top
+}
+
+/// Whether `value` equals itself, as all do but those holding a number that isn't one.
+fn equals_itself<T: PartialEq + Copy>(value: T) -> bool {
+    let same = value;
+    value == same
 }
 
 /// What a node's collider is, and how its node was when it was last placed.
@@ -59,6 +117,19 @@ enum What {
         boxes: Vec<Rect>,
     },
     Body(Box<Bodied>),
+}
+
+impl What {
+    /// Whether reading its node again, unchanged, would find it placed as this says, and so
+    /// tell the world nothing: not if it's placed by a number that isn't one, which reading it
+    /// again never finds equal.
+    fn settled(&self) -> bool {
+        match self {
+            Self::Drawn { placed, .. } => equals_itself(*placed),
+            Self::Tiles { origin, .. } => equals_itself(*origin),
+            Self::Body(bodied) => equals_itself(bodied.placed),
+        }
+    }
 }
 
 /// A node's body.
@@ -441,6 +512,9 @@ impl PhysicsWorld {
             by_collider: HashMap::new(),
             by_node: HashMap::new(),
             followed: None,
+            seen: None,
+            size: [0.0; 2],
+            holders: HashMap::new(),
             tags: Tags::default(),
         }
     }
@@ -452,6 +526,51 @@ impl PhysicsWorld {
         for (index, covered) in self.covered.iter().enumerate() {
             self.by_collider.insert(covered.collider, index);
             self.by_node.insert(covered.node, index);
+        }
+    }
+
+    /// Counts a new collider at `node`, which is in `scene`, in the holder of each node from it
+    /// up to the scene's root, making those there aren't yet.
+    fn hold(&mut self, scene: &Scene, node: NodeId) {
+        let mut at = Some(node);
+        while let Some(id) = at {
+            let parent = scene.node(id).parent();
+            self.holders
+                .entry(id)
+                .and_modify(|holder| holder.colliders += 1)
+                .or_insert(Holder {
+                    colliders: 1,
+                    parent,
+                });
+            at = parent;
+        }
+    }
+
+    /// Counts the collider at `node` gone, from each holder that counted it, by the parents they
+    /// kept: `node` and the nodes it was in may be gone themselves. A holder with no colliders
+    /// left goes too.
+    fn unhold(&mut self, node: NodeId) {
+        let mut at = Some(node);
+        while let Some(id) = at {
+            let Some(holder) = self.holders.get_mut(&id) else {
+                break;
+            };
+            holder.colliders -= 1;
+            at = holder.parent;
+            if holder.colliders == 0 {
+                self.holders.remove(&id);
+            }
+        }
+    }
+
+    /// Adds to `found` which of `covered` are at `id`, a node of `scene`, and inside it, in the
+    /// order their nodes draw, going down only through nodes that have colliders inside.
+    fn inside(&self, scene: &Scene, id: NodeId, found: &mut Vec<usize>) {
+        let mut stack = vec![id];
+        while let Some(id) = stack.pop() {
+            found.extend(self.by_node.get(&id));
+            let children = scene.node(id).children().iter().rev();
+            stack.extend(children.filter(|child| self.holders.contains_key(child)));
         }
     }
 
@@ -471,6 +590,11 @@ impl PhysicsWorld {
             }
             Some(_) => Ok(()),
             None => {
+                // From here on the scene says which nodes change, for `follow`.
+                node.scene
+                    .try_borrow_mut()
+                    .map_err(|_| mlua::Error::runtime("the scene is in use"))?
+                    .keep_changes();
                 self.scene = Some(Rc::clone(&node.scene));
                 Ok(())
             }
@@ -553,6 +677,10 @@ impl PhysicsWorld {
         if tags != 0 {
             self.world.set_tags(collider, tags);
         }
+        // One placed by a number that isn't one is read again whenever the scene changes.
+        if !what.settled() {
+            self.seen = None;
+        }
         let covered = Covered {
             node: id,
             collider,
@@ -568,6 +696,7 @@ impl PhysicsWorld {
             None => {
                 self.covered.push(covered);
                 self.by_node.insert(id, self.covered.len() - 1);
+                self.hold(scene, id);
                 self.covered.len() - 1
             }
         };
@@ -579,41 +708,201 @@ impl PhysicsWorld {
     /// they're in, reshaped, or gone. A body whose node can no longer be placed, such as one
     /// whose parent has been turned since it was added, stays where it was. Nothing is read again
     /// if the scene hasn't changed since they last followed it, as between queries.
+    ///
+    /// If it has, only the colliders its changes could have placed anew are read again
+    /// ([`Scene::changes_since`], [`placing`]), unless the scene no longer has all the changes
+    /// since, has more of them than reading every collider is worth, or has changed size, which
+    /// lists nothing, when every collider is. Either way the world is told the same things in the
+    /// same order: of its colliders in the order they were added, each gone or moved at its
+    /// turn.
     fn follow(&mut self, scene: &Scene) {
         if self.followed == Some(scene.revision()) {
             return;
         }
+        let most = self.covered.len().saturating_mul(CHANGES_A_COLLIDER);
+        let changes = self
+            .seen
+            .filter(|_| self.size == scene.size())
+            .and_then(|seen| scene.changes_since(seen))
+            .filter(|changes| changes.len() <= most);
+        let settled = match changes {
+            Some(changes) => self.follow_changed(scene, changes),
+            None => self.follow_all(scene),
+        };
         self.followed = Some(scene.revision());
+        self.seen = settled.then(|| scene.changes_seen());
+        self.size = scene.size();
+        #[cfg(debug_assertions)]
+        self.check_followed(scene);
+    }
+
+    /// Brings every collider up to date with its node, and returns whether each is then
+    /// [settled](What::settled).
+    fn follow_all(&mut self, scene: &Scene) -> bool {
         let world = &mut self.world;
-        let count = self.covered.len();
+        let mut gone = Vec::new();
+        let mut settled = true;
         self.covered.retain_mut(|covered| {
             if !scene.contains_node(covered.node) {
                 world.remove(covered.collider);
+                gone.push(covered.node);
                 return false;
             }
             follow_one(world, scene, covered);
+            settled &= covered.what.settled();
             true
         });
-        if self.covered.len() != count {
+        if !gone.is_empty() {
+            for node in gone {
+                self.unhold(node);
+            }
             self.reindex();
         }
+        settled
+    }
+
+    /// Brings the colliders up to date with `changes`, the nodes of `scene` changed since they
+    /// last followed it, and returns whether each it read again is then
+    /// [settled](What::settled): the collider of a node that's gone goes, and those at and
+    /// inside what a node that changed [places](placing) follow their nodes. The rest are placed
+    /// by nothing that changed.
+    fn follow_changed(&mut self, scene: &Scene, changes: &[NodeId]) -> bool {
+        let mut marked = Vec::new();
+        // The nodes gone down through already, so many changes in one stack go down it once.
+        let mut found = HashSet::new();
+        let mut last = None;
+        for &id in changes {
+            // A node written several times over, as setting where it is and how it's turned.
+            if last == Some(id) {
+                continue;
+            }
+            last = Some(id);
+            if !scene.contains_node(id) {
+                marked.extend(self.by_node.get(&id));
+                continue;
+            }
+            let top = placing(scene, id);
+            if self.holders.contains_key(&top) && found.insert(top) {
+                self.inside(scene, top, &mut marked);
+            }
+        }
+        if marked.is_empty() {
+            return true;
+        }
+        // In the order the colliders were added, as following them all goes through them.
+        marked.sort_unstable();
+        marked.dedup();
+        let mut settled = true;
+        let mut gone = Vec::new();
+        for &index in &marked {
+            let covered = &mut self.covered[index];
+            if scene.contains_node(covered.node) {
+                follow_one(&mut self.world, scene, covered);
+                settled &= covered.what.settled();
+            } else {
+                self.world.remove(covered.collider);
+                gone.push(index);
+            }
+        }
+        if gone.is_empty() {
+            return settled;
+        }
+        for &index in &gone {
+            self.unhold(self.covered[index].node);
+        }
+        let mut gone = gone.into_iter().peekable();
+        let mut index = 0;
+        self.covered.retain(|_| {
+            let goes = gone.next_if_eq(&index).is_some();
+            index += 1;
+            !goes
+        });
+        self.reindex();
+        settled
+    }
+
+    /// In debug builds, that following left what reading every node again would: no collider
+    /// whose node is gone or placed otherwise than the collider is, and a holder for each.
+    #[cfg(debug_assertions)]
+    fn check_followed(&self, scene: &Scene) {
+        // Unless it's placed by a number that isn't one, which equals nothing.
+        fn same<T: PartialEq + Copy>(now: T, was: T) -> bool {
+            now == was || !equals_itself(now)
+        }
+        for covered in &self.covered {
+            let id = covered.node;
+            assert!(
+                scene.contains_node(id),
+                "a collider was left behind by a node that's gone"
+            );
+            let followed = match &covered.what {
+                What::Drawn { placed, .. } => same(scene.placement(id), *placed),
+                What::Tiles {
+                    layer,
+                    origin,
+                    revision,
+                    ..
+                } => {
+                    let (now_origin, now_revision) = tiles_placed(scene, id, *layer);
+                    now_revision == *revision && same(now_origin, *origin)
+                }
+                What::Body(bodied) => match bodied.placed {
+                    Placed::Fixed(was) => same(scene.placement(id), was),
+                    Placed::Moving(was) => match local(scene, id) {
+                        Ok(now) => same(now, was),
+                        // One that can no longer be placed stays where it was.
+                        Err(_) => true,
+                    },
+                },
+            };
+            assert!(
+                followed,
+                "the collider of {} didn't follow it",
+                scene.describe(id)
+            );
+            // Counted by each node from its own up to the root.
+            let mut at = Some(id);
+            while let Some(above) = at {
+                assert!(
+                    self.holders.contains_key(&above),
+                    "the collider of {} has no holder at {}",
+                    scene.describe(id),
+                    scene.describe(above)
+                );
+                at = scene.node(above).parent();
+            }
+        }
+        let root = self.holders.get(&scene.root());
+        let counted = root.map_or(0, |holder| holder.colliders as usize);
+        assert_eq!(counted, self.covered.len(), "colliders miscounted");
     }
 
     /// Brings the colliders of `moved` and the nodes inside them up to date, as the world moved
     /// them, and if the rest were up to date before, `was` the scene's revision then, counts them
-    /// all as up to date: so walking a character doesn't make the next query read every node.
+    /// all as up to date: so walking a character doesn't make the next query read every node. If
+    /// they weren't, it does nothing, and the next [`PhysicsWorld::follow`] finds `moved` among
+    /// the scene's changes.
+    ///
+    /// One of `moved` that a stack or a panel lays out moved what's laid out with it too, which
+    /// this doesn't read: the next `follow` then reads every collider again, as it always did.
     fn follow_moved(&mut self, scene: &Scene, moved: &[NodeId], was: u64) {
         if self.followed != Some(was) {
             return;
         }
+        let mut settled = self.seen.is_some();
+        let mut inside = Vec::new();
         for &id in moved {
-            for inside in scene.descendants(id) {
-                if let Some(&index) = self.by_node.get(&inside) {
-                    follow_one(&mut self.world, scene, &mut self.covered[index]);
-                }
+            inside.clear();
+            self.inside(scene, id, &mut inside);
+            for &index in &inside {
+                let covered = &mut self.covered[index];
+                follow_one(&mut self.world, scene, covered);
+                settled &= covered.what.settled();
             }
+            settled &= placing(scene, id) == id;
         }
         self.followed = Some(scene.revision());
+        self.seen = settled.then(|| scene.changes_seen());
     }
 
     /// Moves and turns the nodes of dynamic bodies to where their bodies are.
@@ -877,6 +1166,7 @@ impl mlua::UserData for PhysicsWorld {
             if let Some(index) = world.covered_of(&node) {
                 let covered = world.covered.remove(index);
                 world.world.remove(covered.collider);
+                world.unhold(covered.node);
                 world.reindex();
             }
             Ok(())

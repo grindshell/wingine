@@ -4,8 +4,9 @@
 //! floors across it, crates resting on them, posts nested in groups and characters walking, or a
 //! 3D view of boxes, and report the median time `update` took over [`FRAMES`] updates, once the
 //! crates have come to rest. Each does something else beside stepping the world: nothing, setting a
-//! tile that isn't solid, casting rays and overlapping boxes, walking characters, or moving a node
-//! with no collider and casting a ray after each move. The big 3D
+//! tile that isn't solid, casting rays and overlapping boxes, walking characters, moving a node
+//! with no collider and casting a ray after each move, or moving two of them a thousand times
+//! before one ray. The big 3D
 //! view's cases are what a world of many bodies costs when the scene changes where no body is,
 //! or where few are, and what a query costs that passes some of them, by `except` and by
 //! `except_tagged`, and the first query to name a tag; the copies' what adding fixed bodies of
@@ -69,6 +70,11 @@ fn main() {
             "write",
             "a bodiless node moved and a ray, 20 times",
             WRITES_2D,
+        ),
+        (
+            "writes",
+            "two bodiless nodes moved 500 times each, and a ray",
+            MANY_WRITES_2D,
         ),
     ] {
         let game = folder.join(name);
@@ -371,6 +377,7 @@ fn level_2d() -> String {
     }
     // What a game moves that nothing collides with, as a pointer or a counter is.
     nodes.push_str("        { name = \"lamp\", kind = \"node\", x = 5, y = 5 },\n");
+    nodes.push_str("        { name = \"spark\", kind = \"node\", x = 5, y = 5 },\n");
     format!(
         "return {{
     format = 4,
@@ -410,6 +417,7 @@ fn main_2d(work: &str) -> String {
         end
         local back = level:find('level/back')
         local lamp = level:find('lamp')
+        local spark = level:find('spark')
         local flip = false
         local time = 0
 
@@ -441,6 +449,15 @@ const WRITES_2D: &str = "
         lamp:set_position(i, time)
         world:ray((i * 97) % 1900 + 10, 5, 0, 1)
     end";
+
+/// Two such nodes moved in turn, about twice as many changes as the world has colliders, as a
+/// game moving many things that aren't solid makes between its queries, and one ray.
+const MANY_WRITES_2D: &str = "
+    for i = 1, 500 do
+        lamp:set_position(i, time)
+        spark:set_position(i, time)
+    end
+    world:ray(15, 5, 0, 1)";
 
 /// Each walker walking one way for a second, then the other, falling onto its floor.
 const WALKS: &str = "

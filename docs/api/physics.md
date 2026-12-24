@@ -21,6 +21,12 @@ its own are. Colliders follow their nodes: a node that moves, turns or changes s
 where it is now, a tile map whose tiles a script sets is solid where they are now, and a node
 removed from its scene is solid nowhere. Whether a node is shown doesn't matter.
 
+Following nodes costs by what changed, not by how big the world is, as it does in 3D: before
+it's asked anything, a world reads again the colliders of the nodes written since and of the
+nodes inside those, and of everything in a stack or a panel one of them is in, which lays out
+each of its nodes by the rest. So a level of hundreds of solid nodes costs nothing more for a
+cursor that moves, a label that changes, or anything else with no collider at it or in it.
+
 Seen from above, as in the garden, a character slides among them with `world:move`:
 
 ```lua

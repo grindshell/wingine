@@ -7009,6 +7009,554 @@ mod physics {
         }
     }
 
+    /// A works seen from the side: a tile map 256 by 128, walled at both ends, its floor's top at
+    /// 112, with a ledge on a layer of its own; shelves stacked in a column, among them a plain
+    /// node holding a peg, a label, a row of two bins and a loose block; a sign, a panel that
+    /// fits its words; a yard of a post, a gate, a load and a stone in a nook; a slab in a turned
+    /// node; four crates and a ball; a lift; a walker under a pack; a scout; a room to copy, and
+    /// somewhere to put the copies; and a kite with a tail, which nothing is solid in.
+    const WORKS: &str = r##"return {
+    format = 3,
+    children = {
+        {
+            name = "map", kind = "tilemap", tileset = "stone.tileset.luau", columns = 16, rows = 8,
+            children = {
+                {
+                    name = "ground", kind = "tile_layer", legend = { X = "stone", ["."] = "sand" },
+                    tiles = {
+                        "X..............X", "X..............X", "X..............X",
+                        "X..............X", "X..............X", "X..............X",
+                        "X..............X", "XXXXXXXXXXXXXXXX",
+                    },
+                },
+                {
+                    name = "moss", kind = "tile_layer", legend = { X = "stone" },
+                    tiles = {
+                        "                ", "                ", "                ",
+                        "                ", "          XX    ", "                ",
+                        "                ", "                ",
+                    },
+                },
+            },
+        },
+        {
+            name = "shelves", kind = "stack", x = 176, y = 8, gap = 4,
+            children = {
+                { name = "top", kind = "area", width = 30, height = 6 },
+                {
+                    name = "holder", kind = "node",
+                    children = { { name = "peg", kind = "area", width = 6, height = 6 } },
+                },
+                { name = "label", kind = "text", text = "one" },
+                { name = "low", kind = "area", width = 20, height = 6 },
+                {
+                    name = "bins", kind = "stack", direction = "row", gap = 2,
+                    children = {
+                        { name = "left", kind = "area", width = 8, height = 8 },
+                        { name = "right", kind = "area", width = 8, height = 8 },
+                    },
+                },
+                { name = "loose", kind = "area", width = 6, height = 6, pivot = { 3, 3 } },
+            },
+        },
+        {
+            name = "sign", kind = "panel", x = 100, y = 6, padding = 2,
+            children = { { name = "words", kind = "text", text = "sign" } },
+        },
+        {
+            name = "yard", kind = "node", x = 30,
+            children = {
+                { name = "post", kind = "area", y = 96, width = 6, height = 16 },
+                { name = "gate", kind = "area", x = 20, y = 80, width = 16, height = 4 },
+                { name = "load", kind = "area", x = 24, y = 60, width = 8, height = 8, pivot = { 4, 4 } },
+                {
+                    name = "nook", kind = "node", x = 44,
+                    children = { { name = "stone", kind = "area", y = 100, width = 10, height = 12 } },
+                },
+            },
+        },
+        {
+            name = "turned", kind = "node", x = 140, y = 100, rotation = 0.5,
+            children = { { name = "slab", kind = "area", width = 12, height = 4 } },
+        },
+        { name = "crate_1", kind = "area", x = 60, y = 30, width = 10, height = 10, pivot = { 5, 5 } },
+        { name = "crate_2", kind = "area", x = 80, y = 30, width = 10, height = 10, pivot = { 5, 5 } },
+        { name = "crate_3", kind = "area", x = 82, y = 10, width = 10, height = 10, pivot = { 5, 5 } },
+        { name = "crate_4", kind = "area", x = 150, y = 60, width = 10, height = 10, pivot = { 5, 5 } },
+        { name = "ball", kind = "area", x = 120, y = 40, width = 10, height = 10, pivot = { 5, 5 } },
+        { name = "lift", kind = "area", x = 216, y = 90, width = 24, height = 4, pivot = { 12, 0 } },
+        {
+            name = "walker", kind = "node", x = 100, y = 112,
+            children = { { name = "pack", kind = "area", x = -3, y = -30, width = 6, height = 6 } },
+        },
+        { name = "scout", kind = "node", x = 60, y = 60 },
+        {
+            name = "room", kind = "node", x = 600,
+            children = {
+                { name = "a", kind = "area", width = 12, height = 6 },
+                { name = "b", kind = "area", x = 14, width = 6, height = 6 },
+                { name = "c", kind = "area", y = -20, width = 6, height = 6, pivot = { 3, 3 } },
+            },
+        },
+        { name = "rooms", kind = "node", y = 40 },
+        {
+            name = "kite", kind = "node", x = 5, y = 5,
+            children = { { name = "tail", kind = "area", width = 2, height = 2 } },
+        },
+    },
+}"##;
+
+    /// The works' game: its world, and `run(steps)`, which changes the works at random by the
+    /// seed in `state`, slides the scout, walks the walker and steps the world, and returns
+    /// everything asked of the world on the way, as numbers: what `velocity` and `is_resting`
+    /// say as `walk` and `step` return, before anything is asked that follows the nodes, where
+    /// nodes then are, and what rays and overlaps find.
+    const WORKS_GAME: &str = r#"local wg = require("@wingine")
+
+        works = wg.scene.load('works.scene.luau')
+        walker = works:find('walker')
+        scout = works:find('scout')
+        yard = works:find('yard')
+        rooms = works:find('rooms')
+        shelves = works:find('shelves')
+        loose = shelves:find('loose')
+        kite = works:find('kite')
+        lift = works:find('lift')
+        ball = works:find('ball')
+        world = wg.physics.world({ gravity = 300 })
+        world:add(works:find('map'))
+        for _, name in { 'top', 'holder/peg', 'low', 'bins/left', 'bins/right' } do
+            world:add(shelves:find(name))
+        end
+        world:add(shelves:find('bins'), { edges = true })
+        world:add(works:find('sign'))
+        world:add(yard:find('post'))
+        world:add(yard:find('gate'), { body = 'kinematic' })
+        world:add(yard:find('load'), { body = 'dynamic' })
+        world:add(yard:find('nook/stone'), { shape = 'circle' })
+        world:add(works:find('turned/slab'))
+        crates = {}
+        for i = 1, 4 do
+            crates[i] = works:find('crate_' .. i)
+            world:add(crates[i], { body = 'dynamic' })
+        end
+        world:add(ball, { body = 'dynamic', shape = 'circle' })
+        world:add(lift, { body = 'kinematic' })
+        world:add(walker, { character = { width = 8, height = 14 } })
+        world:add(walker:find('pack'))
+
+        state = 1
+        made = 0
+        -- The rooms there are, each `{ node, a, b, c }`, a part `false` once it has no collider.
+        built = {}
+        -- Whether the loose block of the shelves has a body, which the stack then lays out the
+        -- rest by as it falls.
+        loosed = false
+
+        -- A whole number from 0 to `n - 1`, by Lehmer's generator, exact in doubles.
+        local function roll(n)
+            state = state * 48271 % 2147483647
+            return state % n
+        end
+
+        local results = {}
+        local function note(...)
+            for _, value in { ... } do
+                table.insert(results, if value == true then 1 elseif value == false then 0 else value)
+            end
+        end
+
+        local function code(name)
+            local sum = 0
+            for i = 1, #name do
+                sum = (sum * 31 + string.byte(name, i)) % 1000003
+            end
+            return sum
+        end
+
+        -- Every node with a body that moves, in a fixed order.
+        local function movers()
+            local found = { walker, yard:find('gate'), yard:find('load'), ball, lift }
+            for _, crate in crates do
+                table.insert(found, crate)
+            end
+            if loosed then
+                table.insert(found, loose)
+            end
+            for _, room in built do
+                if room.c then
+                    table.insert(found, room.c)
+                end
+            end
+            return found
+        end
+
+        -- What the world says without following its nodes.
+        local function unfollowed()
+            for _, node in movers() do
+                local vx, vy = world:velocity(node)
+                note(vx, vy, world:is_resting(node))
+            end
+        end
+
+        local function placed()
+            for _, node in movers() do
+                local x, y = node:position()
+                note(x, y, node:rotation())
+            end
+        end
+
+        local function ask()
+            local hit = world:ray(roll(250) + 3, 2, 0, 1)
+            note(hit ~= nil)
+            if hit then
+                note(code(hit.node:name()), hit.distance, hit.x, hit.y)
+            end
+            local across = world:ray(18, roll(108) + 2, 1, 0, { except = walker })
+            note(across ~= nil)
+            if across then
+                note(code(across.node:name()), across.distance)
+            end
+            for _, node in world:overlap_circle(roll(25) * 10 + 5, roll(11) * 10 + 5, 30) do
+                note(code(node:name()))
+            end
+            -- Where the shelves are.
+            for _, node in world:overlap_box({ x = 165, y = 0, width = 70, height = 90 }) do
+                note(code(node:name()))
+            end
+            note(-1)
+        end
+
+        local changes = {
+            function()
+                yard:set_position(24 + roll(9) * 2, roll(5) - 2)
+            end,
+            function()
+                works:find('turned'):set_rotation(roll(13) / 8)
+            end,
+            function()
+                works:find('turned/slab'):set_scale(1 + roll(3) / 2, 1)
+            end,
+            function()
+                yard:find('nook'):set_position(40 + roll(9), roll(5))
+            end,
+            function()
+                crates[roll(4) + 1]:set_position(30 + roll(40) * 5, 10 + roll(8) * 5)
+            end,
+            -- What the shelves hold, which lays out the rest of what they hold.
+            function()
+                shelves:find('label'):set_text(({ 'one', 'two\nlines', 'three\nlines\nhere', '' })[roll(4) + 1])
+            end,
+            function()
+                shelves:find('top'):set_visible(roll(2) == 0)
+            end,
+            function()
+                shelves:find('low'):set_size(10 + roll(4) * 6, 4 + roll(3) * 2)
+            end,
+            function()
+                shelves:find('holder/peg'):set_position(roll(5), roll(7))
+            end,
+            function()
+                shelves:find('bins/left'):set_size(4 + roll(5) * 2, 8)
+            end,
+            function()
+                shelves:set_position(170 + roll(9) * 2, 4 + roll(5) * 2)
+            end,
+            -- The loose block given a body, which falls out of the shelves, or none.
+            function()
+                loosed = roll(2) == 0
+                if loosed then
+                    world:add(loose, { body = 'dynamic' })
+                else
+                    world:remove(loose)
+                end
+            end,
+            function()
+                loose:set_position(roll(9) - 4, roll(5))
+            end,
+            function()
+                works:find('sign/words'):set_text(({ 'sign', 'a longer sign', 'two\nlines' })[roll(3) + 1])
+            end,
+            -- Tiles set, solid and not, on either layer, and the map moved.
+            function()
+                local layer = works:find(if roll(2) == 0 then 'map/ground' else 'map/moss')
+                local tile = roll(3)
+                layer:set_tile(1 + roll(14), roll(7), if tile == 0 then 'stone' elseif tile == 1 then 'sand' else nil)
+            end,
+            function()
+                works:find('map'):set_position(roll(3) - 1, roll(3) - 1)
+            end,
+            -- A room built, its blocks solid: sometimes placed only once they are.
+            function()
+                if #built >= 6 then
+                    return
+                end
+                made += 1
+                local node = rooms:add(works:find('room'), 'room_' .. made)
+                local x, y = 30 + roll(20) * 10, roll(4) * 8
+                local late = roll(2) == 0
+                if not late then
+                    node:set_position(x, y)
+                end
+                local room = { node = node, a = node:find('a'), b = node:find('b'), c = node:find('c') }
+                world:add(room.a)
+                world:add(room.b, { body = 'kinematic' })
+                world:add(room.c, { body = 'dynamic' })
+                if late then
+                    node:set_position(x, y)
+                end
+                table.insert(built, room)
+            end,
+            -- A room gone, colliders and all.
+            function()
+                if #built == 0 then
+                    return
+                end
+                table.remove(built, roll(#built) + 1).node:remove()
+            end,
+            -- A block of a room no longer solid.
+            function()
+                if #built == 0 then
+                    return
+                end
+                local room = built[roll(#built) + 1]
+                local part = ({ 'a', 'b', 'c' })[roll(3) + 1]
+                if room[part] then
+                    world:remove(room[part])
+                    room[part] = false
+                end
+            end,
+            -- A block of a room given another collider, or one again.
+            function()
+                if #built == 0 then
+                    return
+                end
+                local room = built[roll(#built) + 1]
+                local node = room.node:find('b')
+                world:add(node, if roll(2) == 0 then { edges = true } else { body = 'kinematic' })
+                room.b = node
+            end,
+            -- The group of rooms moved, and a collider added in it before anything is asked.
+            function()
+                rooms:set_position(roll(5) * 4 - 8, 40 + roll(5) * 2)
+                if #built == 0 then
+                    return
+                end
+                local room = built[roll(#built) + 1]
+                world:add(room.node:find('a'))
+                room.a = room.node:find('a')
+            end,
+            -- Changes that place nothing solid.
+            function()
+                kite:set_position(roll(200), roll(50))
+                kite:find('tail'):set_position(roll(5), roll(5))
+                crates[roll(4) + 1]:set_visible(roll(2) == 0)
+            end,
+            -- More of them than a scene keeps, now and then.
+            function()
+                if roll(6) == 0 then
+                    for _ = 1, 9000 do
+                        kite:set_visible(true)
+                    end
+                end
+            end,
+            function()
+                walker:set_position(30 + roll(40) * 5, 112 - roll(3) * 10)
+            end,
+            function()
+                world:push(crates[roll(4) + 1], roll(5) * 20 - 40, -roll(3) * 20)
+            end,
+            function()
+                lift:set_position(216, 60 + roll(8) * 5)
+            end,
+            function()
+                yard:find('gate'):set_position(20 + roll(5), 76 + roll(5) * 2)
+            end,
+        }
+
+        local BOX = { x = -2, y = -2, width = 4, height = 4 }
+
+        function run(steps)
+            results = {}
+            for _ = 1, steps do
+                for _ = 1, 1 + roll(3) do
+                    changes[roll(#changes) + 1]()
+                    if roll(3) == 0 then
+                        ask()
+                    end
+                end
+                note(world:move(scout, roll(9) - 4, roll(9) - 4, BOX))
+                note(world:walk(walker, (roll(5) - 2) / 2, 2))
+                unfollowed()
+                world:step(1 / 60)
+                unfollowed()
+                placed()
+                if roll(2) == 0 then
+                    ask()
+                end
+            end
+            return results
+        end
+    "#;
+
+    /// The works' game, loaded.
+    fn works(test: &str) -> Simulation<LuauGame> {
+        let folder = game(
+            test,
+            &[
+                ("works.scene.luau", WORKS),
+                ("stone.tileset.luau", STONE),
+                ("main.luau", WORKS_GAME),
+            ],
+        );
+        write_png(&folder.join("stone.png"), 16, 16, &[RED; 256]);
+        let mut simulation = simulation(&folder);
+        simulation.step();
+        assert_eq!(simulation.game().error().map(ToString::to_string), None);
+        simulation
+    }
+
+    /// What three hundred steps of the works from `seed` come to, a hash of the bits of each
+    /// hundred's answers after the one before's.
+    fn works_run(seed: u32) -> [u64; 3] {
+        let mut simulation = works(&format!("physics_works_{seed}"));
+        simulation.exec(&format!("state = {seed}"));
+        let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+        let hashes = [(); 3].map(|()| {
+            let results: Vec<f64> = simulation.eval("run(100)");
+            assert!(results.len() > 5000, "{}", results.len());
+            for value in results {
+                hash = (hash ^ value.to_bits()).wrapping_mul(0x100_0000_01b3);
+            }
+            hash
+        });
+        // Rooms came and went on the way.
+        let (made, standing): (u32, u32) = simulation.eval("made, #built");
+        assert!(made > 5 && standing < made, "{made}, {standing}");
+        hashes
+    }
+
+    /// 2D worlds follow their nodes by what changed, and these runs were pinned when they read
+    /// every collider's node again instead: nodes moved, turned, stretched, resized, hidden,
+    /// added and removed at random, in stacks and out of them, tiles set, colliders added and
+    /// removed, and everything a world can be asked hashed, bit for bit. A change to how worlds
+    /// follow their nodes mustn't change them; one to how bodies move changes these with the
+    /// quarry's.
+    #[test]
+    fn worlds_in_2d_follow_changed_nodes_as_they_followed_every_node() {
+        let expected = [
+            (
+                1,
+                [
+                    0xa475_41ff_5f9e_cf4f,
+                    0x1ed9_85c5_2909_7a37,
+                    0xc2ba_c362_4f9c_5b4f,
+                ],
+            ),
+            (
+                7,
+                [
+                    0xe61b_86ad_b1d8_5e37,
+                    0x8da0_dde7_4766_b547,
+                    0xa8cf_2f15_f77c_7825,
+                ],
+            ),
+            (
+                2026,
+                [
+                    0x6a83_6e52_b2a0_823f,
+                    0x33ec_5548_4c62_ad0d,
+                    0x4d18_40c6_b2f7_631d,
+                ],
+            ),
+        ];
+        let found = expected.map(|(seed, _)| (seed, works_run(seed)));
+        assert_eq!(found, expected, "{found:#x?}");
+    }
+
+    #[test]
+    fn colliders_in_stacks_follow_what_is_laid_out_with_them() {
+        let mut simulation = works("physics_stacked");
+        // What's first under 190 across, past the peg's right side, but the map's ledge, and how
+        // far down.
+        let under = |simulation: &mut Simulation<LuauGame>| {
+            let ray = "world:ray(190, 0, 0, 1, { distance = 100, except = works:find('map') })";
+            let (name, distance, _) = hit_2d(simulation, ray).expect("a shelf is under it");
+            (name, distance)
+        };
+        let (name, top) = under(&mut simulation);
+        assert!(name == "top" && near(top, 8.0), "{name}, {top}");
+        // Without the top shelf, the low one: under the top shelf, the peg and the label.
+        simulation.exec("world:remove(shelves:find('top'))");
+        let (name, low) = under(&mut simulation);
+        assert!(name == "low" && low > 28.0, "{name}, {low}");
+        // Each thing the stack lays out moves it, with no write to it: the top shelf hidden,
+        // which then takes no room, nor its gap;
+        simulation.exec("shelves:find('top'):set_visible(false)");
+        let (name, distance) = under(&mut simulation);
+        assert!(name == "low" && near(distance, low - 10.0), "{distance}");
+        simulation.exec("shelves:find('top'):set_visible(true)");
+        assert!(near(under(&mut simulation).1, low));
+        // the label a line longer;
+        simulation.exec("shelves:find('label'):set_text('two\\nlines')");
+        let (name, lower) = under(&mut simulation);
+        assert!(name == "low" && lower > low + 1.0, "{lower}, {low}");
+        // and the peg lower in the node that holds it, which reaches as far as the peg does.
+        simulation.exec("shelves:find('holder/peg'):set_position(0, 5)");
+        assert!(near(under(&mut simulation).1, lower + 5.0));
+        // After more changes than a scene keeps, too.
+        simulation.exec(
+            "shelves:set_position(176, 20)
+            for _ = 1, 10000 do
+                kite:set_visible(true)
+            end",
+        );
+        let (name, distance) = under(&mut simulation);
+        assert!(name == "low" && near(distance, lower + 17.0), "{distance}");
+    }
+
+    #[test]
+    fn colliders_follow_nodes_anchored_to_a_scene_that_changes_size() {
+        let folder = game(
+            "physics_resized",
+            &[
+                (
+                    "edge.scene.luau",
+                    r#"return {
+    format = 3,
+    children = {
+        { name = "edge", kind = "area", anchor = { 1, 0 }, x = -10, width = 10, height = 50 },
+        { name = "kite", kind = "node" },
+    },
+}"#,
+                ),
+                (
+                    "main.luau",
+                    "local wg = require('@wingine')
+                    level = wg.scene.load('edge.scene.luau')
+                    world = wg.physics.world()
+                    world:add(level:find('edge'))
+                    function draw()
+                        wg.graphics.draw_scene(level)
+                    end",
+                ),
+            ],
+        );
+        let mut simulation = simulation(&folder);
+        simulation.step();
+        let [width, _] = simulation.context().canvas_size();
+        let (_, distance, _) = hit_2d(&mut simulation, "world:ray(5, 5, 1, 0)").unwrap();
+        assert!(near(distance, width - 15.0), "{distance}, {width}");
+        // Drawn in a window half as wide again, the scene is as wide as it, which puts the edge
+        // elsewhere, though no node changed: the world finds it there once one has, whichever.
+        let wider = (width * 1.5) as u32;
+        simulation.resize(wider, 200);
+        simulation.screenshot().unwrap();
+        simulation.exec("level:find('kite'):set_position(1, 1)");
+        let (_, distance, _) = hit_2d(&mut simulation, "world:ray(5, 5, 1, 0)").unwrap();
+        assert!(near(distance, wider as f32 - 15.0), "{distance}, {wider}");
+    }
+
     /// A 3D view of a pen: a floor whose top is at `y` 0, a wall across `x` from 2 to 2.5, a crate
     /// half a unit across held up at 2, a turned group with a box in it, a group at -4 with a
     /// block half a unit across standing in it, and a walker.
