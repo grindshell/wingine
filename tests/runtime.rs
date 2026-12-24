@@ -7548,11 +7548,15 @@ mod physics {
         let (_, distance, _) = hit_2d(&mut simulation, "world:ray(5, 5, 1, 0)").unwrap();
         assert!(near(distance, width - 15.0), "{distance}, {width}");
         // Drawn in a window half as wide again, the scene is as wide as it, which puts the edge
-        // elsewhere, though no node changed: the world finds it there once one has, whichever.
+        // elsewhere, though no node changed: the world finds it there all the same.
         let wider = (width * 1.5) as u32;
         simulation.resize(wider, 200);
         simulation.screenshot().unwrap();
+        let (_, distance, _) = hit_2d(&mut simulation, "world:ray(5, 5, 1, 0)").unwrap();
+        assert!(near(distance, wider as f32 - 15.0), "{distance}, {wider}");
+        // And once a node has changed, whichever, and the scene is drawn again as wide.
         simulation.exec("level:find('kite'):set_position(1, 1)");
+        simulation.step();
         let (_, distance, _) = hit_2d(&mut simulation, "world:ray(5, 5, 1, 0)").unwrap();
         assert!(near(distance, wider as f32 - 15.0), "{distance}, {wider}");
     }

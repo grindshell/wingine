@@ -2864,7 +2864,9 @@ impl Scene {
     /// first making the scene's size the canvas's. Nothing is drawn where it's off the canvas, or
     /// where a node, or a node it's inside, isn't visible.
     pub fn draw_node(&mut self, canvas: &mut Canvas, id: NodeId) {
-        self.size = [canvas.width(), canvas.height()];
+        // As `set_size` does, so a canvas of another size changes the scene's revision, and what
+        // follows its nodes, such as a physics world, finds them where they're now laid out.
+        self.set_size([canvas.width(), canvas.height()]);
         self.draw_from(canvas, id);
     }
 
@@ -2872,7 +2874,7 @@ impl Scene {
     /// size of `canvas`, making that its size: as a tool shows a screen made for the game's canvas
     /// in a view of another size.
     pub fn draw_with_size(&mut self, canvas: &mut Canvas, size: [f32; 2]) {
-        self.size = size;
+        self.set_size(size);
         self.draw_from(canvas, self.root());
     }
 
@@ -3830,6 +3832,20 @@ mod tests {
         scene.advance_particles(root, 1.0);
         scene.clear_particles(root);
         assert!(!changed(&scene), "particles");
+        // Drawing makes the scene's size the canvas's, which is a change only if it's another.
+        let mut canvas = Canvas::new();
+        canvas.begin(20.0, 10.0);
+        scene.draw(&mut canvas);
+        assert!(!changed(&scene), "drawn on a canvas of its size");
+        canvas.begin(30.0, 10.0);
+        scene.draw_node(&mut canvas, node);
+        assert!(changed(&scene), "drawn on a canvas of another size");
+        assert_eq!(scene.size(), [30.0, 10.0]);
+        scene.draw_with_size(&mut canvas, [30.0, 10.0]);
+        assert!(!changed(&scene), "drawn laid out at its size");
+        scene.draw_with_size(&mut canvas, [30.0, 12.0]);
+        assert!(changed(&scene), "drawn laid out at another size");
+        assert_eq!(scene.size(), [30.0, 12.0]);
         scene.remove(node).unwrap();
         assert!(changed(&scene), "a node removed");
         assert_ne!(Scene::empty([0.0; 2]).revision(), scene.revision());

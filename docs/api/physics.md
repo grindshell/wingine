@@ -19,7 +19,9 @@ stretched and mirrored as it is, the area `node:contains` tests, or only along i
 map is solid where its tiles are [solid](scene.md), on any of its layers, and a tile layer where
 its own are. Colliders follow their nodes: a node that moves, turns or changes size is solid
 where it is now, a tile map whose tiles a script sets is solid where they are now, and a node
-removed from its scene is solid nowhere. Whether a node is shown doesn't matter.
+removed from its scene is solid nowhere. A scene drawn on a canvas of another size, as after its
+window is resized, is laid out on it, and nodes anchored to it are solid where that puts them.
+Whether a node is shown doesn't matter.
 
 Following nodes costs by what changed, not by how big the world is, as it does in 3D: before
 it's asked anything, a world reads again the colliders of the nodes written since and of the
