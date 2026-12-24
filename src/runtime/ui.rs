@@ -198,15 +198,11 @@ impl ScriptMenu {
                 .into_iter()
                 .filter(|&id| id != root && scene.is_shown(id))
                 .collect();
-            let items: Vec<MenuItem> = ids
-                .iter()
-                .map(|&id| MenuItem {
-                    // An item that covers nothing is where its origin is.
-                    rect: scene.extent(id).unwrap_or_else(|| {
-                        let [x, y] = scene.transform(id).translation;
-                        Rect::new(x, y, 0.0, 0.0)
-                    }),
-                    enabled: !self.disabled.contains(&id),
+            // An item that covers nothing is where its origin is.
+            let items: Vec<MenuItem> = (ids.iter().zip(scene.extents(&ids)))
+                .map(|(id, rect)| MenuItem {
+                    rect,
+                    enabled: !self.disabled.contains(id),
                 })
                 .collect();
             (ids, items)

@@ -2320,9 +2320,42 @@ impl Scene {
     /// The smallest axis-aligned rectangle in the scene's coordinates around what the node and
     /// the nodes inside it that are visible cover, if they cover anything, as [`Scene::bounds`]
     /// finds for each: so for a plain node, what's in it. A 3D view's nodes count only as the
-    /// view does. Menus find their items with it.
+    /// view does. Menus find their items by it.
     pub fn extent(&self, id: NodeId) -> Option<Rect> {
         self.extent_placed(id, &self.placed(id))
+    }
+
+    /// [`Scene::extent`] of each of `ids`, or for one that covers nothing, an empty rectangle
+    /// where its origin is: where a menu's items are. The node each is in is laid out once for
+    /// all its children among them, where asking for each alone lays a stack out again for
+    /// every item it holds.
+    pub(crate) fn extents(&self, ids: &[NodeId]) -> Vec<Rect> {
+        // Where each parent's children are, and which of them is likely asked for next: the
+        // one after the last, as a menu of a node's children asks.
+        let mut laid_out: HashMap<NodeId, (Vec<Placed>, usize)> = HashMap::new();
+        let extents = ids.iter().map(|&id| {
+            let placed = match self.node(id).parent {
+                Some(parent) => {
+                    let (children, next) = laid_out
+                        .entry(parent)
+                        .or_insert_with(|| (self.children_placed(parent, &self.placed(parent)), 0));
+                    let siblings = &self.node(parent).children;
+                    let index = match siblings.get(*next) {
+                        Some(&child) if child == id => *next,
+                        _ => (siblings.iter().position(|&child| child == id))
+                            .expect("a node is among its parent's children"),
+                    };
+                    *next = index + 1;
+                    children[index]
+                }
+                None => self.placed(id),
+            };
+            self.extent_placed(id, &placed).unwrap_or_else(|| {
+                let [x, y] = placed.transform.translation;
+                Rect::new(x, y, 0.0, 0.0)
+            })
+        });
+        extents.collect()
     }
 
     fn extent_placed(&self, id: NodeId, placed: &Placed) -> Option<Rect> {
@@ -3851,6 +3884,71 @@ mod tests {
             Some(half as usize + 6)
         );
         assert_eq!(scene.changes_since(half - 1), None);
+    }
+
+    /// [`Scene::extents`] gives each node the rectangle [`Scene::extent`] does, or for one that
+    /// covers nothing, an empty one where it is: nodes of a stack, of a stack in it, of a plain
+    /// node and the root, in any order, some asked for twice.
+    #[test]
+    fn extents_are_each_nodes_extent_or_where_it_is() {
+        let mut scene = Scene::empty([100.0, 60.0]);
+        let root = scene.root();
+        let area = |name: &str, size: [f32; 2]| {
+            let area = AreaNode {
+                size,
+                stretch: [0.0, 0.0],
+                pivot: [0.0, 0.0],
+            };
+            Node::new(name.into(), Kind::Area(area))
+        };
+        let stack = |name: &str, direction: StackDirection| {
+            let stack = Stack {
+                direction,
+                gap: 2.0,
+                padding: [1.0, 2.0, 3.0, 4.0],
+                ..Stack::FITTING
+            };
+            Node::new(name.into(), Kind::Stack(stack))
+        };
+        let list = scene.attach(stack("list", StackDirection::Column), root);
+        scene.node_mut(list).set_position([10.0, 5.0]);
+        let a = scene.attach(area("a", [40.0, 10.0]), list);
+        let hidden = scene.attach(area("hidden", [30.0, 8.0]), list);
+        scene.node_mut(hidden).set_visible(false);
+        let row = scene.attach(stack("row", StackDirection::Row), list);
+        scene.node_mut(row).set_rotation(0.25);
+        let left = scene.attach(area("left", [12.0, 6.0]), row);
+        let empty = scene.attach(Node::new("empty".into(), Kind::Node), row);
+        let right = scene.attach(area("right", [7.0, 9.0]), row);
+        scene.node_mut(right).set_scale([2.0, 0.5]);
+        let b = scene.attach(area("b", [20.0, 10.0]), list);
+        let loose = scene.attach(Node::new("loose".into(), Kind::Node), root);
+        scene.node_mut(loose).set_position([3.0, 40.0]);
+        let one = scene.attach(area("one", [20.0, 10.0]), loose);
+        let two = scene.attach(area("two", [5.0, 5.0]), loose);
+        scene.node_mut(two).set_position([30.0, 1.0]);
+
+        let alone = |scene: &Scene, id: NodeId| {
+            scene.extent(id).unwrap_or_else(|| {
+                let [x, y] = scene.transform(id).translation;
+                Rect::new(x, y, 0.0, 0.0)
+            })
+        };
+        let scattered = [
+            b, a, right, row, empty, left, two, loose, root, hidden, one, a, list, b,
+        ];
+        // And as a menu of the list asks: its children, in order.
+        let listed = scene.node(list).children().to_vec();
+        assert_eq!(listed, [a, hidden, row, b]);
+        for ids in [&scattered[..], &listed[..]] {
+            let each: Vec<Rect> = ids.iter().map(|&id| alone(&scene, id)).collect();
+            assert_eq!(scene.extents(ids), each);
+        }
+        // The first of the list is inside its padding, and what covers nothing is a place.
+        let found = scene.extents(&[a, empty]);
+        assert_eq!(found[0], Rect::new(11.0, 7.0, 40.0, 10.0));
+        assert_eq!([found[1].w, found[1].h], [0.0, 0.0]);
+        assert_ne!([found[1].x, found[1].y], [0.0, 0.0]);
     }
 
     #[test]
