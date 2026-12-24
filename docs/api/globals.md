@@ -189,6 +189,11 @@ local util = require("../util") -- util.luau, in the folder above
 A script runs once, the first time it's required; requiring it again returns the same value.
 `main.luau` can require `conf.luau` to read the game's settings.
 
+A module is a file of Luau text in the game's folder. `require` fails for one outside the folder,
+whether `..`, an alias in the game's `.luaurc` or a link leads there, saying it's outside the
+game's folder, and for a file of compiled bytecode. A `.luaurc` above the game's folder isn't
+read.
+
 `require("@wingine")` is the engine's API, the one module that isn't a file, and every script that
 requires it gets the same table:
 

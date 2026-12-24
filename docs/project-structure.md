@@ -32,6 +32,12 @@ The folder's name is the window's title, unless `conf.luau` gives one. What the 
 applications' data. A game reaches the player's own files only in folders the player picks, with
 [`files`](api/files.md).
 
+A game is whole in its folder. Every path a script or a scene gives to load a file is from the
+game's folder, and one that leads out of it fails: a path from a root, a drive or a server
+(`/sounds/jump.wav`, `C:\sounds\jump.wav`, `\\server\sounds\jump.wav`), or one whose `..` climbs
+out (`../shared/jump.wav`). A `..` that stays inside is fine. The files a font file or a `.gltf`
+names are in its own folder the same way: beside it, or in folders beside it.
+
 ## `main.luau`
 
 `main.luau` is the game. The engine runs it in three parts, and a fourth if the game has an
@@ -167,6 +173,10 @@ A module runs once, the first time it's required, and `require` returns what it 
 see the game's globals, as `main.luau` does. `main.luau` can require `conf.luau` too, to read the
 game's settings, such as its resolution.
 
+Modules are in the game's folder: `require` fails for one outside it, whether `..`, an alias in
+the game's `.luaurc` or a link leads there, and a `.luaurc` above the folder isn't read. Scripts
+are text, and a file of compiled Luau bytecode isn't loaded.
+
 The engine's API is a module too, which isn't a file: every script that uses it requires it,
 `local wg = require("@wingine")`, and calls `wg.graphics.draw_text`, `wg.input.held` and the rest
 through it. None of it is a global. See [the API reference](api/README.md).
@@ -244,7 +254,9 @@ return {
 ```
 
 The engine reads it before the game starts, in a sandbox of its own: the engine's tables aren't
-there, so `conf.luau` holds plain values.
+there, so `conf.luau` holds plain values. It can work them out with Luau's own libraries, such as
+`math`, but it can't `require`, and it's stopped if it loops for long or takes more than 256 MiB
+of memory, since the editor reads it as soon as it opens a game's folder.
 
 ### `title`
 

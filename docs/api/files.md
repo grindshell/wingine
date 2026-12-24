@@ -3,8 +3,9 @@
 Folders the player picks, and the files in them, for a game that works on the player's own files,
 as a text editor does on its documents.
 
-Scripts are sandboxed: they read the game's own files and keep [saves](save.md), and reach
-nothing else on the player's computer. A game that needs the player's files asks the player to
+Scripts are sandboxed: they read the game's own files, by paths that
+[stay in its folder](../project-structure.md), and keep [saves](save.md), and reach nothing else
+on the player's computer. A game that needs the player's files asks the player to
 pick a folder, in the system's own dialog, and gets a [`Folder`](#folder), which reaches the files
 in that folder, and in the folders inside it, and nothing outside it. The engine remembers the
 folders picked, so the game can open the one it had open last without asking again.

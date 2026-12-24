@@ -22,7 +22,9 @@
 //! whatever it makes global itself.
 //!
 //! The game's settings come from an optional `conf.luau` that returns a table, which the engine
-//! reads before the game starts. Every setting is optional:
+//! reads before the game starts, and an editor before anyone has trusted the game: so it runs as
+//! a scene file does, stopped if it loops for long or takes too much memory, with Luau's own
+//! libraries but no `require`. Every setting is optional:
 //!
 //! ```lua
 //! return {
@@ -73,6 +75,14 @@
 //! Scripts `require` other scripts by their path relative to the script, such as
 //! `require("./opponent")`. Files the engine loads, such as sounds and images, are relative to
 //! the game's folder.
+//!
+//! A game is whole in its folder, as it's exported, and its scripts reach nothing else on the
+//! player's computer. A script is text: a file of Luau bytecode, which Luau would run unchecked,
+//! isn't loaded. `require` loads only modules in the folder, wherever a path, an alias or a link
+//! leads, and reads no `.luaurc` above it. A path to a file to load that leads out of the folder,
+//! from a root, a drive or a server or by `..`, fails ([`files::inside`](crate::files::inside)),
+//! whether a script gives it or a scene names it; the files a model or a font file names are in
+//! that file's own folder the same way.
 //!
 //! A run can hand the game words, after `--` in its command: `wingine path/to/game -- urban 7`,
 //! `wingine --watch path/to/game -- urban 7`, `wingine test path/to/game -- timing=2`, and an
@@ -702,7 +712,7 @@ use crate::{
             luau::{NavigateError, Require},
         },
     },
-    scene::{Value, plain},
+    scene::{Value, file_lua, plain, too_much_memory},
 };
 
 /// How often a game [watching](LuauGame::load_watching) its folder looks at the files in it.
@@ -862,12 +872,31 @@ pub fn config(folder: impl AsRef<Path>) -> Result<Config> {
         path: path.clone(),
         source,
     })?;
-    let lua = mlua::Lua::new();
+    // An editor reads the settings of a game nobody has trusted yet, so they run as a scene file
+    // does, in a VM that stops a file that loops or takes too much memory, as text, since Luau
+    // runs bytecode unchecked, and without mlua's own `require`, which reads modules anywhere.
+    // Luau's own libraries stay, for settings worked out with them.
+    let script = |message: String| Error::Script {
+        path: path.clone(),
+        message,
+    };
+    let lua = file_lua().map_err(script)?;
+    let no_require = lua.create_function(|_, _: mlua::MultiValue| -> mlua::Result<()> {
+        Err(mlua::Error::runtime(
+            "`conf.luau` holds a game's settings, and requires no modules",
+        ))
+    })?;
+    lua.globals().set("require", no_require)?;
     lua.sandbox(true)?;
     let settings: mlua::Table = lua
         .load(source)
         .set_name(format!("@{}", path.display()))
-        .eval()?;
+        .set_mode(mlua::chunk::ChunkMode::Text)
+        .eval()
+        .map_err(|err| match too_much_memory(&err) {
+            Some(message) => script(message),
+            None => err.into(),
+        })?;
     for pair in settings.pairs::<String, mlua::Value>() {
         let (name, value) = pair?;
         apply_setting(&mut config, folder, &lua, &name, value).map_err(|err| Error::Script {
@@ -903,7 +932,9 @@ fn apply_setting(
         "title" => window.title = lua.unpack(value)?,
         "icon" => {
             let path: String = lua.unpack(value)?;
-            let icon = WindowIcon::load(folder.join(path)).map_err(mlua::Error::runtime)?;
+            let path = crate::files::inside(folder, &path)
+                .map_err(|err| mlua::Error::runtime(format!("{path}: {err}")))?;
+            let icon = WindowIcon::load(path).map_err(mlua::Error::runtime)?;
             window.icon = Some(icon);
         }
         "width" => window.width = positive(lua.unpack(value)?)?,
@@ -1239,7 +1270,7 @@ impl LuauGame {
         }
         let main = folder.join("main.luau");
         #[cfg(not(target_arch = "wasm32"))]
-        let files = FileRequirer::new(reuse.lookups.clone(), reuse.bytecode.clone());
+        let files = FileRequirer::for_game(reuse.lookups.clone(), reuse.bytecode.clone(), folder);
         #[cfg(target_arch = "wasm32")]
         let files = FileRequirer::new();
         let requirer = Requirer {

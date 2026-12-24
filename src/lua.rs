@@ -589,6 +589,10 @@ impl Bytecode {
 /// Loads the script `source` into `lua` as a function named `name` (`@` and its path, for a file)
 /// with `environment`, compiling it as scripts compile, or taking what it compiled to from
 /// `bytecode`.
+///
+/// The source is text: Luau runs bytecode without checking it, so a file of bytecode, which could
+/// read and write memory that isn't its own, is refused rather than loaded. The only bytecode
+/// loaded is what the engine compiled itself.
 pub(crate) fn load_script(
     lua: &mlua::Lua,
     source: &[u8],
@@ -599,7 +603,7 @@ pub(crate) fn load_script(
     let compiled = bytecode.and_then(|bytecode| bytecode.of(source));
     let chunk = match &compiled {
         Some(compiled) => lua.load(&compiled[..]),
-        None => lua.load(source),
+        None => lua.load(source).set_mode(mlua::chunk::ChunkMode::Text),
     };
     let chunk = chunk.set_name(name);
     match environment {
@@ -718,7 +722,11 @@ impl Scripts {
     /// Runs Luau `source`, naming it `name` in error messages.
     pub fn load_source(&self, name: &str, source: &str) -> Result<()> {
         self.freeze_api();
-        self.lua.load(source).set_name(format!("={name}")).exec()?;
+        self.lua
+            .load(source)
+            .set_name(format!("={name}"))
+            .set_mode(mlua::chunk::ChunkMode::Text)
+            .exec()?;
         Ok(())
     }
 
@@ -3290,6 +3298,22 @@ mod tests {
             compiled.unwrap_err().to_string()
         );
         assert_eq!(bytecode.0.borrow().len(), 1);
+    }
+
+    #[test]
+    fn a_script_of_bytecode_is_refused() {
+        // Luau runs bytecode unchecked, so a file of it must never load, kept bytecode or not.
+        let blob = compiler().compile("return 42").unwrap();
+        let kept = Bytecode::default();
+        let scripts = Scripts::new().unwrap();
+        for bytecode in [None, Some(&kept)] {
+            let loaded = load_script(scripts.lua(), &blob, "=blob".into(), None, bytecode);
+            let err = loaded.unwrap_err().to_string();
+            assert!(err.contains("binary chunk"), "{err}");
+        }
+        assert!(kept.0.borrow().is_empty(), "and none is kept for it");
+        let as_text = String::from_utf8_lossy(&blob);
+        assert!(scripts.load_source("blob", &as_text).is_err());
     }
 
     #[test]

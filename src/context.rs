@@ -393,9 +393,16 @@ impl Context {
     pub fn load_font(&mut self, path: impl AsRef<Path>) -> Result<Font> {
         let path = path.as_ref();
         let folder = path.parent().unwrap_or(Path::new(""));
+        // The file a font file names, which is in its folder: a path leading out isn't followed.
+        let beside = |named: &str| {
+            crate::files::inside(folder, named).map_err(|err| Error::Font {
+                path: path.to_owned(),
+                message: format!("`{named}`: {err}"),
+            })
+        };
         match FontFile::read(path)? {
             FontFile::Bitmap(def) => {
-                let image_path = folder.join(&def.image);
+                let image_path = beside(&def.image)?;
                 let bytes = crate::files::read(&image_path).map_err(|source| Error::ReadFile {
                     path: image_path.clone(),
                     source,
@@ -421,7 +428,7 @@ impl Context {
                 })
             }
             FontFile::Vector(def) => {
-                let file = folder.join(&def.file);
+                let file = beside(&def.file)?;
                 let settings = FontSettings {
                     size: def.size,
                     smooth: def.smooth,

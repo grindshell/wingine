@@ -420,6 +420,15 @@ references in their own right.
   to mlua's answers), but remembering whether each path is a file or folder (`Lookups`), once a
   load in a window and once a run in tests, since asking the file system each time was a third of
   a large game's load. `require.rs` is the web's, over the page's files.
+- A game is kept to its folder, since an editor opens one before anyone trusts it: `conf.luau`
+  runs in a scene file's bounded VM (`scene::file_lua`) without `require`; scripts load as text
+  only (`lua::load_script`), Luau running bytecode unchecked; a game's `require` loads modules
+  only in its folder, links followed, and reads no `.luaurc` above it (`FsRequirer::for_game`, as
+  plugins' `rooted`); and every path a script or a file gives to load goes through
+  `files::inside`, which refuses roots, drives, servers and `..` out of the folder by the path
+  alone, with no call to the file system, so a link in the folder is still followed. A model's and
+  a font file's own paths are kept to that file's folder. New loaders join paths with it, never
+  `folder.join`.
 - `src/main.rs`: the `wingine` executable: run a game, `--watch`, `test`, `export`, `bake`, `definitions`, and
   with no arguments, the `game` folder beside it. Its `Logger` writes to standard error, but for
   what scripts and native libraries print, which `--log` sends to a file, untagged, a line at a

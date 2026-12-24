@@ -261,10 +261,17 @@ fn cached<T: Clone>(
 impl Loader<'_> {
     /// The image at `path` in the game's folder.
     pub fn texture(&mut self, path: &str) -> wingine::Result<Texture> {
+        let path = self.inside(path)?;
         let ctx = &mut *self.ctx;
-        cached(&mut self.cache.textures, self.folder.join(path), |path| {
+        cached(&mut self.cache.textures, path, |path| {
             ctx.load_texture(path)
         })
+    }
+
+    /// The file `path` names in the game's folder. A path a scene names that leads out of the
+    /// folder isn't followed, so a preview reads nothing but the project's own files.
+    fn inside(&self, path: &str) -> wingine::Result<PathBuf> {
+        wingine::files::in_folder(self.folder, path)
     }
 }
 
@@ -274,20 +281,22 @@ impl Assets for Loader<'_> {
     }
 
     fn scene(&mut self, path: &str) -> wingine::Result<Rc<SceneFile>> {
-        cached(&mut self.cache.scenes, self.folder.join(path), |path| {
+        let path = self.inside(path)?;
+        cached(&mut self.cache.scenes, path, |path| {
             SceneFile::read(path).map(Rc::new)
         })
     }
 
     fn tileset(&mut self, path: &str) -> wingine::Result<Rc<TilesetFile>> {
-        cached(&mut self.cache.tilesets, self.folder.join(path), |path| {
+        let path = self.inside(path)?;
+        cached(&mut self.cache.tilesets, path, |path| {
             TilesetFile::read(path).map(Rc::new)
         })
     }
 
     /// The font file at `path`, read again if it or the image or font it names has changed.
     fn font(&mut self, path: &str) -> wingine::Result<Font> {
-        let path = self.folder.join(path);
+        let path = self.inside(path)?;
         let changes = |font: &Font| {
             let files = font.files().iter();
             files.map(|file| modified(file)).collect::<Vec<_>>()
@@ -309,7 +318,7 @@ impl Assets for Loader<'_> {
     /// The model file at `path`, read again if it or any file beside it that it read, such as a
     /// `.gltf`'s buffers and images, has changed since.
     fn model(&mut self, path: &str) -> wingine::Result<Model> {
-        let path = self.folder.join(path);
+        let path = self.inside(path)?;
         let changes = |own: Option<SystemTime>, model: &Model| {
             let beside = model.files().iter().map(|file| modified(file));
             std::iter::once(own).chain(beside).collect::<Vec<_>>()

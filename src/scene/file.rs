@@ -1078,8 +1078,9 @@ pub(crate) fn evaluate_any(source: &str, path: &Path) -> Result<Value, String> {
 }
 
 /// A Luau VM to run a file in, which stops it if it runs too long or takes too much memory, as a
-/// file that isn't plain values may.
-fn file_lua() -> Result<mlua::Lua, String> {
+/// file that isn't plain values may. A game's settings run in one too, since an editor reads
+/// those of a game nobody has trusted yet.
+pub(crate) fn file_lua() -> Result<mlua::Lua, String> {
     let lua = mlua::Lua::new();
     lua.set_memory_limit(MAX_MEMORY)
         .map_err(|err| err.to_string())?;
@@ -1103,13 +1104,18 @@ fn run(lua: &mlua::Lua, source: &str, path: &Path) -> Result<mlua::Value, String
         .set_mode(ChunkMode::Text)
         .set_environment(lua.create_table().map_err(|err| err.to_string())?)
         .eval()
-        .map_err(|err| match err {
-            mlua::Error::MemoryError(_) => format!(
-                "it takes more than {} MiB of memory to run",
-                MAX_MEMORY >> 20
-            ),
-            err => err.to_string(),
-        })
+        .map_err(|err| too_much_memory(&err).unwrap_or_else(|| err.to_string()))
+}
+
+/// What to say of `err`, from running a file in [`file_lua`]'s VM, if it's for taking more memory
+/// than the VM allows.
+pub(crate) fn too_much_memory(err: &mlua::Error) -> Option<String> {
+    matches!(err, mlua::Error::MemoryError(_)).then(|| {
+        format!(
+            "it takes more than {} MiB of memory to run",
+            MAX_MEMORY >> 20
+        )
+    })
 }
 
 /// `value` as plain data, which errors call `what`, such as "the file's table", and its fields by

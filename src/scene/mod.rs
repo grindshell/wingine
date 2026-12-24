@@ -465,9 +465,9 @@ pub use file::{
     ViewParticlesDef,
 };
 pub(crate) use file::{
-    Fields, describe_value, evaluate, evaluate_any, finite, is_3d_settings, list, number,
+    Fields, describe_value, evaluate, evaluate_any, file_lua, finite, is_3d_settings, list, number,
     particle_settings, particle_settings_3d, particle_settings_3d_value, particle_settings_value,
-    plain, positive_whole, read_file, string, whole,
+    plain, positive_whole, read_file, string, too_much_memory, whole,
 };
 pub(crate) use writer::{Writer, quoted, single, write_value};
 
@@ -539,7 +539,8 @@ pub trait Assets {
     fn mesh(&mut self, shape: &Shape) -> Result<Mesh>;
 }
 
-/// [`Assets`] read from the files in a folder, each time they're asked for.
+/// [`Assets`] read from the files in a folder, each time they're asked for. A path a file names
+/// that leads out of the folder ([`files::inside`](crate::files::inside)) isn't followed.
 pub struct FolderAssets<'a> {
     pub ctx: &'a mut Context,
     pub folder: &'a Path,
@@ -547,23 +548,25 @@ pub struct FolderAssets<'a> {
 
 impl Assets for FolderAssets<'_> {
     fn texture(&mut self, path: &str) -> Result<Texture> {
-        self.ctx.load_texture(self.folder.join(path))
+        let path = crate::files::in_folder(self.folder, path)?;
+        self.ctx.load_texture(path)
     }
 
     fn scene(&mut self, path: &str) -> Result<Rc<SceneFile>> {
-        SceneFile::read(self.folder.join(path)).map(Rc::new)
+        SceneFile::read(crate::files::in_folder(self.folder, path)?).map(Rc::new)
     }
 
     fn tileset(&mut self, path: &str) -> Result<Rc<TilesetFile>> {
-        TilesetFile::read(self.folder.join(path)).map(Rc::new)
+        TilesetFile::read(crate::files::in_folder(self.folder, path)?).map(Rc::new)
     }
 
     fn font(&mut self, path: &str) -> Result<Font> {
-        self.ctx.load_font(self.folder.join(path))
+        let path = crate::files::in_folder(self.folder, path)?;
+        self.ctx.load_font(path)
     }
 
     fn model(&mut self, path: &str) -> Result<Model> {
-        load_model(self.ctx, &self.folder.join(path))
+        load_model(self.ctx, &crate::files::in_folder(self.folder, path)?)
     }
 
     fn mesh(&mut self, shape: &Shape) -> Result<Mesh> {

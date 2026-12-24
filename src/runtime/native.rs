@@ -777,6 +777,7 @@ fn install(
     for (name, source) in &library.luau {
         lua.load(source.as_str())
             .set_name(format!("={}/{name}", library.name))
+            .set_mode(mlua::chunk::ChunkMode::Text)
             .call::<()>(table.clone())?;
     }
     table.set_readonly(true);

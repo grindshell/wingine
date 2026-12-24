@@ -77,11 +77,14 @@ impl Lookups {
 pub(super) struct FsRequirer {
     lookups: Lookups,
     bytecode: Option<Bytecode>,
-    /// The folder an editor plugin's modules are kept to, made canonical: relative chunk names
-    /// are from it, rather than the current folder, and a module or config outside it isn't
-    /// read.
+    /// The game's folder, which modules are kept to: one outside it isn't loaded, nor a config
+    /// read. Only the requirer tests hold against mlua's has none.
+    kept: Option<Kept>,
+    /// An editor plugin's game's folder, made canonical, which relative chunk names are from,
+    /// rather than the current folder.
     root: Option<PathBuf>,
-    /// The modules read from that folder, by their paths in it, with `/` between folders.
+    /// The modules an editor plugin read from that folder, by their paths in it, with `/`
+    /// between folders.
     read: Rc<RefCell<BTreeSet<String>>>,
     /// The module's path, made absolute, which needn't be a file.
     abs_path: PathBuf,
@@ -91,6 +94,16 @@ pub(super) struct FsRequirer {
     resolved_path: Option<PathBuf>,
 }
 
+/// The folder a requirer's modules are kept to. Either way of writing it is `None` if it couldn't
+/// be worked out, and then nothing counts as inside it.
+struct Kept {
+    /// As the paths a requirer navigates to are written: absolute, without `.` or `..`, and with
+    /// no link followed.
+    plain: Option<PathBuf>,
+    /// With every link followed, as a module's file is checked against before it's read.
+    real: Option<PathBuf>,
+}
+
 impl FsRequirer {
     /// Chunk names starting with this are paths, which may require.
     const CHUNK_PREFIX: &str = "@";
@@ -98,16 +111,36 @@ impl FsRequirer {
     const LUAURC_CONFIG: &str = ".luaurc";
     const LUAU_CONFIG: &str = ".config.luau";
 
-    pub(super) fn new(lookups: Lookups, bytecode: Option<Bytecode>) -> Self {
+    /// A requirer that finds modules wherever paths lead, as mlua's own does: what tests hold
+    /// against mlua's. Games and plugins get one kept to the game's folder.
+    #[cfg(test)]
+    fn new(lookups: Lookups, bytecode: Option<Bytecode>) -> Self {
+        Self::kept_to(lookups, bytecode, None)
+    }
+
+    fn kept_to(lookups: Lookups, bytecode: Option<Bytecode>, kept: Option<Kept>) -> Self {
         Self {
             lookups,
             bytecode,
+            kept,
             root: None,
             read: Rc::default(),
             abs_path: PathBuf::new(),
             rel_path: PathBuf::new(),
             resolved_path: None,
         }
+    }
+
+    /// A requirer for the scripts of the game in `folder`, kept to it: a module is loaded, and a
+    /// `.luaurc` read, only if it's in the folder, a module once every link on the way to it is
+    /// followed. So a game's scripts read no script elsewhere on the player's computer, by `..`,
+    /// an alias or a link, and a game is whole in its folder, as it's exported.
+    pub(super) fn for_game(lookups: Lookups, bytecode: Option<Bytecode>, folder: &Path) -> Self {
+        let plain = env::current_dir()
+            .ok()
+            .map(|current| Self::normalize(&current.join(folder)));
+        let real = files::canonicalize(folder).ok();
+        Self::kept_to(lookups, bytecode, Some(Kept { plain, real }))
     }
 
     /// A requirer kept to `folder`, as an editor plugin's is: chunks named by paths relative to
@@ -120,19 +153,24 @@ impl FsRequirer {
         folder: &Path,
         read: Rc<RefCell<BTreeSet<String>>>,
     ) -> std::io::Result<Self> {
+        let root = files::canonicalize(folder)?;
+        let kept = Kept {
+            plain: Some(root.clone()),
+            real: Some(root.clone()),
+        };
         Ok(Self {
-            root: Some(files::canonicalize(folder)?),
+            root: Some(root),
             read,
-            ..Self::new(lookups, None)
+            ..Self::kept_to(lookups, None, Some(kept))
         })
     }
 
     /// Whether `path`, an absolute one this navigated to, is in the folder it's kept to, if it's
     /// kept to one, without following links.
     fn is_inside(&self, path: &Path) -> bool {
-        self.root
-            .as_deref()
-            .is_none_or(|root| path.starts_with(root))
+        self.kept.as_ref().is_none_or(|kept| {
+            (kept.plain.as_deref()).is_some_and(|folder| path.starts_with(folder))
+        })
     }
 
     /// `chunk_name` without the line number a traceback gives it.
@@ -298,20 +336,23 @@ impl Require for FsRequirer {
             .resolved_path
             .as_deref()
             .ok_or_else(|| mlua::Error::runtime("there's no module here"))?;
-        if let Some(root) = &self.root {
+        if let Some(kept) = &self.kept {
             let real = files::canonicalize(path).map_err(mlua::Error::external)?;
-            let Ok(inside) = real.strip_prefix(root) else {
+            let inside = (kept.real.as_deref()).and_then(|folder| real.strip_prefix(folder).ok());
+            let Some(inside) = inside else {
                 return Err(mlua::Error::runtime(format!(
-                    "{} is outside the game's folder, and editor plugins can only require \
-                     modules in it",
+                    "{} is outside the game's folder, and a game's scripts and its editor's \
+                     plugins require only modules in it",
                     path.display()
                 )));
             };
-            let names = inside
-                .components()
-                .map(|part| part.as_os_str().to_string_lossy());
-            let inside = names.collect::<Vec<_>>().join("/");
-            self.read.borrow_mut().insert(inside);
+            if self.root.is_some() {
+                let names = inside
+                    .components()
+                    .map(|part| part.as_os_str().to_string_lossy());
+                let inside = names.collect::<Vec<_>>().join("/");
+                self.read.borrow_mut().insert(inside);
+            }
         }
         let source = files::read(path).map_err(mlua::Error::external)?;
         let name = format!("@{}", self.rel_path.display());
@@ -399,6 +440,54 @@ mod tests {
             "most, numbers and util",
             "and through kept bytecode"
         );
+    }
+
+    #[test]
+    fn a_games_requirer_keeps_to_the_games_folder() {
+        let folder = modules();
+        let game = folder.path().join("lib");
+        fs::write(game.join("main.luau"), "").unwrap();
+        fs::write(game.join("plain.luau"), "return 'plain'").unwrap();
+        let kept = || FsRequirer::for_game(Lookups::default(), None, &game);
+        assert_eq!(required(&game, kept(), "./plain"), "plain");
+        // `lib/numbers.luau` requires `../util`, which is above the game's folder.
+        for module in ["./numbers", "../util"] {
+            let above = required(&game, kept(), module);
+            assert!(
+                above.contains("is outside the game's folder"),
+                "{module}: {above}"
+            );
+        }
+        // The `.luaurc` above the folder isn't read, so its alias leads nowhere.
+        let unkept = FsRequirer::new(Lookups::default(), None);
+        assert_eq!(
+            required(&game, unkept, "@kit/numbers"),
+            "numbers and util",
+            "as it leads to the module for a requirer kept to no folder"
+        );
+        let aliased = required(&game, kept(), "@kit/numbers");
+        assert!(!aliased.contains("numbers and"), "{aliased}");
+        assert!(!aliased.contains("is outside"), "{aliased}");
+        // Nor is one in the folder followed out of it, by a path from the folder or from a root.
+        let deep = folder.path().join("deep").display().to_string();
+        let deep = deep.replace('\\', "/");
+        let aliases = format!(r#"{{ "aliases": {{ "up": "../deep", "rooted": "{deep}" }} }}"#);
+        fs::write(game.join(".luaurc"), aliases).unwrap();
+        for module in ["@up/er/most", "@rooted/er/most"] {
+            let out = required(&game, kept(), module);
+            assert!(
+                out.contains("is outside the game's folder"),
+                "{module}: {out}"
+            );
+        }
+        // A link in the folder to a module outside it is followed before it's checked.
+        #[cfg(unix)]
+        {
+            let outside = folder.path().join("util.lua");
+            std::os::unix::fs::symlink(outside, game.join("linked.luau")).unwrap();
+            let linked = required(&game, kept(), "./linked");
+            assert!(linked.contains("is outside the game's folder"), "{linked}");
+        }
     }
 
     #[test]

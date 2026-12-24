@@ -1145,7 +1145,10 @@ fn check_instance(
     if scene == document.path {
         return Err("a scene can't be placed in itself".into());
     }
-    let mut load = |path: &str| SceneFile::read(folder.join(path)).ok().map(Rc::new);
+    let mut load = |path: &str| {
+        let file = wingine::files::in_folder(folder, path).ok()?;
+        SceneFile::read(file).ok().map(Rc::new)
+    };
     let Some(file) = load(scene) else {
         return Ok(());
     };

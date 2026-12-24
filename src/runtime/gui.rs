@@ -602,7 +602,7 @@ impl Fonts {
             if let Some(font) = read.get(file) {
                 return Ok(Some(font.clone()));
             }
-            let path = folder.join(file);
+            let path = crate::files::in_folder(folder, file).map_err(mlua::Error::external)?;
             let bytes = crate::files::read(&path).map_err(|source| {
                 mlua::Error::external(Error::ReadFile {
                     path: path.clone(),

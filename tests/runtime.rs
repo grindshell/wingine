@@ -133,6 +133,200 @@ fn icons_are_square_pngs_in_the_games_folder() {
     fs::remove_file(folder.join("art/icon.png")).unwrap();
     let err = runtime::config(&folder).unwrap_err().to_string();
     assert!(err.contains("failed to read"), "{err}");
+
+    // An icon outside the folder isn't read, though it's there.
+    let above = folder.parent().unwrap().join("icon-above.png");
+    write_png(&above, 1, 1, &[RED]);
+    let rooted = above.display().to_string().replace('\\', "/");
+    for path in ["../icon-above.png", "art/../../icon-above.png", &rooted] {
+        let conf = format!("return {{ icon = '{path}' }}");
+        fs::write(folder.join("conf.luau"), conf).unwrap();
+        let err = runtime::config(&folder).unwrap_err().to_string();
+        assert!(err.contains("`icon`"), "{path}: {err}");
+        assert!(err.contains("the folder it's loaded from"), "{path}: {err}");
+    }
+}
+
+#[test]
+fn conf_luau_is_text_that_stops_and_requires_nothing() {
+    // An editor reads a game's settings before anyone has trusted the game, so they're held to
+    // what a scene file is: they can't loop for long, fill memory, be bytecode or read modules.
+    let folder = game(
+        "conf_bounded",
+        &[("settings.luau", "return { title = 'Elsewhere' }")],
+    );
+    let conf = folder.join("conf.luau");
+    let failure = |source: &str| {
+        fs::write(&conf, source).unwrap();
+        runtime::config(&folder).unwrap_err().to_string()
+    };
+    let err = failure("while true do end");
+    assert!(err.contains("it runs too long"), "{err}");
+    let err = failure("return { title = ('x'):rep(1e9) }");
+    assert!(err.contains("MiB of memory"), "{err}");
+    let err = failure("return require('./settings')");
+    assert!(err.contains("requires no modules"), "{err}");
+
+    let compiled = wingine::lua::mlua::chunk::Compiler::new()
+        .compile("return { title = 'Compiled' }")
+        .unwrap();
+    fs::write(&conf, compiled).unwrap();
+    assert!(runtime::config(&folder).is_err(), "bytecode isn't run");
+
+    // Settings worked out with Luau's own libraries are still settings.
+    let worked_out = "local scale = math.max(2, 3)
+        return { width = 160 * scale, title = string.upper('pong') }";
+    fs::write(&conf, worked_out).unwrap();
+    let config = runtime::config(&folder).unwrap();
+    assert_eq!(config.window.width, 480);
+    assert_eq!(config.window.title, "PONG");
+}
+
+/// Why the game in `folder` didn't load, whether it failed to start or started stopped.
+fn load_failure(folder: &Path) -> String {
+    let config = runtime::config(folder).expect("settings load");
+    let started = Simulation::new(&config.window, |ctx| {
+        LuauGame::load_with(ctx, folder, &config)
+    });
+    match started {
+        Ok(simulation) => stopped_with(&simulation),
+        Err(err) => err.to_string(),
+    }
+}
+
+#[test]
+fn scripts_of_bytecode_arent_loaded() {
+    // Luau runs bytecode without checking it, so only text is a script.
+    let compiled = wingine::lua::mlua::chunk::Compiler::new()
+        .compile("loaded = true")
+        .unwrap();
+    let folder = game(
+        "bytecode",
+        &[(
+            "main.luau",
+            "local ok, why = pcall(require, './blob')
+            refused = not ok and tostring(why)",
+        )],
+    );
+    fs::write(folder.join("blob.luau"), &compiled).unwrap();
+    let mut simulation = simulation(&folder);
+    let refused: String = simulation.eval("refused");
+    assert!(refused.contains("binary chunk"), "{refused}");
+    assert!(simulation.eval::<bool>("loaded == nil"));
+    drop(simulation);
+
+    fs::write(folder.join("main.luau"), &compiled).unwrap();
+    let err = load_failure(&folder);
+    assert!(err.contains("binary chunk"), "{err}");
+}
+
+#[test]
+fn scripts_require_only_modules_in_the_games_folder() {
+    let folder = game(
+        "kept_in/game",
+        &[
+            (
+                "main.luau",
+                "above = select(2, pcall(require, '../libs/outside'))
+                aliased = select(2, pcall(require, '@up/outside'))
+                rooted = select(2, pcall(require, '@rooted/outside'))
+                inner = require('./lib/inner')",
+            ),
+            // `..` is a path like any other while it stays in the folder.
+            ("lib/inner.luau", "return require('../shared') + 1"),
+            ("shared.luau", "return 6"),
+        ],
+    );
+    let libs = folder.parent().unwrap().join("libs");
+    fs::create_dir_all(&libs).unwrap();
+    fs::write(libs.join("outside.luau"), "return 'read'").unwrap();
+    let rooted = libs.display().to_string().replace('\\', "/");
+    let aliases = format!(r#"{{ "aliases": {{ "up": "../libs", "rooted": "{rooted}" }} }}"#);
+    fs::write(folder.join(".luaurc"), aliases).unwrap();
+
+    let mut simulation = simulation(&folder);
+    assert_eq!(simulation.eval::<u32>("inner"), 7);
+    for attempt in ["above", "aliased", "rooted"] {
+        let why: String = simulation.eval(&format!("tostring({attempt})"));
+        assert!(
+            why.contains("is outside the game's folder"),
+            "{attempt}: {why}"
+        );
+    }
+}
+
+#[test]
+fn games_load_files_only_from_their_folder() {
+    let main = "local wg = require('@wingine')
+        why = {}
+        local function refused(name, load, ...)
+            local ok, err = pcall(load, ...)
+            why[name] = if ok then 'loaded' else tostring(err)
+        end
+        refused('sheet', wg.graphics.load_sprite_sheet, '../sheet.png', 1, 1)
+        refused('rooted', wg.graphics.load_sprite_sheet, 'ROOTED', 1, 1)
+        refused('font', wg.graphics.load_font, '../ab.font.luau')
+        refused('model', wg.graphics.load_model, '../crate.glb')
+        refused('sound', wg.audio.load, '../beep.wav')
+        refused('music', wg.audio.play_music, 'art/../../theme.ogg')
+        refused('song', wg.audio.load_song, '../theme.song.luau')
+        refused('scene', wg.scene.load, '../room.scene.luau')
+        refused('a scene names', wg.scene.load, 'out.scene.luau')
+        refused('a font file names', wg.graphics.load_font, 'fonts/out.font.luau')
+        refused('inside', wg.graphics.load_sprite_sheet, 'art/../sheet.png', 1, 1)";
+    let folder = game(
+        "contained/game",
+        &[
+            ("conf.luau", SMALL_WINDOW),
+            ("art/readme.txt", ""),
+            // A font file's image is in the font file's folder, not just the game's.
+            (
+                "fonts/out.font.luau",
+                &AB_FONT.replace("ab.png", "../ab.png"),
+            ),
+            (
+                "out.scene.luau",
+                r#"return {
+                    format = 1,
+                    sheets = { colors = { path = "../sheet.png", tile_width = 1, tile_height = 1 } },
+                    children = { { name = "hand", kind = "sprite", sheet = "colors", cell = { 0, 0 } } },
+                }"#,
+            ),
+        ],
+    );
+    // What the paths name is there to read, inside the folder and above it.
+    let above = folder.parent().unwrap();
+    write_png(&above.join("sheet.png"), 1, 1, &[RED]);
+    write_png(&folder.join("sheet.png"), 1, 1, &[BLUE]);
+    write_ab_font_image(&folder);
+    fs::write(above.join("ab.font.luau"), AB_FONT).unwrap();
+    write_ab_font_image(above);
+    let rooted = above.join("sheet.png").display().to_string();
+    let main = main.replace("ROOTED", &rooted.replace('\\', "/"));
+    fs::write(folder.join("main.luau"), main).unwrap();
+
+    let mut simulation = simulation(&folder);
+    let mut why = |name: &str| simulation.eval::<String>(&format!("why['{name}']"));
+    assert_eq!(why("inside"), "loaded", "`..` that stays in the folder");
+    for name in [
+        "sheet",
+        "font",
+        "model",
+        "sound",
+        "music",
+        "song",
+        "scene",
+        "a scene names",
+        "a font file names",
+    ] {
+        let why = why(name);
+        assert!(why.contains("leads out of the folder"), "{name}: {why}");
+    }
+    let rooted = why("rooted");
+    assert!(
+        rooted.contains("from a root, a drive or a server"),
+        "{rooted}"
+    );
 }
 
 #[test]

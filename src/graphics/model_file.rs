@@ -1332,7 +1332,9 @@ fn load_uri(uri: &str, folder: &Path, files: &mut Vec<PathBuf>) -> Result<Vec<u8
     if uri.contains("://") {
         return Err(format!("`{uri}` isn't a file beside the model"));
     }
-    let path = folder.join(percent_decoded(uri)?);
+    // Decoded first, so an escaped `..` or drive is seen for what it is.
+    let path = crate::files::inside(folder, percent_decoded(uri)?)
+        .map_err(|err| format!("`{uri}`: {err}"))?;
     let data = crate::files::read(&path).map_err(|err| format!("{}: {err}", path.display()));
     if !files.contains(&path) {
         files.push(path);
@@ -2480,6 +2482,32 @@ mod tests {
         let missing = json.replace("skin.png", "gone.png");
         let err = read(missing.as_bytes(), folder.path()).unwrap_err();
         assert!(err.contains("image 0") && err.contains("gone.png"), "{err}");
+
+        // A file's own folder holds what it names: a URI that leads out of it isn't followed,
+        // escaped or not, though the file is there to read.
+        let inner = folder.path().join("inner");
+        std::fs::create_dir_all(&inner).unwrap();
+        let rooted = folder.path().join("skin.png").display().to_string();
+        let rooted = rooted.replace('\\', "/");
+        for uri in [
+            "../skin.png",
+            "%2E%2E/skin.png",
+            "a/../../skin.png",
+            &rooted,
+        ] {
+            let outside = json.replace(r#""uri":"skin.png""#, &format!(r#""uri":"{uri}""#));
+            let err = read(
+                outside
+                    .replace("tri%20data.bin", "../tri%20data.bin")
+                    .as_bytes(),
+                &inner,
+            );
+            let err = err.unwrap_err();
+            assert!(err.contains("the folder it's loaded from"), "{uri}: {err}");
+            let err = read(outside.as_bytes(), folder.path()).unwrap_err();
+            assert!(err.contains("image 0"), "{uri}: {err}");
+            assert!(err.contains("the folder it's loaded from"), "{uri}: {err}");
+        }
     }
 
     #[test]

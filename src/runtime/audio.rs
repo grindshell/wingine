@@ -23,7 +23,8 @@ pub(super) fn module(
     audio.set(
         "load",
         lua.create_function(move |_, path: String| {
-            Sound::load(root.join(path)).map_err(mlua::Error::external)
+            let path = crate::files::in_folder(&root, path).map_err(mlua::Error::external)?;
+            Sound::load(path).map_err(mlua::Error::external)
         })?,
     )?;
     audio.set(
@@ -57,7 +58,7 @@ pub(super) fn module(
         let lent = lent.clone();
         let root = folder.to_owned();
         lua.create_function(move |_, (path, fade): (String, Option<f32>)| {
-            let path = root.join(path);
+            let path = crate::files::in_folder(&root, path).map_err(mlua::Error::external)?;
             lent.context(|ctx| ctx.audio().play_music(path, fade.unwrap_or(0.0)))?
                 .map_err(mlua::Error::external)
         })?
@@ -329,7 +330,8 @@ fn add_songs(
     audio.set(
         "load_song",
         lua.create_function(move |_, path: String| {
-            Song::load(root.join(path)).map_err(mlua::Error::external)
+            let path = crate::files::in_folder(&root, path).map_err(mlua::Error::external)?;
+            Song::load(path).map_err(mlua::Error::external)
         })?,
     )?;
     audio.set("play_song", {

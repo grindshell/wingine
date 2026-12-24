@@ -161,8 +161,10 @@ impl Require for FilesRequirer {
             .as_deref()
             .ok_or_else(|| mlua::Error::runtime("there's no module here"))?;
         let source = files::read(path).map_err(mlua::Error::external)?;
+        // As text, as every script loads (see `load_script`): Luau runs bytecode unchecked.
         lua.load(source)
             .set_name(format!("@{}", self.path.display()))
+            .set_mode(mlua::chunk::ChunkMode::Text)
             .into_function()
     }
 }

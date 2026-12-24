@@ -446,7 +446,7 @@ pub(super) fn module(
                 }
                 _ => {}
             }
-            let path = root.join(path);
+            let path = crate::files::in_folder(&root, path).map_err(mlua::Error::external)?;
             // Through the context even when loaded already, so this works at the same times
             // either way.
             lent.context(|ctx| match settings {
@@ -517,9 +517,10 @@ pub(super) fn module(
         let root = folder.to_owned();
         let models = textures.clone();
         lua.create_function(move |_, path: String| {
+            let path = crate::files::in_folder(&root, path).map_err(mlua::Error::external)?;
             // Through the context even when loaded already, so this works at the same times
             // either way.
-            lent.context(|ctx| models.model(ctx, root.join(path)))?
+            lent.context(|ctx| models.model(ctx, path))?
                 .map_err(mlua::Error::external)
         })?
     })?;
@@ -542,7 +543,7 @@ pub(super) fn module(
         let root = folder.to_owned();
         lua.create_function(
             move |_, (path, tile_width, tile_height): (String, u32, u32)| {
-                let path = root.join(path);
+                let path = crate::files::in_folder(&root, path).map_err(mlua::Error::external)?;
                 // Through the context even when loaded already, so this works at the same times
                 // either way.
                 let texture = lent

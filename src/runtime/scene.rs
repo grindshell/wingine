@@ -109,7 +109,8 @@ impl Files {
         if let Some(file) = self.scenes.borrow().get(path) {
             return Ok(Rc::clone(file));
         }
-        let file = Rc::new(SceneFile::read(self.folder.join(path))?);
+        let file = crate::files::in_folder(&self.folder, path)?;
+        let file = Rc::new(SceneFile::read(file)?);
         let mut scenes = self.scenes.borrow_mut();
         scenes.insert(path.to_owned(), Rc::clone(&file));
         Ok(file)
@@ -120,7 +121,8 @@ impl Files {
         if let Some(file) = self.tilesets.borrow().get(path) {
             return Ok(Rc::clone(file));
         }
-        let file = Rc::new(TilesetFile::read(self.folder.join(path))?);
+        let file = crate::files::in_folder(&self.folder, path)?;
+        let file = Rc::new(TilesetFile::read(file)?);
         let mut tilesets = self.tilesets.borrow_mut();
         tilesets.insert(path.to_owned(), Rc::clone(&file));
         Ok(file)
@@ -136,7 +138,8 @@ struct GameAssets<'a> {
 
 impl Assets for GameAssets<'_> {
     fn texture(&mut self, path: &str) -> Result<Texture> {
-        self.textures.load(self.ctx, self.files.folder.join(path))
+        let path = crate::files::in_folder(&self.files.folder, path)?;
+        self.textures.load(self.ctx, path)
     }
 
     fn scene(&mut self, path: &str) -> Result<Rc<SceneFile>> {
@@ -148,11 +151,13 @@ impl Assets for GameAssets<'_> {
     }
 
     fn font(&mut self, path: &str) -> Result<Font> {
-        self.textures.font(self.ctx, self.files.folder.join(path))
+        let path = crate::files::in_folder(&self.files.folder, path)?;
+        self.textures.font(self.ctx, path)
     }
 
     fn model(&mut self, path: &str) -> Result<Model> {
-        self.textures.model(self.ctx, self.files.folder.join(path))
+        let path = crate::files::in_folder(&self.files.folder, path)?;
+        self.textures.model(self.ctx, path)
     }
 
     fn mesh(&mut self, shape: &Shape) -> Result<Mesh> {
