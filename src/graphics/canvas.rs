@@ -7,7 +7,7 @@ use super::{
     camera::Transform,
     font::PlacedGlyph,
     pose::{JointRows, Posing},
-    view3d::{Instance, MeshDraw, MeshOrder, Segment3d, Sight, lights_of, shadows_of},
+    view3d::{Instance, MeshDraw, MeshOrder, ParticleRun, Segment3d, Sight, lights_of, shadows_of},
 };
 use crate::{
     FrameStats,
@@ -59,6 +59,19 @@ pub struct Canvas {
     /// ([`Canvas3d::draw_billboards`]), in the first. Empty between runs.
     pub(crate) run_mirrored: Vec<Instance>,
     pub(crate) run_shadows: Vec<Instance>,
+    /// The runs of blended particles recorded in the view begun last
+    /// ([`Canvas3d::draw_particles`]), and for each of their particles, in the order they were
+    /// drawn, how far it is from the camera and whether it's of its run's second draw: what
+    /// takes the runs apart again if a draw blended normally joins them.
+    pub(crate) particle_runs: Vec<ParticleRun>,
+    pub(crate) run_particles: Vec<(f32, bool)>,
+    /// Whether a view of this frame drew something blended normally after particles blended
+    /// another way, which takes runs of them apart, and whether a view of the frame before did:
+    /// then such particles are recorded each alone from the first, as they'd end up, since a
+    /// view that mixes the two likely does every frame, and a run taken apart costs more than
+    /// one never made.
+    pub(crate) mixes_blends: bool,
+    pub(crate) mixed_blends: bool,
     /// The joints of the skinned meshes drawn in them bent by a pose, each such draw's from
     /// where its instance says ([`Instance::posed`]), and the pose they were last worked out
     /// for.
@@ -81,6 +94,11 @@ pub struct Canvas {
     /// which tests turn off to hold what's left out to what shows.
     #[cfg(test)]
     pub(crate) maps_leave_out: bool,
+    /// Whether an emitter's particles are recorded as a run wherever their order lets them be,
+    /// whatever the frame before mixed, or never, each alone, which tests hold a run to; `None`
+    /// for as the canvas does.
+    #[cfg(test)]
+    pub(crate) runs_particles: Option<bool>,
 }
 
 impl Canvas {
@@ -96,6 +114,10 @@ impl Canvas {
             shadow_instances: Vec::new(),
             run_mirrored: Vec::new(),
             run_shadows: Vec::new(),
+            particle_runs: Vec::new(),
+            run_particles: Vec::new(),
+            mixes_blends: false,
+            mixed_blends: false,
             joints: Vec::new(),
             posing: Posing::default(),
             lights: Vec::new(),
@@ -108,6 +130,8 @@ impl Canvas {
             leaves_out: true,
             #[cfg(test)]
             maps_leave_out: true,
+            #[cfg(test)]
+            runs_particles: None,
         }
     }
 
@@ -117,6 +141,7 @@ impl Canvas {
         self.height = height;
         self.transform = Transform::IDENTITY;
         self.blend = Blend::Normal;
+        self.mixed_blends = std::mem::take(&mut self.mixes_blends);
         self.clear(Color::BLACK);
     }
 
@@ -234,6 +259,8 @@ impl Canvas {
         self.instances.clear();
         self.shadow_draws.clear();
         self.shadow_instances.clear();
+        self.particle_runs.clear();
+        self.run_particles.clear();
         self.joints.clear();
         self.posing.clear();
         self.lights.clear();
@@ -257,6 +284,9 @@ impl Canvas {
         let first = self.mesh_draws.len() as u32;
         let first_shadow = self.shadow_draws.len() as u32;
         let first_light = self.lights.len() as u32;
+        // The view before keeps its runs of particles: nothing more is drawn in it.
+        self.particle_runs.clear();
+        self.run_particles.clear();
         let view = View3d { rect, ..view };
         let sight = Sight::of(&view);
         #[cfg(test)]
@@ -274,6 +304,8 @@ impl Canvas {
             casting: true,
             glow: Color::BLACK,
             blend: None,
+            far_to_near: false,
+            blended_particles: false,
             tile: 0.0,
             billboard_axes: view.camera.billboard_axes(),
             sight,

@@ -1873,6 +1873,15 @@ impl Canvas3d<'_> {
     /// in front of them, but hiding nothing, and while any of the view blends normally, among
     /// all that blend the farthest from the camera first. They cast no shadows, and fade into the
     /// view's fog as everything does.
+    ///
+    /// An emitter's particles are recorded as one run, which the view orders as one draw, where
+    /// that's how they're ordered anyway: opaque, or adding, multiplying or screening in a view
+    /// with nothing yet blended normally. Something blended normally drawn in the view after
+    /// them takes the blended runs apart again, and blended normally themselves, or after
+    /// something that is, each particle is a draw of its own, ordered by its own distance.
+    /// Either way the view draws what it would with each recorded alone. A run taken apart
+    /// costs more than its particles recorded alone do, so a frame after one that had a view
+    /// take some apart records its blended particles alone from the first.
     pub fn draw_particles(&mut self, particles: &Particles3d, placed: Affine3) {
         let settings = particles.settings();
         let common = &settings.common;
@@ -1882,8 +1891,24 @@ impl Canvas3d<'_> {
         } else {
             Affine3::IDENTITY
         };
-        let segment = self.canvas.segments.last().expect("begin_3d adds one");
+        let mixed = self.canvas.mixed_blends;
+        #[cfg(test)]
+        let mixed = mixed && self.canvas.runs_particles != Some(true);
+        let segment = self.canvas.segments.last_mut().expect("begin_3d adds one");
         let view = segment.view;
+        // Each alone where each is ordered by its own distance, as all of a view's blended
+        // draws are once one blends normally, and where one likely will.
+        let alone = match blend {
+            None => false,
+            Some(Blend::Normal) => true,
+            Some(_) if segment.far_to_near => true,
+            Some(_) => {
+                segment.blended_particles = true;
+                mixed
+            }
+        };
+        #[cfg(test)]
+        let alone = alone || self.canvas.runs_particles == Some(false);
         let Basis { right, up, forward } = view.camera.basis();
         let toward_camera = scale3(forward, -1.0);
         let perspective = matches!(view.camera.projection, Projection::Perspective { .. });
@@ -1900,6 +1925,16 @@ impl Canvas3d<'_> {
         } else {
             Color::BLACK
         };
+        let emission_sprite = sprite.filter(|_| !settings.lit);
+        let ([u0, v0], [u1, v1]) = sprite.map_or(([0.0, 0.0], [1.0, 1.0]), Sprite::uv_bounds);
+        let glow_bytes = glow.to_rgba8();
+        let first = self.canvas.instances.len();
+        let depths = self.canvas.run_particles.len();
+        // Of a run, those the way round the first is go where the run's go, and the rest apart
+        // till those are in, so each way round is a draw whose instances are one after another,
+        // and the two draws come in the order recording each particle alone would first come to
+        // them.
+        let mut first_mirrored = None;
         for particle in particles.live() {
             let life = particle.age / particle.lifetime;
             let scale = settings.scale_at(life);
@@ -1957,30 +1992,96 @@ impl Canvas3d<'_> {
             };
             // Unlit, a particle shows its colors whatever lights it: as what it gives off, times
             // its sprite's colors, its tint keeping only how opaque it is.
-            let colors = if settings.lit {
-                Colors {
-                    tint: color,
-                    emission: Color::BLACK,
-                    emission_sprite: None,
-                    tile: 0.0,
-                }
+            let (tint, emission) = if settings.lit {
+                (color, Color::BLACK)
             } else {
-                Colors {
-                    tint: Color::rgba(0.0, 0.0, 0.0, color.a),
-                    emission: Color::rgb(color.r, color.g, color.b),
-                    emission_sprite: sprite,
+                let tint = Color::rgba(0.0, 0.0, 0.0, color.a);
+                (tint, Color::rgb(color.r, color.g, color.b))
+            };
+            if alone {
+                let colors = Colors {
+                    tint,
+                    emission,
+                    emission_sprite,
                     tile: 0.0,
-                }
+                };
+                let how = How {
+                    glow,
+                    casts_shadow: false,
+                    blend,
+                    depth: view.distance(position),
+                    in_sight: true,
+                    posed: false,
+                };
+                self.push(mesh, transform, normal, sprite, colors, false, how);
+                continue;
+            }
+            let determinant = transform.determinant();
+            if !determinant.is_finite() {
+                continue;
+            }
+            let instance = Instance {
+                model: [
+                    transform.x_axis,
+                    transform.y_axis,
+                    transform.z_axis,
+                    transform.translation,
+                ],
+                normal,
+                uv: [u0, v0, u1, v1],
+                tint: tint.to_rgba8(),
+                emission: emission.to_rgba8(),
+                glow: glow_bytes,
+                tile: 0.0,
             };
-            let how = How {
-                glow,
-                casts_shadow: false,
-                blend,
-                depth: view.distance(position),
-                in_sight: true,
-                posed: false,
-            };
-            self.push(mesh, transform, normal, sprite, colors, false, how);
+            let canvas = &mut *self.canvas;
+            let mirrored = determinant < 0.0;
+            let second = mirrored != *first_mirrored.get_or_insert(mirrored);
+            if second {
+                canvas.run_mirrored.push(instance);
+            } else {
+                canvas.instances.push(instance);
+            }
+            // What takes the run apart again, should something blended normally join it.
+            if blend.is_some() {
+                canvas.run_particles.push((view.distance(position), second));
+            }
+        }
+        // None of them recorded as a run: each alone, or none showing.
+        let Some(first_mirrored) = first_mirrored else {
+            return;
+        };
+        let canvas = &mut *self.canvas;
+        let counts = [canvas.instances.len() - first, canvas.run_mirrored.len()];
+        canvas.instances.append(&mut canvas.run_mirrored);
+        if blend.is_some() {
+            canvas.particle_runs.push(ParticleRun {
+                draw: canvas.mesh_draws.len() as u32,
+                counts: counts.map(|count| count as u32),
+                particles: depths as u32,
+            });
+        }
+        let segment = canvas.segments.last_mut().expect("begin_3d adds one");
+        let mut at = first;
+        for (count, mirrored) in [(counts[0], first_mirrored), (counts[1], !first_mirrored)] {
+            if count > 0 {
+                canvas.mesh_draws.push(MeshDraw {
+                    mesh: mesh.cloned(),
+                    texture: sprite.map(|sprite| sprite.texture().clone()),
+                    emission_texture: emission_sprite.map(|sprite| sprite.texture().clone()),
+                    mirrored,
+                    double_sided: false,
+                    casts_shadow: false,
+                    blend,
+                    depth: 0.0,
+                    posed: false,
+                    untested: false,
+                    first: at as u32,
+                    count: count as u32,
+                });
+                segment.draws.end += 1;
+                at += count;
+            }
         }
     }
 
@@ -2021,7 +2122,16 @@ impl Canvas3d<'_> {
         }
         let ([u0, v0], [u1, v1]) = sprite.map_or(([0.0, 0.0], [1.0, 1.0]), Sprite::uv_bounds);
         let canvas = &mut *self.canvas;
+        // One blended normally has all its view's blended draws ordered each by its own
+        // distance, the particles recorded as runs so far too.
+        if how.blend == Some(Blend::Normal) && !canvas.particle_runs.is_empty() {
+            part_runs(canvas);
+        }
         let segment = canvas.segments.last_mut().expect("begin_3d adds a segment");
+        if how.blend == Some(Blend::Normal) {
+            segment.far_to_near = true;
+            canvas.mixes_blends |= segment.blended_particles;
+        }
         // Out of sight, it draws only into the view's shadow maps, if it has any, and is kept
         // apart from what the view draws, which keeps its order.
         let (draws, instances) = if how.in_sight {
@@ -2102,6 +2212,14 @@ pub(crate) struct Segment3d {
     /// How the meshes and models drawn in it now blend with what's behind them, `None` for
     /// opaque.
     pub blend: Option<Blend>,
+    /// Whether something drawn in it blends normally, so that all its blended draws are ordered
+    /// far to near, each by its own distance ([`MeshOrder`]): blended particles drawn in it from
+    /// then on are recorded each alone.
+    pub far_to_near: bool,
+    /// Whether particles blended another way were drawn in it before anything blended normally:
+    /// what's blended normally after them takes their runs apart, which the canvas notes for
+    /// its next frame (`mixes_blends`).
+    pub blended_particles: bool,
     /// How many world units apart the sprites of the meshes drawn in it now repeat, or 0 for
     /// once across each face ([`Canvas3d::set_tile`]).
     pub tile: f32,
@@ -2203,7 +2321,75 @@ fn turned_about(axis: [f32; 3], angle: f32) -> Affine3 {
     }
 }
 
+/// A run of blended particles as [`Canvas3d::draw_particles`] recorded it in the view begun
+/// last: one draw, or two if some are mirrored and some aren't.
+pub(crate) struct ParticleRun {
+    /// Its first draw, among the canvas's `mesh_draws`.
+    draw: u32,
+    /// How many particles each of its draws has: the second none, if there's only the one.
+    counts: [u32; 2],
+    /// Where its particles' distances begin in the canvas's `run_particles`.
+    particles: u32,
+}
+
+/// Takes the runs of blended particles recorded in `canvas`'s last view apart, leaving what
+/// recording each particle alone would have: a draw each, in the order they were drawn, as far
+/// as it is from the camera. For when something blended normally is drawn in the view, which has
+/// every blended draw of it ordered by its own distance ([`MeshOrder`]).
+fn part_runs(canvas: &mut Canvas) {
+    let Some(start) = canvas.particle_runs.first().map(|run| run.draw as usize) else {
+        return;
+    };
+    let mut after = canvas.mesh_draws.split_off(start).into_iter();
+    // The next of those: the draws from the first run's on go back in, the runs' taken apart.
+    let mut next = start;
+    debug_assert!(canvas.run_mirrored.is_empty(), "a run is being recorded");
+    let mut whole = std::mem::take(&mut canvas.run_mirrored);
+    for run in canvas.particle_runs.drain(..) {
+        while next < run.draw as usize {
+            canvas.mesh_draws.extend(after.next());
+            next += 1;
+        }
+        let Some(first) = after.next() else {
+            break;
+        };
+        let second = if run.counts[1] > 0 {
+            after.next()
+        } else {
+            None
+        };
+        next += 1 + usize::from(second.is_some());
+        let from = first.first as usize;
+        let count = (run.counts[0] + run.counts[1]) as usize;
+        // Its instances back in the order its particles were drawn, each from where its draw
+        // has it: the first draw's from the start, the second's after those.
+        whole.clear();
+        whole.extend_from_slice(&canvas.instances[from..from + count]);
+        let mut at = [0, run.counts[0] as usize];
+        let particles = &canvas.run_particles[run.particles as usize..][..count];
+        for (index, &(depth, of_second)) in particles.iter().enumerate() {
+            let which = usize::from(of_second);
+            canvas.instances[from + index] = whole[at[which]];
+            at[which] += 1;
+            let like = second.as_ref().filter(|_| of_second).unwrap_or(&first);
+            canvas.mesh_draws.push(MeshDraw {
+                depth,
+                first: (from + index) as u32,
+                count: 1,
+                ..like.clone()
+            });
+        }
+    }
+    canvas.mesh_draws.extend(after);
+    whole.clear();
+    canvas.run_mirrored = whole;
+    canvas.run_particles.clear();
+    let segment = canvas.segments.last_mut().expect("begin_3d adds one");
+    segment.draws.end = canvas.mesh_draws.len() as u32;
+}
+
 /// A mesh recorded in a 3D view. Its transform and colors are its [`Instance`].
+#[derive(Clone)]
 pub(crate) struct MeshDraw {
     /// `None` for a billboard, which draws the renderer's quad.
     pub mesh: Option<Mesh>,
@@ -4954,6 +5140,302 @@ mod tests {
         assert!(shown.differs_by_at_most(0), "{shown:?}");
         // Something of it shows.
         let blank = headless.render(192, 64, |_| {}).unwrap();
+        assert!(!runs.compare(&blank, 0).differs_by_at_most(500));
+    }
+
+    /// Emitters of the kinds a view orders differently, 30 particles each, a while into their
+    /// lives, and how each is placed: opaque billboards; billboards that add; streaks that
+    /// screen; cubes that multiply, mirrored; cubes that add, squashed flat, so the last bit of
+    /// each one's sums says whether it's mirrored; and smoke, blended normally.
+    fn sprays(cube: &Mesh) -> [(Particles3d, Affine3); 6] {
+        use crate::particles::{ParticleSettings, ParticleSettings3d};
+        let spray = |blend, alpha, look, seed: u32, middle: [f32; 3], placed: Affine3| {
+            let settings = ParticleSettings3d {
+                common: ParticleSettings {
+                    rate: 0.0,
+                    lifetime: [2.0, 4.0],
+                    speed: [0.5, 2.0],
+                    angle: [0.0, 3.0],
+                    spin: [-2.0, 2.0],
+                    colors: vec![
+                        Color::rgba(1.0, 0.6, 0.2, alpha),
+                        Color::rgba(0.2, 0.4, 1.0, alpha),
+                    ],
+                    scales: vec![0.8, 0.3],
+                    blend,
+                    attached: true,
+                    ..ParticleSettings::default()
+                },
+                look,
+                ..ParticleSettings3d::default()
+            };
+            let mut particles = Particles3d::new(settings, None, seed);
+            particles.set_mesh((look == Look::Mesh).then(|| cube.clone()));
+            particles.set_origin(Affine3::from_translation(middle), [4.0, 2.0, 4.0]);
+            particles.emit(30);
+            particles.advance(0.5);
+            (particles, placed)
+        };
+        let as_it_is = Affine3::IDENTITY;
+        let mirrored = Affine3 {
+            x_axis: [-1.0, 0.0, 0.0],
+            ..Affine3::IDENTITY
+        };
+        // Its `z` is half its `x` and half its `y`, so it flattens everything onto a plane.
+        let flat = Affine3 {
+            x_axis: [1.0, 0.0, 0.25],
+            y_axis: [0.0, 1.0, 0.5],
+            z_axis: [0.5, 0.5, 0.375],
+            translation: [0.0; 3],
+        };
+        let middle = [0.0, 0.5, 0.0];
+        [
+            spray(
+                Blend::Normal,
+                1.0,
+                Look::Billboard,
+                1,
+                [-2.0, 0.0, 0.0],
+                as_it_is,
+            ),
+            spray(Blend::Add, 1.0, Look::Billboard, 2, middle, as_it_is),
+            spray(
+                Blend::Screen,
+                1.0,
+                Look::Streak,
+                3,
+                [2.0, 0.0, 0.0],
+                as_it_is,
+            ),
+            spray(
+                Blend::Multiply,
+                1.0,
+                Look::Mesh,
+                4,
+                [0.0, 0.0, 1.0],
+                mirrored,
+            ),
+            spray(Blend::Add, 1.0, Look::Mesh, 5, [0.0, 1.0, -1.0], flat),
+            spray(
+                Blend::Normal,
+                0.5,
+                Look::Billboard,
+                6,
+                [0.0, 0.5, 0.5],
+                as_it_is,
+            ),
+        ]
+    }
+
+    /// Draws [`sprays`] in `world` with a cube among them, some of them twice, so their kinds
+    /// come again later: with the flat ones if `flat`, and if `normal`, with the smoke and a
+    /// see-through cube after some of the rest, and more after those.
+    fn draw_sprays(
+        world: &mut Canvas3d,
+        cube: &Mesh,
+        sprays: &[(Particles3d, Affine3); 6],
+        [flat, normal]: [bool; 2],
+    ) {
+        let [opaque, added, streaks, mirrored, squashed, smoke] = sprays;
+        let draw = |world: &mut Canvas3d, (particles, placed): &(Particles3d, Affine3)| {
+            world.draw_particles(particles, *placed);
+        };
+        draw(world, opaque);
+        draw(world, added);
+        let under = Affine3::from_translation([0.0, -1.0, 0.0]);
+        world.draw_mesh(cube, under, None, Color::WHITE);
+        draw(world, streaks);
+        draw(world, mirrored);
+        if flat {
+            draw(world, squashed);
+        }
+        if normal {
+            draw(world, smoke);
+        }
+        draw(world, added);
+        draw(world, opaque);
+        if normal {
+            world.set_blend(Some(Blend::Normal));
+            let beside = Affine3::from_translation([2.0, 0.0, 1.0]);
+            world.draw_mesh(cube, beside, None, Color::rgba(1.0, 1.0, 1.0, 0.5));
+            world.set_blend(None);
+            draw(world, streaks);
+        }
+    }
+
+    /// The draw calls rendering `canvas`'s one view makes, in order: the kind of each, and its
+    /// instances.
+    fn calls(canvas: &Canvas) -> Vec<(DrawKind, Vec<u8>)> {
+        let draws = &canvas.mesh_draws[..];
+        let mut order = MeshOrder::default();
+        order.arrange(draws);
+        let mut calls = Vec::new();
+        let mut start = 0;
+        for &end in &order.ends {
+            let mut instances = Vec::new();
+            for position in start..end {
+                let draw = &draws[order.draw_at(position) as usize];
+                let these = &canvas.instances[draw.instances()];
+                instances.extend_from_slice(bytemuck::cast_slice::<_, u8>(these));
+            }
+            calls.push((draws[order.draw_at(start) as usize].kind(), instances));
+            start = end;
+        }
+        calls
+    }
+
+    /// Emitters' particles recorded as runs make the draw calls they make each recorded alone,
+    /// of the same instances in the same order: with nothing blended normally in the view, when
+    /// every emitter is a run, or two where some of its particles are mirrored; and with smoke
+    /// and a see-through mesh drawn among them, when the blended runs before those are taken
+    /// apart into the very draws recording each alone leaves, and those after never made.
+    #[test]
+    fn runs_of_particles_draw_as_each_recorded_alone_does() {
+        use crate::{graphics::MeshData, headless::Headless};
+        let mut headless = Headless::new().expect("a GPU adapter is available");
+        let cube = headless.context().create_mesh(&MeshData::cube(0.5));
+        let cube = cube.unwrap();
+        let sprays = sprays(&cube);
+        let camera = Camera3d::perspective([0.0, 6.0, 12.0], [0.0; 3], 0.8);
+        let view = View3d::new(camera, Rect::new(0.0, 0.0, 200.0, 100.0));
+        let record = |runs: bool, normal: bool| {
+            let mut canvas = Canvas::new();
+            canvas.runs_particles = Some(runs);
+            canvas.begin(200.0, 100.0);
+            let mut world = canvas.begin_3d(view);
+            draw_sprays(&mut world, &cube, &sprays, [true, normal]);
+            canvas
+        };
+        let bytes = |instances: &[Instance]| bytemuck::cast_slice::<_, u8>(instances).to_vec();
+
+        let [alone, runs] = [false, true].map(|runs| record(runs, false));
+        // Each alone, the flat ones are some mirrored and some not, and not in two runs.
+        let flat: Vec<bool> = (alone.mesh_draws.iter())
+            .filter(|draw| draw.mesh.is_some() && draw.blend == Some(Blend::Add))
+            .map(|draw| draw.mirrored)
+            .collect();
+        assert_eq!(flat.len(), 30);
+        let turns = flat.windows(2).filter(|pair| pair[0] != pair[1]).count();
+        assert!(turns > 1, "{flat:?}");
+        assert!(alone.mesh_draws.iter().all(|draw| draw.count == 1));
+        assert_eq!(alone.mesh_draws.len(), 7 * 30 + 1);
+        // As runs: seven emitters drawn, one of them both ways round, and the cube.
+        assert_eq!(runs.mesh_draws.len(), 9);
+        assert_eq!(runs.instances.len(), alone.instances.len());
+        assert_eq!(runs.segments[0].draws, 0..9);
+        assert!(calls(&runs) == calls(&alone));
+        assert_eq!(runs.draw_call_count(), alone.draw_call_count());
+        assert_eq!(runs.triangle_count(), alone.triangle_count());
+        assert!(runs.run_mirrored.is_empty());
+
+        let [alone, runs] = [false, true].map(|runs| record(runs, true));
+        assert!(runs.segments[0].far_to_near && alone.segments[0].far_to_near);
+        assert!(calls(&runs) == calls(&alone));
+        // Every blended draw is as it is recorded alone: its kind, how far it is, its instance.
+        let blended = |canvas: &Canvas| -> Vec<(DrawKind, u32, Vec<u8>)> {
+            let blended = canvas.mesh_draws.iter().filter(|d| d.blend.is_some());
+            blended
+                .map(|d| {
+                    let instances = bytes(&canvas.instances[d.instances()]);
+                    (d.kind(), d.depth.to_bits(), instances)
+                })
+                .collect()
+        };
+        assert!(blended(&runs) == blended(&alone));
+        assert_eq!(blended(&runs).len(), 7 * 30 + 1);
+        // The opaque ones are still two runs.
+        assert_eq!(runs.mesh_draws.len(), 7 * 30 + 1 + 1 + 2);
+        assert_eq!(runs.segments[0].draws.end as usize, runs.mesh_draws.len());
+        assert_eq!(runs.draw_call_count(), alone.draw_call_count());
+        assert_eq!(runs.triangle_count(), alone.triangle_count());
+        assert!(runs.particle_runs.is_empty() && runs.run_mirrored.is_empty());
+    }
+
+    /// A frame after one with a view that drew something blended normally after particles that
+    /// add records its particles that add each alone from the first, in every view, rather than
+    /// as runs to take apart; and a frame after one with no such view records them as runs
+    /// again. Opaque particles are runs throughout.
+    #[test]
+    fn particles_are_recorded_alone_after_a_frame_that_took_their_runs_apart() {
+        use crate::{graphics::MeshData, headless::Headless};
+        let mut headless = Headless::new().expect("a GPU adapter is available");
+        let cube = headless.context().create_mesh(&MeshData::cube(0.5));
+        let cube = cube.unwrap();
+        let [opaque, added, _, _, _, smoke] = sprays(&cube);
+        let camera = Camera3d::perspective([0.0, 6.0, 12.0], [0.0; 3], 0.8);
+        let view = View3d::new(camera, Rect::new(0.0, 0.0, 200.0, 100.0));
+        let mut canvas = Canvas::new();
+        // A frame of two views, the second with smoke after its particles if `smoky`: how many
+        // draws the particles that add were recorded as in each view, and each view's calls.
+        let frame = |canvas: &mut Canvas, smoky: bool| {
+            canvas.begin(200.0, 100.0);
+            let mut recorded = [0; 2];
+            for (index, smoky) in [(0, false), (1, smoky)] {
+                let mut world = canvas.begin_3d(view);
+                world.draw_particles(&opaque.0, opaque.1);
+                let before = world.canvas.mesh_draws.len();
+                world.draw_particles(&added.0, added.1);
+                recorded[index] = world.canvas.mesh_draws.len() - before;
+                if smoky {
+                    world.draw_particles(&smoke.0, smoke.1);
+                }
+            }
+            let opaque_runs = (canvas.mesh_draws.iter())
+                .filter(|draw| draw.blend.is_none() && draw.count == 30)
+                .count();
+            assert_eq!(opaque_runs, 2);
+            (recorded, canvas.draw_call_count(), canvas.triangle_count())
+        };
+        // Runs at first, the second view's taken apart by its smoke.
+        let (recorded, calls, triangles) = frame(&mut canvas, true);
+        assert_eq!(recorded, [1, 1]);
+        assert_eq!(canvas.mesh_draws.len(), 1 + 1 + 1 + 30 + 30);
+        assert!(canvas.mixes_blends && !canvas.mixed_blends);
+        // Each alone the frame after, in both views, drawing just what the first frame drew, and
+        // for as long as a view has smoke after them.
+        for _ in 0..2 {
+            assert_eq!(frame(&mut canvas, true), ([30, 30], calls, triangles));
+            assert!(canvas.mixes_blends && canvas.mixed_blends);
+        }
+        // With no smoke, they're alone for one frame more, and then runs again.
+        let (recorded, plain_calls, plain_triangles) = frame(&mut canvas, false);
+        assert_eq!(recorded, [30, 30]);
+        assert!(!canvas.mixes_blends && canvas.mixed_blends);
+        assert_eq!(
+            frame(&mut canvas, false),
+            ([1, 1], plain_calls, plain_triangles)
+        );
+        assert!(!canvas.mixes_blends && !canvas.mixed_blends);
+    }
+
+    /// Two views of emitters of every kind and a cube, one with smoke and a see-through cube
+    /// among them: recorded as runs, they show just as each particle recorded alone does.
+    #[test]
+    fn runs_of_particles_show_as_each_recorded_alone_does() {
+        use crate::{graphics::MeshData, headless::Headless};
+        let mut headless = Headless::new().expect("a GPU adapter is available");
+        let cube = headless.context().create_mesh(&MeshData::cube(0.5));
+        let cube = cube.unwrap();
+        let sprays = sprays(&cube);
+        let camera = Camera3d::perspective([0.0, 6.0, 12.0], [0.0; 3], 0.8);
+        let mut render = |runs: bool| {
+            headless
+                .render(128, 64, |canvas| {
+                    canvas.runs_particles = Some(runs);
+                    for (x, normal) in [(0.0, false), (64.0, true)] {
+                        let view = View3d::new(camera, Rect::new(x, 0.0, 64.0, 64.0));
+                        let mut world = canvas.begin_3d(view);
+                        draw_sprays(&mut world, &cube, &sprays, [false, normal]);
+                    }
+                })
+                .unwrap()
+        };
+        let alone = render(false);
+        let runs = render(true);
+        let shown = runs.compare(&alone, 0);
+        assert!(shown.differs_by_at_most(0), "{shown:?}");
+        // Something of it shows.
+        let blank = headless.render(128, 64, |_| {}).unwrap();
         assert!(!runs.compare(&blank, 0).differs_by_at_most(500));
     }
 }

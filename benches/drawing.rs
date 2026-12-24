@@ -8,9 +8,10 @@
 //! meshes one at a time and as one run, a run casting
 //! shadows under a sun whose shadows reach a third of the way across, tested and untested, and what one
 //! blended particle among meshes of
-//! many kinds adds to it, and an emitter's particles in a 3D view, opaque, added and blended
-//! normally; one lights the cubes with lamps apart that cast shadows, each of whose
-//! shadow maps draws only the cubes round its lamp; and one draws a
+//! many kinds adds to it, and an emitter's particles in a 3D view, opaque, added, blended
+//! normally, and added before a cube blended normally; one lights the cubes with lamps apart
+//! that cast shadows, each of whose shadow maps draws only the cubes round its lamp; and one
+//! draws a
 //! city of models all round the camera, as a game set in one would, most of them out of sight,
 //! each block loaded from a file of its own storing the same few images as the rest. The last
 //! are what a test or a scripted run pays before its game draws anything: a screenshot, a
@@ -235,6 +236,10 @@ fn main() {
         (
             "particles of an emitter in a 3D view, blended normally",
             Shape::ParticlesBlended,
+        ),
+        (
+            "particles of an emitter in a 3D view, added, then a see-through cube",
+            Shape::ParticlesParted,
         ),
     ] {
         let mut simulation =
@@ -635,6 +640,10 @@ enum Shape {
     /// As [`Shape::ParticlesOpaque`], half see-through and blended normally, as smoke is, so
     /// they draw the farthest first.
     ParticlesBlended,
+    /// As [`Shape::ParticlesAdded`], with a see-through cube drawn after them, blended normally,
+    /// so each particle is ordered by its own distance after all, as fire's are once smoke is
+    /// drawn.
+    ParticlesParted,
     /// [`TEXT`] in lines of [`SPRITES`] characters in all, in the built-in font.
     Text,
     /// As [`Shape::Text`], in [`VECTOR_FONT`].
@@ -731,7 +740,7 @@ impl RustGame {
         particles.set_origin(Affine::IDENTITY, Rect::new(0.0, 0.0, 320.0, 180.0));
         particles.advance(1.5);
         let (blend, alpha) = match shape {
-            Shape::ParticlesAdded => (Blend::Add, 1.0),
+            Shape::ParticlesAdded | Shape::ParticlesParted => (Blend::Add, 1.0),
             Shape::ParticlesBlended => (Blend::Normal, 0.5),
             _ => (Blend::Normal, 1.0),
         };
@@ -756,7 +765,11 @@ impl RustGame {
             Affine3::from_translation([50.0, 0.5, 50.0]),
             [100.0, 0.0, 100.0],
         );
-        if let Shape::ParticlesOpaque | Shape::ParticlesAdded | Shape::ParticlesBlended = shape {
+        if let Shape::ParticlesOpaque
+        | Shape::ParticlesAdded
+        | Shape::ParticlesBlended
+        | Shape::ParticlesParted = shape
+        {
             crowd.advance(1.5);
         }
         let font = match shape {
@@ -814,7 +827,8 @@ impl Game for RustGame {
         | Shape::Lamps
         | Shape::ParticlesOpaque
         | Shape::ParticlesAdded
-        | Shape::ParticlesBlended = self.shape
+        | Shape::ParticlesBlended
+        | Shape::ParticlesParted = self.shape
         {
             // A grid on the ground, 100 by 100, seen from above at an angle, or from its middle
             // at a person's height, looking along it.
@@ -837,10 +851,17 @@ impl Game for RustGame {
                     });
                 }
             }
-            if let Shape::ParticlesOpaque | Shape::ParticlesAdded | Shape::ParticlesBlended =
-                self.shape
+            if let Shape::ParticlesOpaque
+            | Shape::ParticlesAdded
+            | Shape::ParticlesBlended
+            | Shape::ParticlesParted = self.shape
             {
                 world.draw_particles(&self.crowd, Affine3::IDENTITY);
+                if let Shape::ParticlesParted = self.shape {
+                    world.set_blend(Some(Blend::Normal));
+                    let middle = Affine3::from_translation([50.0, 0.5, 50.0]);
+                    world.draw_mesh(&self.cube, middle, None, Color::rgba(1.0, 1.0, 1.0, 0.5));
+                }
                 return;
             }
             let at = |i: u32| [(i % 100) as f32, 0.0, (i / 100) as f32];
@@ -939,6 +960,7 @@ impl Game for RustGame {
                 | Shape::ParticlesOpaque
                 | Shape::ParticlesAdded
                 | Shape::ParticlesBlended
+                | Shape::ParticlesParted
                 | Shape::Text
                 | Shape::VectorText
                 | Shape::WrappedText
