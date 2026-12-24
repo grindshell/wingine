@@ -469,9 +469,11 @@ Plugins run in the editor, not the game: export and the web build leave out ever
 with `.`, so `.editor` never ships. Their files are in the FileSystem dock all the same, to open
 in the Script screen, though the images, scenes and models in `.editor` aren't offered to scenes.
 They don't run until the person trusts the game's folder, as a bar along the top asks, naming the
-plugins' folders, the first time the folder is opened. The editor remembers the folders trusted;
-the repository's examples are trusted without asking. Each plugin runs in a Luau VM of its own,
-kept from the rest of the editor:
+plugins' folders, the first time the folder is opened. The editor remembers the folders trusted,
+in saves of its own that no game can claim the name of. An editor built from the repository
+without optimizations, as `cargo run -p wingine-editor` builds it, trusts the repository's
+examples without asking; a release asks for them as for any folder. Each plugin runs in a Luau VM
+of its own, kept from the rest of the editor:
 
 - **`require` and files stay in the game's folder.** A plugin requires the game's own modules, as
   the RPG's requires `items.luau`, but not one outside the folder, wherever links lead.

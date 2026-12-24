@@ -779,7 +779,7 @@ start to its end, changing smoothly from each to the next.
 |---|---|---|
 | `emitting` | Whether it sends particles out at its `rate`. Bursts, `emit`, send them out either way. | `true` |
 | `rate` | Particles a second, while emitting. | `10` |
-| `limit` | The most particles alive at once: while it has this many, it sends no more out. | `500` |
+| `limit` | The most particles alive at once, from 1 to 100,000: while it has this many, it sends no more out. | `500` |
 | `warmup` | Seconds it runs for as it first advances, before the time it's advanced by, so a fire is already burning when a scene starts. | `0` |
 | `seed` | Where its randomness starts, a whole number. Without one, an emitter from `new_particles` has a seed by how many the game made before it, and a scene's by its path, so emitters alike look different, and the same every run. | |
 | `lifetime` | Seconds a particle lives, a range above 0. | `1` |

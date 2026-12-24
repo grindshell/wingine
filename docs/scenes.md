@@ -500,7 +500,8 @@ the scene file would have them:
 Any field but `name`, `kind` and `children` can be overridden. `props` change one by one rather
 than being replaced, and a `sheet` is one of the sheets of the file the node comes from. A path
 can reach into an instance inside the placed scene, such as `["family/mother/body"]`. A scene that
-places itself, through its instances or theirs, is an error.
+places itself, through its instances or theirs, is an error, and so is one that comes to more than
+100,000 nodes, counting a placed scene's nodes each time it's placed.
 
 A stack or panel's `width = false` or `height = false` restores fitting that axis instead of
 inheriting a fixed size; its `stretch` must be zero that way too. A panel's appearance can be

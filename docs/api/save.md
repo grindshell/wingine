@@ -37,7 +37,8 @@ in:
 | [The web](../web.md) | The browser's local storage, under `Wingine/<identity>/` |
 
 Each save is a file there named for it, `<name>.luau`. The folder is made when the first save is
-written.
+written. Games that give the same identity share the folder, and so each other's saves: an
+identity names a game's saves, and keeps no other game from them.
 
 A game run [without a window](../running-games.md#checking-a-game-without-a-window) keeps its
 saves in a temporary folder instead, which starts empty and goes when the run ends, so checks and

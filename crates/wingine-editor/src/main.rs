@@ -47,6 +47,8 @@ fn run(folder: Option<PathBuf>) -> wingine::Result<()> {
         width: 1600,
         height: 900,
         redraw: Redraw::OnDemand,
+        // Where it remembers the folders whose plugins it may run, which no game can claim.
+        identity: wingine::save::EDITOR_IDENTITY.into(),
         ..Default::default()
     };
     wingine::run(config, |ctx| Ok(Editor::new(ctx, folder)))

@@ -43,6 +43,11 @@ const MAX_DEPTH: usize = 200;
 /// holds it exponentially many times, and would otherwise never finish being read.
 const MAX_VALUES: usize = 4_000_000;
 
+/// The most particles a file or a script may let an emitter have alive at once, as many as the
+/// editor's own field goes to: one emitter's `limit` then can't ask for more particles than
+/// there's memory for. Emitters a game makes in Rust have whatever limit it gives them.
+const MAX_PARTICLES: u32 = 100_000;
+
 /// How many times running a file may loop or call before it's stopped: files are plain values,
 /// so even one written to build its tables with loops comes nowhere near, but one that loops
 /// forever would otherwise never finish.
@@ -2206,6 +2211,12 @@ fn read_particle_settings(
     number("drag", &mut settings.drag)?;
     if let Some(limit) = fields.take("limit") {
         settings.limit = positive_whole(limit, "limit")?;
+        if settings.limit > MAX_PARTICLES {
+            return Err(format!(
+                "`limit` must be at most {MAX_PARTICLES}, not {}",
+                settings.limit
+            ));
+        }
     }
     if let Some(seed) = fields.take("seed") {
         settings.seed = Some(whole(seed, "seed")?);
@@ -3766,6 +3777,10 @@ mod tests {
             ),
             ("colors = {}", "`colors` must have at least one color"),
             ("limit = 0", "`limit` must be at least 1"),
+            (
+                "limit = 100001",
+                "`limit` must be at most 100000, not 100001",
+            ),
             ("blend = 'alpha'", r#"`blend` must be "normal", "add""#),
             (
                 "width = -1",

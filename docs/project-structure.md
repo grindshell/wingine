@@ -385,13 +385,17 @@ return { debug_key = "F3" }
 ### `identity`
 
 The name of the folder the game's [saves](api/save.md) are kept in, such as `"my-game"`, of
-letters, digits, `_` and `-`, but not a name Windows keeps for a device, such as `con`. By default,
+letters, digits, `_` and `-`, but not a name Windows keeps for a device, such as `con`, nor
+`wingine-editor`, where the editor keeps what it remembers. By default,
 the name of the game's folder, with `_` in place of anything else. Games that save should give one, so that renaming the game's folder, or another
 game whose folder has the same name, doesn't change which saves it finds:
 
 ```lua
 return { identity = "wingine-rpg" }
 ```
+
+An identity is a name, not a secret: two games that give the same one share their saves, and the
+folders their player [picked](api/files.md) for either.
 
 [`save`](api/save.md#where-saves-are-kept) says where the folder is on each system.
 

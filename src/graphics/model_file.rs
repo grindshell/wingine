@@ -303,6 +303,19 @@ fn read_parts(
             ));
         }
     }
+    // Nor that an image is stored anywhere, which looking up where takes for granted: in a file,
+    // or in a buffer view, which then says what kind of image it is.
+    for (i, image) in json.images.iter().enumerate() {
+        let stored = match image.buffer_view.as_ref() {
+            Some(_) => image.mime_type.is_some(),
+            None => image.uri.is_some(),
+        };
+        if !stored {
+            return Err(format!(
+                "image {i}: it's stored neither in a file nor in a buffer view with a MIME type"
+            ));
+        }
+    }
     let document = ::gltf::Document::from_json(json).map_err(|err| err.to_string())?;
     let mut files = Vec::new();
     let buffers = document
@@ -784,13 +797,12 @@ fn stored<'a>(
 ) -> Result<Cow<'a, [u8]>, String> {
     Ok(match image.source() {
         gltf_image::Source::View { view, .. } => {
-            let buffer = &buffers[view.buffer().index()];
-            let range = view.offset()..view.offset() + view.length();
-            Cow::Borrowed(
-                buffer
-                    .get(range)
-                    .ok_or("it runs past the end of its buffer")?,
-            )
+            let buffer = buffers.get(view.buffer().index());
+            let end = view.offset().checked_add(view.length());
+            let stored = buffer
+                .zip(end)
+                .and_then(|(buffer, end)| buffer.get(view.offset()..end));
+            Cow::Borrowed(stored.ok_or("it runs past the end of its buffer")?)
         }
         gltf_image::Source::Uri { uri, .. } => Cow::Owned(load_uri(uri, folder, files)?),
     })
@@ -1184,9 +1196,14 @@ fn check_accessors(
     Ok(())
 }
 
+/// How many items an accessor may have that no buffer view stores, which are zeros but for those
+/// it changes sparsely.
+const MAX_UNSTORED: usize = 1 << 20;
+
 /// Checks `accessor`, the `what` of something, is of one of `kinds` and can be read from
 /// `buffers`: the `gltf` crate panics, rather than failing, on one of a type it doesn't expect,
-/// that's empty, or whose items overlap.
+/// that's empty, or whose items overlap, and makes room for as many items as one without a
+/// buffer view says it has.
 fn check_accessor(
     accessor: &::gltf::Accessor,
     what: &str,
@@ -1208,6 +1225,13 @@ fn check_accessor(
     if let Some(view) = accessor.view() {
         check_items(&view, accessor.offset(), count, size, buffers)
             .map_err(|err| format!("its {what}: {err}"))?;
+    } else if count > MAX_UNSTORED {
+        // What a buffer stores is no more than the file holds, but these are zeros a file makes
+        // by naming a number, which reading them would make room for.
+        return Err(format!(
+            "its {what} are {count} that no buffer stores, more than the {MAX_UNSTORED} the \
+             engine reads"
+        ));
     }
     if let Some(sparse) = accessor.sparse() {
         let changed = sparse.count();
@@ -2612,6 +2636,52 @@ mod tests {
             err,
             "mesh 0, part 0: its colors are Vec2 of F32, which they can't be"
         );
+
+        // Positions no buffer stores, zeros but for those changed sparsely: as many as the file
+        // says, which reading them would make room for.
+        let unstored = |count: u64| {
+            format!(
+                r#"{{"componentType":5126,"count":{count},"type":"VEC3","min":[0,0,0],"max":[1,1,0],"sparse":{{"count":3,"indices":{{"bufferView":{indices},"componentType":5123}},"values":{{"bufferView":{positions}}}}}}}"#
+            )
+        };
+        let mut buffer = fresh();
+        buffer.accessors[positions] = unstored(4_000_000_000);
+        let err = read_mesh(&buffer, &at).unwrap_err();
+        assert_eq!(
+            err,
+            "mesh 0, part 0: its positions are 4000000000 that no buffer stores, more than the \
+             1048576 the engine reads"
+        );
+        // A few are read, here every one changed to the triangle's.
+        let mut buffer = fresh();
+        buffer.accessors[positions] = unstored(3);
+        let model = read_mesh(&buffer, &at).unwrap();
+        assert_eq!(model.meshes[0].vertices[1].position, [1.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn an_image_stored_nowhere_is_an_error_not_a_panic() {
+        let mut buffer = Buffer::new();
+        let (positions, indices) = triangle(&mut buffer);
+        let read_image = |image: &str| {
+            read_str(&buffer.gltf(&format!(
+                r#""images":[{image}],"textures":[{{"source":0}}],
+                "materials":[{{"pbrMetallicRoughness":{{"baseColorTexture":{{"index":0}}}}}}],
+                "meshes":[{{"primitives":[{{"attributes":{{"POSITION":{positions}}},"indices":{indices},"material":0}}]}}],
+                "nodes":[{{"mesh":0}}]"#
+            )))
+        };
+        let nowhere =
+            "image 0: it's stored neither in a file nor in a buffer view with a MIME type";
+        assert_eq!(read_image("{}").unwrap_err(), nowhere);
+        assert_eq!(read_image(r#"{"name":"bark"}"#).unwrap_err(), nowhere);
+        // In a buffer view that doesn't say what kind of image it is.
+        assert_eq!(read_image(r#"{"bufferView":0}"#).unwrap_err(), nowhere);
+        // One that says is read, and found not to be an image.
+        let err = read_image(r#"{"bufferView":0,"mimeType":"image/png"}"#).unwrap_err();
+        assert!(err.contains("it isn't a PNG"), "{err}");
+        // A buffer view that isn't there is the file's own mistake, an error as any other.
+        assert!(read_image(r#"{"bufferView":99,"mimeType":"image/png"}"#).is_err());
     }
 
     #[test]

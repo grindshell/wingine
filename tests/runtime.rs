@@ -747,6 +747,11 @@ fn unknown_or_invalid_settings_are_errors() {
             "`identity`: runtime error: Windows keeps that name for a device",
         ),
         (
+            "editor_identity",
+            "return { identity = 'Wingine-Editor' }",
+            "`identity`: runtime error: that's the editor's own",
+        ),
+        (
             "device_library",
             "return { libraries = { 'nul' } }",
             "`nul` is not a library name: Windows keeps that name for a device",
@@ -10168,6 +10173,12 @@ mod gui {
                 "2x2 pixels are 16 bytes of RGBA, not 4",
             ),
             ("wg.graphics.new_texture(0, 2)", "a texture is from 1x1"),
+            // More clear pixels than there's memory for, or a `usize` counts: refused for its
+            // size before there's room made for them.
+            (
+                "wg.graphics.new_texture(4294967295, 4294967295)",
+                "a texture is from 1x1",
+            ),
         ] {
             let error: String = simulation.eval(&format!(
                 "(function() local wg = require('@wingine') \

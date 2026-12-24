@@ -1044,6 +1044,46 @@ fn instances_do_not_nest_deeper_than_scenes_hold() {
 }
 
 #[test]
+fn instances_do_not_place_more_nodes_than_scenes_hold() {
+    let mut headless = headless();
+    // Each file places the one before ten times: 10 nodes, then 110, 1,110, 11,110, 111,110 and
+    // 1,111,110, of files a few hundred bytes each.
+    let sources: Vec<(String, String)> = (0..6)
+        .map(|level| {
+            let nodes: Vec<String> = (0..10)
+                .map(|i| match level {
+                    0 => format!(r#"{{ name = "n{i}", kind = "node" }}"#),
+                    _ => format!(
+                        r#"{{ name = "n{i}", kind = "instance", scene = "level{}.scene.luau" }}"#,
+                        level - 1
+                    ),
+                })
+                .collect();
+            let source = format!(
+                "return {{ format = 1, children = {{ {} }} }}",
+                nodes.join(", ")
+            );
+            (format!("level{level}.scene.luau"), source)
+        })
+        .collect();
+    let files: Vec<(&str, &str)> = sources
+        .iter()
+        .map(|(path, source)| (path.as_str(), source.as_str()))
+        .collect();
+    let scene = load(&mut headless, &files, "level3.scene.luau").unwrap();
+    assert_eq!(scene.descendants(scene.root()).len(), 11_110 + 1);
+    for level in [4, 5] {
+        let err = load(&mut headless, &files, &format!("level{level}.scene.luau"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("the scene comes to more than 100000 nodes"),
+            "{err}"
+        );
+    }
+}
+
+#[test]
 fn long_instance_chains_obey_the_node_limit_without_overflowing() {
     let mut headless = headless();
     // One file per node needs the most file-to-file expansion steps. Parsing the last file

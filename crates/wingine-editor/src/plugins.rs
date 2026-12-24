@@ -964,15 +964,28 @@ fn trusted(ctx: &Context) -> Vec<String> {
     }
 }
 
-/// Whether the plugins of the game in `folder` may run without asking: it's trusted, or one of
-/// the repository's examples.
+/// Whether the plugins of the game in `folder` may run without asking: it's trusted, or, to an
+/// editor built for development, one of the repository's examples.
 fn is_trusted(ctx: &Context, folder: &Path) -> bool {
     let Some(folder) = canonical(folder) else {
         return false;
     };
+    is_example(&folder) || trusted(ctx).contains(&folder)
+}
+
+/// Whether `folder`, canonical, is one of the examples of the repository this editor was built
+/// from, which only an editor built without optimizations asks, as one is while it's developed
+/// and tested. A release never does: the repository it was built from is a path on the machine
+/// that built it, which any folder at that path on another machine would be trusted by.
+#[cfg(debug_assertions)]
+fn is_example(folder: &str) -> bool {
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
-    let is_example = canonical(&examples).is_some_and(|examples| {
-        Path::new(&folder).starts_with(&examples) && Path::new(&folder) != Path::new(&examples)
-    });
-    is_example || trusted(ctx).contains(&folder)
+    canonical(&examples).is_some_and(|examples| {
+        Path::new(folder).starts_with(&examples) && Path::new(folder) != Path::new(&examples)
+    })
+}
+
+#[cfg(not(debug_assertions))]
+fn is_example(_: &str) -> bool {
+    false
 }

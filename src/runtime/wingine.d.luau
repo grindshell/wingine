@@ -67,7 +67,7 @@ export type ParticleSettings = {
     emitting: boolean?,
     --- Particles a second, while emitting. By default, 10.
     rate: number?,
-    --- The most particles alive at once. By default, 500.
+    --- The most particles alive at once, from 1 to 100,000. By default, 500.
     limit: number?,
     --- Seconds it runs for as it first advances, so a fire is already burning. By default, 0.
     warmup: number?,

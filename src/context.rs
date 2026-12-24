@@ -348,6 +348,16 @@ impl Context {
         ))
     }
 
+    /// Fails for a texture `width` by `height` that's empty or larger than the GPU takes, as
+    /// [`create_texture`](Self::create_texture) does, for what would make room for its pixels
+    /// first.
+    pub(crate) fn check_texture_size(&self, width: u32, height: u32) -> Result<()> {
+        match texture_size_problem(&self.gpu.device, "a texture", [width, height]) {
+            Some(problem) => Err(Error::Texture(problem)),
+            None => Ok(()),
+        }
+    }
+
     /// Makes a texture of pixels the game worked out, as [`load_texture`](Self::load_texture)
     /// makes one of a file's: `width` by `height` of them, sRGB RGBA bytes, row by row from the
     /// top, sampled as a loaded texture's are. Fails unless `rgba` is four bytes for each pixel,
@@ -356,10 +366,7 @@ impl Context {
     /// It's for what a game bakes, generates, or decodes itself, on a thread of its own if it
     /// likes, since only the upload needs the context.
     pub fn create_texture(&mut self, width: u32, height: u32, rgba: &[u8]) -> Result<Texture> {
-        let size = [width, height];
-        if let Some(problem) = texture_size_problem(&self.gpu.device, "a texture", size) {
-            return Err(Error::Texture(problem));
-        }
+        self.check_texture_size(width, height)?;
         let bytes = width as usize * height as usize * 4;
         if rgba.len() != bytes {
             return Err(Error::Texture(format!(

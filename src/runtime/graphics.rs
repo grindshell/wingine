@@ -557,10 +557,19 @@ pub(super) fn module(
         let lent = lent.clone();
         lua.create_function(
             move |_, (width, height, pixels): (u32, u32, Option<mlua::Buffer>)| {
-                let clear = || vec![0; width as usize * height as usize * 4];
-                let pixels = pixels.map_or_else(clear, |pixels| pixels.to_vec());
-                lent.context(|ctx| ctx.create_texture(width, height, &pixels))?
-                    .map_err(mlua::Error::external)
+                lent.context(|ctx| {
+                    let pixels = match pixels {
+                        Some(pixels) => pixels.to_vec(),
+                        None => {
+                            // Before there's room made for a clear texture's pixels, which a
+                            // size the GPU won't take could be more of than there is.
+                            ctx.check_texture_size(width, height)?;
+                            vec![0; width as usize * height as usize * 4]
+                        }
+                    };
+                    ctx.create_texture(width, height, &pixels)
+                })?
+                .map_err(mlua::Error::external)
             },
         )?
     })?;

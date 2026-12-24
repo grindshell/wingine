@@ -34,6 +34,20 @@ use crate::{
 /// The extension of save files.
 const EXTENSION: &str = "luau";
 
+/// The identity the editor keeps what it remembers under, such as the folders whose plugins it
+/// may run. A game's `conf.luau` can't name it, and a game in a folder of that name doesn't get
+/// it by default ([`is_editors`]), so no game's scripts write what the editor trusts.
+///
+/// An identity is otherwise a name, not a secret: two games that give the same one share their
+/// saves and the folders their player picked.
+pub const EDITOR_IDENTITY: &str = "wingine-editor";
+
+/// Whether `identity` is the editor's ([`EDITOR_IDENTITY`]), in any case: Windows and macOS find
+/// the same folder by either.
+pub(crate) fn is_editors(identity: &str) -> bool {
+    identity.eq_ignore_ascii_case(EDITOR_IDENTITY)
+}
+
 /// Whether `name` can name a save, a game's save folder or a native library: see
 /// [`name_problem`].
 pub(crate) fn is_name(name: &str) -> bool {

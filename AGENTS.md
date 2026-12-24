@@ -488,8 +488,10 @@ references in their own right.
   real time run frames
   only when it wants them (`wait_for`), and `settle` checks it stops wanting them.
 - Plugins (`plugins.rs`): a game's `.editor/<name>/plugin.luau`, found without running anything,
-  run only once the folder is trusted (remembered in the editor's saves; the repository's examples
-  always are), each in a `runtime::PluginVm` (`src/runtime/plugin.rs`): the game VM's API with a
+  run only once the folder is trusted (remembered in the editor's saves, under
+  `save::EDITOR_IDENTITY`, which no game's `conf.luau` may claim; a debug build trusts the
+  repository's examples, and a release, whose `CARGO_MANIFEST_DIR` is a path on the machine that
+  built it, never does), each in a `runtime::PluginVm` (`src/runtime/plugin.rs`): the game VM's API with a
   `Lent` never lent, whose errors are `NoGame`, which the tables of what needs a running game turn
   into errors naming the function; a `require` rooted at the game's folder (`FsRequirer::rooted`);
   the `Ui` refusing what restyles egui's whole context; and an interrupt counting each call.

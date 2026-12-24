@@ -947,6 +947,11 @@ fn apply_setting(
         "debug_key" => window.debug_key = Some(lua.unpack(value)?),
         "identity" => {
             let identity: String = lua.unpack(value)?;
+            if crate::save::is_editors(&identity) {
+                return Err(mlua::Error::runtime(
+                    "that's the editor's own, where it keeps what it remembers: use another",
+                ));
+            }
             if let Some(problem) = crate::save::name_problem(&identity) {
                 let message = format!("{problem}, as it names a folder");
                 return Err(mlua::Error::runtime(message));
@@ -1023,7 +1028,7 @@ fn folder_name(folder: &Path) -> Option<String> {
 }
 
 /// The identity of a game in a folder called `name`, by default: the name, with `_` for whatever
-/// can't be in an identity, and after a name Windows keeps for a device.
+/// can't be in an identity, and after a name Windows keeps for a device or the editor's own.
 fn identity(name: &str) -> String {
     let mut identity: String = name
         .chars()
@@ -1032,7 +1037,7 @@ fn identity(name: &str) -> String {
             _ => '_',
         })
         .collect();
-    if !crate::save::is_name(&identity) {
+    if !crate::save::is_name(&identity) || crate::save::is_editors(&identity) {
         identity.push('_');
     }
     identity
@@ -1827,6 +1832,8 @@ mod tests {
         assert_eq!(super::identity("Café Quest 2!"), "Caf__Quest_2_");
         assert_eq!(super::identity("con"), "con_", "a device on Windows");
         assert_eq!(super::identity("LPT1"), "LPT1_");
+        assert_eq!(super::identity("wingine-editor"), "wingine-editor_");
+        assert_eq!(super::identity("Wingine-Editor"), "Wingine-Editor_");
         assert_eq!(super::identity("console"), "console");
     }
 }

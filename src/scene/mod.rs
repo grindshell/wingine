@@ -522,6 +522,11 @@ impl TilesetFile {
 /// so deep it runs out of stack.
 pub(crate) const MAX_NODE_DEPTH: usize = 200;
 
+/// How many nodes a scene file may come to as a scene is built of it, counting a file's nodes
+/// each time an instance places them. Scenes come nowhere near, but a few files that each place
+/// the next several times come to more nodes than there's memory for.
+pub(crate) const MAX_NODES: usize = 100_000;
+
 /// Where the files and images a scene uses come from as it's built: the scene files its
 /// instances place, the tileset files its tilemaps use, the images of its sheets, the font files
 /// of its text and the model files of its model nodes, each by its path as the file names it,
@@ -1579,6 +1584,7 @@ impl Scene {
             stack: vec![path.to_owned()],
             sheets: BTreeMap::new(),
             scenes: HashMap::new(),
+            placed: 0,
         };
         let nodes = expand.file(file, path)?;
         let sheets = expand.sheets;
@@ -3131,6 +3137,9 @@ struct Expand<'a> {
     /// The scene files instances have placed so far, by path, so a file placed many times is
     /// read once.
     scenes: HashMap<String, Rc<SceneFile>>,
+    /// How many nodes have been queued, each time a file's are placed: no more than
+    /// [`MAX_NODES`].
+    placed: usize,
 }
 
 /// Work left to expand a file. Children finish before their node, and an instance's placed
@@ -3290,6 +3299,18 @@ impl Expand<'_> {
                     ),
                 }));
                 continue;
+            }
+            self.placed += 1;
+            if self.placed > MAX_NODES {
+                // The error is the next step taken, so nothing more is queued behind it.
+                steps.push(ExpandStep::Error(Error::Scene {
+                    path: path.into(),
+                    message: format!(
+                        "node `{at}`: the scene comes to more than {MAX_NODES} nodes, counting \
+                         each file's every time an instance places it: too many to place"
+                    ),
+                }));
+                return;
             }
             let mut node = NodeDef {
                 name: def.name.clone(),

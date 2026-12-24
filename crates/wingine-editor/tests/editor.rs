@@ -265,10 +265,14 @@ fn output_errors(simulation: &Simulation<Editor>) -> Vec<String> {
 }
 
 #[test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "only an editor built for development trusts the repository's examples"
+)]
 fn an_example_s_plugin_adds_a_screen_without_asking() {
     let mut simulation = editor(Some(examples().join("rpg")));
     simulation.run_frames(2);
-    // The repository's examples are trusted.
+    // The repository's examples are trusted, by an editor built without optimizations.
     assert!(simulation.gui_rect("Trust Folder").is_none());
     simulation.click_gui("🔌 Items");
     simulation.run_frames(2);
