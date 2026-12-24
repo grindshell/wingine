@@ -219,6 +219,19 @@ struct MeshPipelines {
     sun: wgpu::RenderPipeline,
 }
 
+/// What draws meshes as they are, and a view's sky, made when a frame first has a 3D view: so a
+/// game with none, as most are, compiles neither shader and makes none of their pipelines, which
+/// was most of what making a renderer took.
+struct Plain {
+    pipelines: MeshPipelines,
+    /// What those, and the ones for meshes bent by a pose, are made of: the mesh shader, and the
+    /// shadow maps'.
+    shaders: [wgpu::ShaderModule; 2],
+    /// For a view's sky: one triangle over the view, at the far end of its depth, where nothing
+    /// is nearer, writing no depth.
+    sky: wgpu::RenderPipeline,
+}
+
 /// What draws skinned meshes bent by a pose, made when a frame first draws one, so a game
 /// that draws none holds none of it, and needs nothing of its GPU for it.
 struct Posed {
@@ -231,17 +244,12 @@ struct Posed {
 
 /// What draws the meshes of 3D views.
 struct MeshRenderer {
-    /// For meshes as they are.
-    plain: MeshPipelines,
+    /// For meshes as they are, and a view's sky, once a frame has had a 3D view.
+    plain: Option<Plain>,
     /// For skinned meshes bent by a pose, once one has been drawn.
     posed: Option<Posed>,
-    /// What those are made of.
-    shaders: [wgpu::ShaderModule; 2],
     texture_layout: wgpu::BindGroupLayout,
     target_format: wgpu::TextureFormat,
-    /// For a view's sky: one triangle over the view, at the far end of its depth, where nothing
-    /// is nearer, writing no depth.
-    sky: wgpu::RenderPipeline,
     views_layout: wgpu::BindGroupLayout,
     /// Each view's [`ViewUniform`], `view_stride` bytes apart.
     views_buffer: wgpu::Buffer,
@@ -1012,7 +1020,6 @@ impl MeshRenderer {
         target_format: wgpu::TextureFormat,
         texture_layout: &wgpu::BindGroupLayout,
     ) -> Self {
-        let shader = device.create_shader_module(wgpu::include_wgsl!("mesh.wgsl"));
         let views_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("3d views"),
             entries: &[
@@ -1054,48 +1061,6 @@ impl MeshRenderer {
                 },
             ],
         });
-
-        // The sky is drawn after the view's opaque meshes, where the depth is still as cleared,
-        // the far end, which its triangle is at: so only pixels nothing hides work it out. It
-        // reads only the view's uniform, so a view with nothing in it needs no texture bound.
-        let sky_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("sky"),
-            bind_group_layouts: &[Some(&views_layout)],
-            immediate_size: 0,
-        });
-        let sky = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("sky"),
-            layout: Some(&sky_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_sky"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
-            }),
-            multisample: wgpu::MultisampleState::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_sky"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: target_format,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
-
-        let shadow_shader = device.create_shader_module(wgpu::include_wgsl!("shadow.wgsl"));
         let shadow_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("shadow map"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -1109,9 +1074,6 @@ impl MeshRenderer {
                 count: None,
             }],
         });
-        let shaders = [shader, shadow_shader];
-        let layouts = [&views_layout, &shadow_layout, texture_layout];
-        let plain = MeshPipelines::new(device, &shaders, layouts, None, target_format);
         let shadow_maps = ShadowMaps::new(device, 1, 1);
         let sun_map = sun_map_texture(device, 1);
         let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -1157,12 +1119,10 @@ impl MeshRenderer {
         let billboard = Mesh::new(&buffers, &MeshData::billboard()).expect("a quad can be drawn");
         debug_assert_eq!(billboard.arena(), 0);
         Self {
-            plain,
+            plain: None,
             posed: None,
-            shaders,
             texture_layout: texture_layout.clone(),
             target_format,
-            sky,
             views_layout,
             views_buffer,
             views_bind_group,
@@ -1204,7 +1164,8 @@ impl MeshRenderer {
     }
 
     /// Writes each view's uniform, and every mesh's instance, for `canvas`'s 3D views placed on
-    /// the target at `viewports`.
+    /// the target at `viewports`, and makes what draws them, the first time: only a frame with a
+    /// view on its target comes here.
     fn upload(
         &mut self,
         device: &wgpu::Device,
@@ -1212,6 +1173,14 @@ impl MeshRenderer {
         canvas: &Canvas,
         viewports: &[Option<Viewport>],
     ) {
+        if self.plain.is_none() {
+            let layouts = [
+                &self.views_layout,
+                &self.shadow_layout,
+                &self.texture_layout,
+            ];
+            self.plain = Some(Plain::new(device, layouts, self.target_format));
+        }
         let stride = self.view_stride as usize;
         let views = &mut self.views;
         views.clear();
@@ -1454,8 +1423,8 @@ impl MeshRenderer {
             offset += more.len() as u64;
         }
         // The joints of what's drawn bent by a pose, and what draws it, made the first time.
-        if !canvas.joints.is_empty() {
-            let (shaders, format) = (&self.shaders, self.target_format);
+        if let Some(plain) = self.plain.as_ref().filter(|_| !canvas.joints.is_empty()) {
+            let (shaders, format) = (&plain.shaders, self.target_format);
             let layouts = [
                 &self.views_layout,
                 &self.shadow_layout,
@@ -1574,6 +1543,10 @@ impl MeshRenderer {
         canvas: &Canvas,
         white: &Texture,
     ) {
+        // Made by `upload`, which a frame with a view runs first.
+        let Some(plain) = &self.plain else {
+            return;
+        };
         let maps = self.view_shadows[index].clone();
         let layers = self.shadow_maps.layers.iter();
         let lights = maps.zip(layers).map(|(map, layer)| (map, layer, false));
@@ -1614,7 +1587,7 @@ impl MeshRenderer {
                             pass.set_bind_group(2, &posed.bind_group, &[]);
                             &posed.pipelines
                         }
-                        None => &self.plain,
+                        None => &plain.pipelines,
                     };
                     pass.set_pipeline(if of_sun {
                         &pipelines.sun
@@ -1652,6 +1625,10 @@ impl MeshRenderer {
         canvas: &Canvas,
         white: &Texture,
     ) {
+        // Made by `upload`, which a frame with a view runs first.
+        let Some(plain) = &self.plain else {
+            return;
+        };
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("3d view"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1686,7 +1663,7 @@ impl MeshRenderer {
         let (mut bound, mut arena) = (None, None);
         let mut sky = canvas.segments[index].view.sky().is_some();
         let draw_sky = |pass: &mut wgpu::RenderPass| {
-            pass.set_pipeline(&self.sky);
+            pass.set_pipeline(&plain.sky);
             pass.draw(0..3, 0..1);
         };
         let bind = |pass: &mut wgpu::RenderPass, draw: &MeshDraw| {
@@ -1701,7 +1678,7 @@ impl MeshRenderer {
                         pass.set_bind_group(3, &posed.bind_group, &[]);
                         &posed.pipelines
                     }
-                    None => &self.plain,
+                    None => &plain.pipelines,
                 };
                 match draw.blend {
                     Some(blend) => {
@@ -1938,6 +1915,65 @@ impl MeshPipelines {
             shadow: shadow_pipeline(vs, "fs_main"),
             // Writing each pixel's depth, as `shadow.wgsl` explains.
             sun: shadow_pipeline(vs_sun, "fs_sun"),
+        }
+    }
+}
+
+impl Plain {
+    /// What draws meshes as they are and a view's sky, of the layouts of a view, a shadow map
+    /// and a texture, onto targets of `target_format`.
+    fn new(
+        device: &wgpu::Device,
+        layouts: [&wgpu::BindGroupLayout; 3],
+        target_format: wgpu::TextureFormat,
+    ) -> Self {
+        let shader = device.create_shader_module(wgpu::include_wgsl!("mesh.wgsl"));
+        // The sky is drawn after the view's opaque meshes, where the depth is still as cleared,
+        // the far end, which its triangle is at: so only pixels nothing hides work it out. It
+        // reads only the view's uniform, so a view with nothing in it needs no texture bound.
+        let sky_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("sky"),
+            bind_group_layouts: &[Some(layouts[0])],
+            immediate_size: 0,
+        });
+        let sky = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("sky"),
+            layout: Some(&sky_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_sky"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_sky"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: target_format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let shadow_shader = device.create_shader_module(wgpu::include_wgsl!("shadow.wgsl"));
+        let shaders = [shader, shadow_shader];
+        let pipelines = MeshPipelines::new(device, &shaders, layouts, None, target_format);
+        Self {
+            pipelines,
+            shaders,
+            sky,
         }
     }
 }
