@@ -205,7 +205,10 @@ references in their own right.
   one's box (`Casters`). A view works a pose out once for the parts drawn by it one after
   another (`Posing`, by the pose's stamp, which every change to it renews). The pipelines for
   posed meshes, their bind group and the joints' buffer are made when one is first drawn
-  (`Posed`), so a game with none makes none. Luau samples, mixes (whole, or a node down) and
+  (`Posed`), so a game with none makes none. The pipelines for meshes as they are and for a
+  view's sky, and both shaders, are made by the first frame with a 3D view (`Plain`): they were
+  most of what making a renderer took, which a game with no view no longer pays, and one that
+  first shows a view later pays in that frame. Luau samples, mixes (whole, or a node down) and
   copies poses from `model:new_pose()`, bends them a node at a time by name, in the model
   (`placed`, `turn`, `shift`: `Pose::node`, `turn`, `shift`), and supplies them to whole-model
   or part draws. `placed` and `model:node` take a draw's position and turns, and draws take
@@ -314,7 +317,14 @@ references in their own right.
   are in the emitter's coordinates. `particles/view.rs`'s `Particles3d` is the same in a 3D
   view, sharing the 2D one's steps, generator and colors and scales over a life, and nothing of
   the 2D one changes for it. `Canvas3d::draw_particles` pushes an instance for each, an unlit
-  one's colors riding its emission, so no shader knows it's a particle.
+  one's colors riding its emission, so no shader knows it's a particle. An emitter's are one
+  run (two if some are mirrored) where the view orders them as one draw anyway: opaque, or
+  blended another way than normally in a view with nothing yet blended normally. Something
+  blended normally drawn in the view after takes those runs apart (`part_runs`), into the draws
+  recording each particle alone leaves, and the canvas's next frame then records such particles
+  alone from the first (`Canvas::mixed_blends`), a run taken apart costing more than one never
+  made. Unit tests hold the draw calls, instances and frames to those of each recorded alone
+  (the canvas's test-only `runs_particles`).
 - `src/menu.rs`: `Menu`, a selection that holds no items: each `update` takes them as they are.
   Directions go by where items are, so lists, rows and ragged grids move as they look. Luau has
   it over a scene's nodes (`ui.menu`) and over rects a script hands it (`ui.new_menu`), where a
@@ -334,11 +344,15 @@ references in their own right.
 - Luau's worlds (`src/lua/physics.rs`, and `lua/physics/world2d.rs` beside it) are of scene
   nodes, followed before each move, walk, step or query to where scripts moved them, unless the
   scene's `revision` (bumped by every `get_mut`, but not by particles) hasn't changed; tile maps
-  are solid by `Tilemap::solid_rects`. The 2D world reads every collider's node again; the 3D
-  world reads only the nodes that changed (`Scene::keep_changes`, `Holder`), telling Rapier what
-  reading every body would, in the same order, which `tests/runtime.rs` pins and debug builds
-  check after each follow (`check_followed`). It makes each model's or mesh's shape once for each
-  way it's shaped and stretched (`Shapes`, `split`), shared by every copy.
+  are solid by `Tilemap::solid_rects`. Both worlds read only the nodes that changed
+  (`Scene::keep_changes`, `Holder`), telling Rapier what reading every body would, in the same
+  order, which `tests/runtime.rs` pins and debug builds check after each follow
+  (`check_followed`). The 2D world reads again the colliders at and inside each node that
+  changed, or at and inside the highest stack or panel it's in, which lays out everything in it
+  by the rest (`placing`); and every collider once the scene's size changes, which lists
+  nothing, or the changes are more than twice the colliders. The 3D world makes each model's or
+  mesh's shape once for each way it's shaped and stretched (`Shapes`, `split`), shared by every
+  copy.
 - `src/headless.rs`: `Headless` renders a canvas to an image; `Simulation` runs a whole `Game` at
   60 fps with simulated input, egui included, and screenshots. Key repeats run in game time, and
   typing is as on a US keyboard. All simulations in a process share one GPU device, held by one
