@@ -4,7 +4,8 @@
 //! floors across it, crates resting on them, posts nested in groups and characters walking, or a
 //! 3D view of boxes, and report the median time `update` took over [`FRAMES`] updates, once the
 //! crates have come to rest. Each does something else beside stepping the world: nothing, setting a
-//! tile that isn't solid, casting rays and overlapping boxes, or walking characters. The big 3D
+//! tile that isn't solid, casting rays and overlapping boxes, walking characters, or moving a node
+//! with no collider and casting a ray after each move. The big 3D
 //! view's cases are what a world of many bodies costs when the scene changes where no body is,
 //! or where few are, and what a query costs that passes some of them, by `except` and by
 //! `except_tagged`, and the first query to name a tag; the copies' what adding fixed bodies of
@@ -64,6 +65,11 @@ fn main() {
         ("tile", "setting a tile that isn't solid", SET_TILE),
         ("queries", "100 rays and 20 overlapping boxes", QUERIES),
         ("walks", "walking 20 characters", WALKS),
+        (
+            "write",
+            "a bodiless node moved and a ray, 20 times",
+            WRITES_2D,
+        ),
     ] {
         let game = folder.join(name);
         fs::create_dir_all(&game).unwrap();
@@ -363,6 +369,8 @@ fn level_2d() -> String {
         )
         .unwrap();
     }
+    // What a game moves that nothing collides with, as a pointer or a counter is.
+    nodes.push_str("        { name = \"lamp\", kind = \"node\", x = 5, y = 5 },\n");
     format!(
         "return {{
     format = 4,
@@ -401,6 +409,7 @@ fn main_2d(work: &str) -> String {
             world:add(walker, {{ character = {{ width = 8, height = 14, step = 4 }} }})
         end
         local back = level:find('level/back')
+        local lamp = level:find('lamp')
         local flip = false
         local time = 0
 
@@ -424,6 +433,13 @@ const QUERIES: &str = "
     end
     for i = 0, 19 do
         world:overlap_box({ x = (i * 97) % 1800, y = (i * 53) % 900, width = 64, height = 64 })
+    end";
+
+/// A node with no collider at it or in it moved, and a ray asked after each move.
+const WRITES_2D: &str = "
+    for i = 1, 20 do
+        lamp:set_position(i, time)
+        world:ray((i * 97) % 1900 + 10, 5, 0, 1)
     end";
 
 /// Each walker walking one way for a second, then the other, falling onto its floor.

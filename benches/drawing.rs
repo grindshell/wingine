@@ -8,10 +8,13 @@
 //! meshes one at a time and as one run, a run casting
 //! shadows under a sun whose shadows reach a third of the way across, tested and untested, and what one
 //! blended particle among meshes of
-//! many kinds adds to it; one lights the cubes with lamps apart that cast shadows, each of whose
-//! shadow maps draws only the cubes round its lamp; and the last draws a
+//! many kinds adds to it, and an emitter's particles in a 3D view, opaque, added and blended
+//! normally; one lights the cubes with lamps apart that cast shadows, each of whose
+//! shadow maps draws only the cubes round its lamp; and one draws a
 //! city of models all round the camera, as a game set in one would, most of them out of sight,
-//! each block loaded from a file of its own storing the same few images as the rest.
+//! each block loaded from a file of its own storing the same few images as the rest. The last
+//! are what a test or a scripted run pays before its game draws anything: a screenshot, a
+//! [`Headless`] made, and its first frame with a 3D view.
 
 use std::{
     fs,
@@ -22,10 +25,10 @@ use std::{
 use wingine::{
     Context, FrameStats, Game, WindowConfig,
     graphics::{
-        Camera3d, Canvas, Color, Font, FontSettings, Light, Mesh, MeshData, MeshVertex, Model,
-        Sprite, SunShadows, View3d,
+        Blend, Camera3d, Canvas, Color, Font, FontSettings, Light, Mesh, MeshData, MeshVertex,
+        Model, Sprite, SunShadows, View3d,
     },
-    headless::Simulation,
+    headless::{Headless, Simulation},
     math::{Affine, Affine3, Rect},
     particles::{ParticleSettings, ParticleSettings3d, Particles, Particles3d},
     runtime::{self, LuauGame},
@@ -221,6 +224,18 @@ fn main() {
             "cubes of 1,000 meshes in turn, and one blended particle",
             Shape::KindsAndParticle,
         ),
+        (
+            "particles of an emitter in a 3D view, opaque",
+            Shape::ParticlesOpaque,
+        ),
+        (
+            "particles of an emitter in a 3D view, added",
+            Shape::ParticlesAdded,
+        ),
+        (
+            "particles of an emitter in a 3D view, blended normally",
+            Shape::ParticlesBlended,
+        ),
     ] {
         let mut simulation =
             Simulation::new(&config(), |ctx| RustGame::load(ctx, &image, shape)).unwrap();
@@ -324,6 +339,36 @@ fn main() {
     println!(
         "Simulation::screenshot of a 1280 by 720 frame of {SPRITES} sprites: {:.3} ms",
         times[times.len() / 2].as_secs_f64() * 1000.0
+    );
+    drop(simulation);
+    // Every test and scripted run makes one, and its renderer, and most draw no 3D view.
+    let mut made = Vec::new();
+    let mut first_views = Vec::new();
+    for _ in 0..SCREENSHOTS {
+        let start = Instant::now();
+        let mut headless = Headless::new().unwrap();
+        made.push(start.elapsed());
+        let cube = headless
+            .context()
+            .create_mesh(&MeshData::cube(0.5))
+            .unwrap();
+        let start = Instant::now();
+        headless
+            .render(64, 64, |canvas| {
+                let camera = Camera3d::perspective([0.0, 2.0, 4.0], [0.0; 3], 0.8);
+                let view = View3d::new(camera, Rect::new(0.0, 0.0, 64.0, 64.0));
+                let mut world = canvas.begin_3d(view);
+                world.draw_mesh(&cube, Affine3::IDENTITY, None, Color::WHITE);
+            })
+            .unwrap();
+        first_views.push(start.elapsed());
+    }
+    made.sort();
+    first_views.sort();
+    println!(
+        "Headless::new: {:.3} ms, and its first frame with a 3D view, 64 by 64, read back: {:.3} ms",
+        made[made.len() / 2].as_secs_f64() * 1000.0,
+        first_views[first_views.len() / 2].as_secs_f64() * 1000.0
     );
     if cfg!(debug_assertions) {
         println!("(a debug build: run `cargo bench` for one built for speed)");
@@ -582,6 +627,14 @@ enum Shape {
     Lamps,
     /// The sprite as particles of an emitter, each colored and sized by its age, unturned.
     Particles,
+    /// The sprite as the particles of an emitter in a 3D view, over the grid, each colored and
+    /// sized by its age: wholly opaque, so they draw among the view's meshes.
+    ParticlesOpaque,
+    /// As [`Shape::ParticlesOpaque`], added to what's behind them, as fire and sparks are.
+    ParticlesAdded,
+    /// As [`Shape::ParticlesOpaque`], half see-through and blended normally, as smoke is, so
+    /// they draw the farthest first.
+    ParticlesBlended,
     /// [`TEXT`] in lines of [`SPRITES`] characters in all, in the built-in font.
     Text,
     /// As [`Shape::Text`], in [`VECTOR_FONT`].
@@ -620,6 +673,9 @@ struct RustGame {
     particle: Particles3d,
     /// [`SPRITES`] still particles over the canvas, of every age, for [`Shape::Particles`].
     particles: Particles,
+    /// [`SPRITES`] still particles over the grid, of every age, for the shapes that are an
+    /// emitter's particles in a 3D view.
+    crowd: Particles3d,
     /// What text is drawn in.
     font: Font,
     shape: Shape,
@@ -674,6 +730,35 @@ impl RustGame {
         let mut particles = Particles::new(settings, Some(sprite.clone()), 1);
         particles.set_origin(Affine::IDENTITY, Rect::new(0.0, 0.0, 320.0, 180.0));
         particles.advance(1.5);
+        let (blend, alpha) = match shape {
+            Shape::ParticlesAdded => (Blend::Add, 1.0),
+            Shape::ParticlesBlended => (Blend::Normal, 0.5),
+            _ => (Blend::Normal, 1.0),
+        };
+        let settings = ParticleSettings3d {
+            common: ParticleSettings {
+                rate: SPRITES as f32,
+                limit: SPRITES,
+                lifetime: [2.0, 2.0],
+                speed: [0.0, 0.0],
+                scales: vec![0.8, 0.4],
+                colors: vec![
+                    Color::rgba(1.0, 1.0, 1.0, alpha),
+                    Color::rgba(1.0, 0.5, 0.25, alpha),
+                ],
+                blend,
+                ..ParticleSettings::default()
+            },
+            ..ParticleSettings3d::default()
+        };
+        let mut crowd = Particles3d::new(settings, Some(sprite.clone()), 1);
+        crowd.set_origin(
+            Affine3::from_translation([50.0, 0.5, 50.0]),
+            [100.0, 0.0, 100.0],
+        );
+        if let Shape::ParticlesOpaque | Shape::ParticlesAdded | Shape::ParticlesBlended = shape {
+            crowd.advance(1.5);
+        }
         let font = match shape {
             Shape::VectorText | Shape::WrappedText => {
                 ctx.load_vector_font(VECTOR_FONT, FontSettings::new(16.0))?
@@ -689,6 +774,7 @@ impl RustGame {
             loading,
             particle,
             particles,
+            crowd,
             font,
             shape,
         })
@@ -725,7 +811,10 @@ impl Game for RustGame {
         | Shape::CubesAndPosts
         | Shape::Kinds
         | Shape::KindsAndParticle
-        | Shape::Lamps = self.shape
+        | Shape::Lamps
+        | Shape::ParticlesOpaque
+        | Shape::ParticlesAdded
+        | Shape::ParticlesBlended = self.shape
         {
             // A grid on the ground, 100 by 100, seen from above at an angle, or from its middle
             // at a person's height, looking along it.
@@ -747,6 +836,12 @@ impl Game for RustGame {
                         ..Light::point(at, Color::WHITE, LAMP_RANGE)
                     });
                 }
+            }
+            if let Shape::ParticlesOpaque | Shape::ParticlesAdded | Shape::ParticlesBlended =
+                self.shape
+            {
+                world.draw_particles(&self.crowd, Affine3::IDENTITY);
+                return;
             }
             let at = |i: u32| [(i % 100) as f32, 0.0, (i / 100) as f32];
             if let Shape::BillboardRun | Shape::BillboardRunAround | Shape::BillboardRunInSight =
@@ -841,6 +936,9 @@ impl Game for RustGame {
                 | Shape::KindsAndParticle
                 | Shape::Lamps
                 | Shape::Particles
+                | Shape::ParticlesOpaque
+                | Shape::ParticlesAdded
+                | Shape::ParticlesBlended
                 | Shape::Text
                 | Shape::VectorText
                 | Shape::WrappedText
