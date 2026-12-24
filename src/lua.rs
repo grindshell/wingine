@@ -2171,10 +2171,13 @@ impl SceneNode {
     /// [`SceneNode::read_kind`] does.
     fn write_kind<R>(&self, what: &str, f: impl FnOnce(&mut Kind) -> Option<R>) -> mlua::Result<R> {
         self.write(|scene, id| {
-            let described = scene.describe(id);
             let kind = scene.node_mut(id).kind_mut();
-            let is = a_node_of(kind.name());
-            f(kind).ok_or_else(|| wrong_kind(&described, &is, what))
+            let name = kind.name();
+            match f(kind) {
+                Some(value) => Ok(value),
+                // Described only once it's wrong: a setter runs this for every write.
+                None => Err(wrong_kind(&scene.describe(id), &a_node_of(name), what)),
+            }
         })?
     }
 
@@ -2222,9 +2225,10 @@ impl SceneNode {
     /// a 3D view.
     fn write_3d(&self, f: impl FnOnce(&mut Node, &mut Placement3)) -> mlua::Result<()> {
         self.write(|scene, id| {
-            let described = scene.describe(id);
             let node = scene.node_mut(id);
-            let mut placement = node.placement3().ok_or_else(|| not_3d(&described))?;
+            let Some(mut placement) = node.placement3() else {
+                return Err(not_3d(&scene.describe(id)));
+            };
             f(node, &mut placement);
             node.set_placement3(placement).map_err(mlua::Error::runtime)
         })?
