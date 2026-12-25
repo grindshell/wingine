@@ -29,6 +29,11 @@
 //! dialog and remembers nothing between runs: a test answers the dialog with
 //! [`Simulation::pick`](crate::headless::Simulation::pick), which hands the game a copy of a folder,
 //! so tests never touch the player's files. There are no folders to pick on the web yet.
+//!
+//! A folder in a git repository reads what its files were, at a branch, a tag or a commit, and
+//! never changes it: [`Folder::repository`], and [`repository`].
+
+pub mod repository;
 
 use std::{
     fs, io, mem,
@@ -37,6 +42,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+pub use self::repository::{Commit, Repository};
 use crate::{
     Error, Result,
     save::{self, Saves},

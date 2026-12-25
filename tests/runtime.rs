@@ -1779,6 +1779,124 @@ fn folders_picked_are_remembered_until_forgotten() {
     );
 }
 
+/// Copies the folder `from`, and everything in it, to `to`.
+fn copy_folder(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_folder(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_folder_in_a_repository_reads_what_its_files_were() {
+    let folder = game("repository", &[("main.luau", PICKER)]);
+    // The repository `tests/repositories/novel.sh` makes, as the `.git` of a folder to pick,
+    // with a chapter changed since it was committed.
+    let project = game(
+        "repository_project",
+        &[("chapters/01-arrival.md", "Not committed.\n")],
+    );
+    let novel = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/repositories/novel/git");
+    copy_folder(&novel, &project.join(".git"));
+    let mut simulation = simulation(&folder);
+    simulation.exec("open()");
+    let copy = simulation.pick(Some(&project)).unwrap().unwrap();
+    simulation.step();
+    simulation.exec(
+        "repository = picked:repository()
+        arrival = 'chapters/01-arrival.md'
+        -- The summaries of `path`'s history.
+        function summaries(path, limit)
+            local found = {}
+            for _, commit in repository:history(path, limit) do
+                table.insert(found, commit.summary)
+            end
+            return found
+        end",
+    );
+    assert_eq!(
+        simulation.eval::<String>("tostring(repository)"),
+        "Repository(repository_project)"
+    );
+    assert_eq!(simulation.eval::<String>("repository:branch()"), "master");
+    assert_eq!(
+        simulation.eval::<Vec<String>>("repository:branches()"),
+        ["master", "notes/harbor", "second-draft"]
+    );
+
+    // What was committed, whatever the file holds now.
+    assert_eq!(
+        simulation.eval::<String>("picked:read(arrival)"),
+        "Not committed.\n"
+    );
+    assert!(simulation.eval::<bool>(
+        "string.find(repository:read('master', arrival), 'by the harbor road', 1, true) ~= nil"
+    ));
+    assert!(simulation.eval::<bool>(
+        "string.find(repository:read('second-draft', arrival), 'The lamps were lit', 1, true) ~= nil"
+    ));
+    assert!(
+        simulation
+            .eval::<bool>("repository:read('HEAD', arrival) == repository:read('master', arrival)")
+    );
+    assert!(simulation.eval::<bool>("repository:read('third-draft', arrival) == nil"));
+    assert!(simulation.eval::<bool>("repository:read('master', 'chapters/03-missing.md') == nil"));
+
+    assert_eq!(
+        simulation.eval::<Vec<String>>("summaries(arrival, 10)"),
+        ["Arrive by the harbor road", "Begin the novel"]
+    );
+    assert_eq!(
+        simulation.eval::<Vec<String>>("summaries('', 2)"),
+        ["Merge the harbor notes", "Name the innkeeper"]
+    );
+    simulation.exec("first = repository:history(arrival, 10)[2]");
+    assert!(simulation.eval::<bool>(
+        "#first.id == 40 and first.author == 'A Writer' and first.time == 1700000000
+            and repository:read(first.id, arrival) == repository:read('start', arrival)"
+    ));
+
+    // Paths stay in the folder, and errors name it.
+    let err = simulation
+        .eval::<String>("error_of(repository.read, repository, 'master', '../outside.md')");
+    assert!(
+        err.contains("folder `repository_project`, path `../outside.md`"),
+        "{err}"
+    );
+    let err = simulation.eval::<String>("error_of(repository.history, repository, '..', 5)");
+    assert!(err.contains("a path stays in its folder"), "{err}");
+    assert!(
+        fs::read(project.join("chapters/01-arrival.md")).unwrap() == b"Not committed.\n",
+        "nothing is written"
+    );
+
+    // A repository kept another way says so, and a folder in none has none.
+    let config = copy.path().join(".git/config");
+    let settings = fs::read_to_string(&config).unwrap();
+    fs::write(
+        &config,
+        format!("{settings}[extensions]\n\trefStorage = reftable\n"),
+    )
+    .unwrap();
+    let err = simulation.eval::<String>("error_of(picked.repository, picked)");
+    assert!(
+        err.contains("the repository folder `repository_project` is in")
+            && err.contains("reftable"),
+        "{err}"
+    );
+    let plain = game("repository_plain", &[("a.md", "")]);
+    simulation.exec("open()");
+    simulation.pick(Some(&plain)).unwrap();
+    simulation.step();
+    assert!(simulation.eval::<bool>("picked:repository() == nil"));
+}
+
 #[test]
 fn picking_a_folder_waits_so_works_only_in_tasks() {
     let folder = game("pick_folder_outside", &[("main.luau", PICKER)]);

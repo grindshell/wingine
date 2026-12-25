@@ -25,7 +25,7 @@ that requires it. Pages are named for the module's tables, and functions for the
 | [`scene`](scene.md) | Scenes loaded from scene files, and their nodes |
 | [`ui`](ui.md) | Menus over a scene's nodes, which the keys and the mouse choose from |
 | [`save`](save.md) | Data kept between runs of the game, such as progress |
-| [`files`](files.md) | Folders the player picks, and reading and writing the files in them, as an application's documents |
+| [`files`](files.md) | Folders the player picks, and reading and writing the files in them, as an application's documents, and what they were in a git repository |
 | [`exact`](exact.md) | Math that gives the same bits on every platform, for games that replay |
 | [`rect`](rect.md) | Whether rectangles overlap, and whether one holds a point |
 | [`window`](window.md) | Quitting the game, asking before its window closes, covering the screen, scaling a fixed resolution, and what it kept as it reloaded |

@@ -35,6 +35,7 @@ networking or 3D pipelines.
 | Physics | `rapier2d`, `rapier3d` | Behind the default `physics` feature |
 | Fonts | `ab_glyph` | TrueType and OpenType fonts, rasterized as text needs their glyphs |
 | Folder dialogs | `rfd` | The system's dialog for picking a folder, off the web; on Linux, the desktop's portal, not GTK |
+| Repositories | `flate2` | Unpacks git's objects, which the engine reads itself; `png` builds it already |
 | Exact math | `libm` | The same bits on every platform, for what must replay: `exact`, particles, songs, nodes' 2D placement, turns in 3D (`Affine3`) |
 
 - Rust edition 2024. Licensed under MIT or Apache 2.0 (`LICENSE-MIT`, `LICENSE-APACHE`); every
@@ -381,6 +382,16 @@ references in their own right.
   `.folders.luau` beside the saves, which isn't a save. Simulations open no dialog
   (`Simulation::pick` answers with a copy of a folder) and remember folders only in memory, so
   neither tests nor a scripted run from copies of a player's saves reach the player's files.
+  `folders/repository.rs`: `Repository`, the git repository a folder is in (`Folder::repository`),
+  read and never changed: its branches, a file in the folder at a branch, tag or commit, and the
+  commits that changed one, by the folder's paths. It reads `.git` itself (objects on their own
+  and in packs, refs as files and packed) and runs no git, so nothing in a folder opened before
+  anyone trusts it is run; every size a repository claims is capped (`MAX_OBJECT`), and what
+  isn't a repository's is an error, never a panic, which a test holds by changing a pack a byte
+  at a time. It keeps no file open between calls, since Windows then stops git repacking, only
+  each pack's index and the last few histories. Its tests read `tests/repositories/novel/git`,
+  which `tests/repositories/novel.sh` makes with git: a `.git` under a name git will keep,
+  whose bytes `.gitattributes` keeps as they are.
 - `src/icon.rs`: `WindowIcon`, scaled up by whole numbers so systems only shrink it.
 - Also: `tilemap.rs` (`Tilemap` and `Tileset`; outside the map is solid; `solid_rects` merges
   solid cells into boxes for physics), `grid.rs` (`GridMover`,

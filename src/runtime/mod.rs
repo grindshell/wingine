@@ -534,6 +534,17 @@
 //!   folders it's in. `folder:rename(from, to)` moves a file or folder, never over anything, and
 //!   `folder:remove(path)` removes a file, if there is one, but never a folder. Two folders are
 //!   equal when they're the same folder.
+//! - `folder:repository()` returns the git repository the folder is in, the nearest at the folder
+//!   or above it, or nil if it's in none, and fails for one kept in a way that isn't read. A
+//!   repository's methods work at any time, only read, and take the folder's paths:
+//!   `repository:branch()` returns the branch checked out, or nil with a commit checked out
+//!   that's no branch's, and `repository:branches()` every branch, in order.
+//!   `repository:read(version, path)` returns what a file held at a branch, a tag, a ref by its
+//!   whole name, `"HEAD"` or a commit's id, or nil if there was no such file or there's no such
+//!   version. `repository:history(path, limit)` returns the commits that changed a file or
+//!   folder, the latest first, back from the commit checked out, each
+//!   `{ id, summary, author, time }`, `time` being seconds since 1970 began. See
+//!   [`folders::repository`](crate::folders::repository) for what's read.
 //!
 //! A [`Simulation`](crate::headless::Simulation) opens no dialog: it answers the game's with
 //! [`Simulation::pick`](crate::headless::Simulation::pick), handing it a copy of a folder, and

@@ -95,6 +95,10 @@ pub enum Error {
         path: String,
         message: String,
     },
+    /// The [git repository](crate::folders::repository) a folder the player picked is in can't
+    /// be read: it's kept in a way this doesn't read, or what it holds isn't a repository's.
+    #[error("the repository folder `{folder}` is in: {message}")]
+    Repository { folder: String, message: String },
     /// A dialog to pick a folder can't open: one already is, or there's no such dialog.
     #[error("can't pick a folder: {0}")]
     PickFolder(String),

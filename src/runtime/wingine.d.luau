@@ -971,6 +971,38 @@ declare extern type Folder with
     function rename(self, from: string, to: string): ()
     --- Removes the file at `path`, if there is one. Folders are never removed.
     function remove(self, path: string): ()
+    --- Returns the git repository the folder is in, the nearest at the folder or above it, or nil
+    --- if it's in none. An error if it's in one kept in a way that isn't read.
+    function repository(self): Repository?
+end
+
+--- A commit, as `repository:history` finds it.
+export type Commit = {
+    --- Its name, forty hexadecimal digits, which `repository:read` takes.
+    id: string,
+    --- The first line of its message.
+    summary: string,
+    --- Who wrote it, by name.
+    author: string,
+    --- When it was committed, in seconds since 1970 began, UTC.
+    time: number,
+}
+
+--- The git repository a folder is in, from `folder:repository`, read and never changed. Paths are
+--- the folder's, and can't leave it. Its methods work at any time, and read the repository as it
+--- is then.
+declare extern type Repository with
+    --- Returns the branch checked out, or nil with a commit checked out that's no branch's.
+    function branch(self): string?
+    --- Returns the repository's branches, in order of their names.
+    function branches(self): { string }
+    --- Returns what the file at `path` held at `version`, or nil if there was no such file there,
+    --- or there's no such version: a branch's name, else a tag's, a ref's whole name, `"HEAD"`,
+    --- or a commit's `id`.
+    function read(self, version: string, path: string): string?
+    --- Returns the commits that changed the file or folder at `path`, or anything in the folder
+    --- for `""`, the latest first, at most `limit` of them, back from the commit checked out.
+    function history(self, path: string, limit: number): { Commit }
 end
 
 --- A rectangle of an image, to draw, from a sprite sheet.

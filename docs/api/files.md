@@ -8,7 +8,9 @@ Scripts are sandboxed: they read the game's own files, by paths that
 on the player's computer. A game that needs the player's files asks the player to
 pick a folder, in the system's own dialog, and gets a [`Folder`](#folder), which reaches the files
 in that folder, and in the folders inside it, and nothing outside it. The engine remembers the
-folders picked, so the game can open the one it had open last without asking again.
+folders picked, so the game can open the one it had open last without asking again. A folder in
+a git repository also reads what its files were, at a branch or a commit, through a
+[`Repository`](#repository).
 
 ```lua
 local project = nil
@@ -178,6 +180,120 @@ folder:remove(path: string)
 Removes the file at `path`, if there is one. A link is removed, not what it leads to. It never
 removes a folder: a path that names one is an error.
 
+### `folder:repository`
+
+```lua
+folder:repository(): Repository?
+```
+
+Returns the git repository the folder is in, a [`Repository`](#repository): the nearest whose
+top is the folder or a folder above it. It returns `nil` if the folder is in none, and fails if
+it's in one that [isn't read](#what-is-read).
+
+## `Repository`
+
+The git repository a folder is in, for what the folder's files were: a writer's chapter on
+another branch, or as it was three commits ago.
+
+```lua
+local repository = project:repository()
+if repository then
+    -- The chapter as another branch has it.
+    local other = repository:read("second-draft", "chapters/01-arrival.md")
+    -- And the commits that changed it, the latest first.
+    for _, commit in repository:history("chapters/01-arrival.md", 20) do
+        print(commit.summary, repository:read(commit.id, "chapters/01-arrival.md") ~= nil)
+    end
+end
+```
+
+It only reads. Committing, switching branches and merging stay with git, and nothing here
+changes a repository. The engine reads what git keeps on disk itself, and runs no program: it
+works where git isn't installed, and nothing a repository holds is run, no hook and no command
+its settings name, so opening someone's folder is as safe with a repository in it as without.
+
+Paths are the folder's, as [`folder:read`](#folderread) takes them, and [stay in it](#paths) the
+same way. In a repository whose top is above the folder, a script reads only what's under the
+folder: a history is of the commits that changed something there, though the branches are all of
+the repository's.
+
+Its methods work at any time, and read the repository as it is when they're called, so a game
+that asks again now and then, as one does that [lists its folder](#folderlist) for what changed
+outside it, sees what git has done since. Asking for a [history](#repositoryhistory) again
+costs little: the engine keeps the last few it read.
+
+### `repository:branch`
+
+```lua
+repository:branch(): string?
+```
+
+Returns the branch checked out, such as `"master"`, or `nil` with a commit checked out that's no
+branch's, as after `git checkout` of a tag. In a repository with no commit yet, it's the branch
+the first will be on, which [`branches`](#repositorybranches) doesn't list yet.
+
+### `repository:branches`
+
+```lua
+repository:branches(): { string }
+```
+
+Returns the repository's branches, in order of their names. A name may hold `/`, as
+`"drafts/second"` does.
+
+### `repository:read`
+
+```lua
+repository:read(version: string, path: string): string?
+```
+
+Returns what the file at `path` held at `version`, as a string of its bytes, or `nil` if there
+was no such file there, or there's no such version. A version is:
+
+- a branch's name, such as `"second-draft"`;
+- else a tag's, such as `"v1"`;
+- a ref's whole name, such as `"refs/remotes/origin/master"`;
+- `"HEAD"`, for the commit checked out;
+- a commit's `id`, all forty digits of it, as [`history`](#repositoryhistory) gives them.
+
+What's read is what was committed, not the file in the folder now, which
+[`folder:read`](#folderread) reads: the two differ while there are changes not committed. A path
+that names a folder, or a link, at that version reads as `nil`.
+
+### `repository:history`
+
+```lua
+repository:history(path: string, limit: number): { Commit }
+```
+
+Returns the commits that changed the file or folder at `path`, the latest first, and at most
+`limit` of them, back from the commit checked out: the ones `git log` lists for a path. `""` is
+the folder itself, so every commit that changed anything in it. Each is a table of:
+
+- `id`: its name, forty hexadecimal digits, which [`read`](#repositoryread) takes;
+- `summary`: the first line of its message;
+- `author`: who wrote it, by name;
+- `time`: when it was committed, in seconds since 1970 began, UTC.
+
+A commit that removed the file changed it, and is listed. A merge that took one side's version
+changed nothing, so it's left out, and only that side's commits are followed. A file renamed has
+the history of its name: git keeps no record of the rename.
+
+It returns none in a repository with no commit yet. The engine walks back until it has `limit`
+commits, so the history of a file changed fewer times than that takes reading every commit there
+is, once: the engine keeps the last few histories it read, each good until another commit is
+checked out.
+
+### What is read
+
+What git writes by default: objects on their own and in packs, branches and tags as files and
+packed, a work tree linked to another's repository (`git worktree`), and a repository cloned
+without all its history, whose histories end where the clone's does.
+
+Not read: a repository that names its objects by SHA-256, or keeps its branches in a reftable,
+for which [`folder:repository`](#folderrepository) fails, saying which; and objects a repository
+borrows from another (`objects/info/alternates`), which read as missing.
+
 ## Errors
 
 A path that isn't one, or that leads out of the folder, or names a folder where a file is wanted,
@@ -190,9 +306,21 @@ folder `dialogs`, path `../secrets.md`: `.` and `..` aren't names, and a path st
 So is a file that can't be read or written, naming it, as when the player has taken away the
 permission to, or the disk is full.
 
+A repository that can't be read is an error naming the folder: one kept in a way that
+[isn't read](#what-is-read), or whose files aren't a repository's, as when one is cut short.
+
+```text
+the repository folder `novel` is in: it keeps its branches in a reftable, which isn't read
+```
+
 ## Testing
 
 A test, or a run [without a window](../running-games.md#checking-a-game-without-a-window), opens
 no dialog: it answers the game's with [`sim.pick`](testing.md#simpick), or a script's `pick`
 command, which hand the game a copy of a folder, so checks and tests never change the player's
 files. They remember the folders picked only while they run.
+
+The copy is in no repository, whatever the folder it's a copy of is in, unless it holds a `.git`
+of its own. Git keeps no folder named `.git` in a repository, so a game whose tests are kept in
+one keeps a test's repository under another name, and the test writes it into the copy as
+`.git`, a file at a time, with [`folder:write`](#folderwrite).

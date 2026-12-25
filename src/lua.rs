@@ -321,7 +321,7 @@ use mlua::{
 use crate::{
     Error, Fullscreen, Result,
     audio::{PlaySettings, Sound},
-    folders::{Entry, EntryKind, Folder},
+    folders::{Commit, Entry, EntryKind, Folder, Repository},
     graphics::{
         Animation, Blend, Camera3d, Color, Fog, Font, Highlights, Light, Lighting, Mesh, Model,
         ModelClip, ModelPart, Pose, Projection, Scaling, Sky, Sprite, SpriteSheet, SunShadows,
@@ -1271,6 +1271,9 @@ impl mlua::UserData for Folder {
         methods.add_method("remove", |_, folder, path: String| {
             folder.remove(&path).map_err(mlua::Error::external)
         });
+        methods.add_method("repository", |_, folder, ()| {
+            folder.repository().map_err(mlua::Error::external)
+        });
         methods.add_meta_method(
             mlua::MetaMethod::Eq,
             |_, folder, other: mlua::AnyUserData| {
@@ -1282,6 +1285,49 @@ impl mlua::UserData for Folder {
         methods.add_meta_method(mlua::MetaMethod::ToString, |_, folder, ()| {
             Ok(format!("Folder({})", folder.name()))
         });
+    }
+}
+
+impl mlua::UserData for Repository {
+    fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_method("branch", |_, repository, ()| {
+            repository.branch().map_err(mlua::Error::external)
+        });
+        methods.add_method("branches", |_, repository, ()| {
+            repository.branches().map_err(mlua::Error::external)
+        });
+        methods.add_method(
+            "read",
+            |lua, repository, (version, path): (String, String)| {
+                let read = repository.read(&version, &path);
+                match read.map_err(mlua::Error::external)? {
+                    Some(contents) => Ok(mlua::Value::String(lua.create_string(contents)?)),
+                    None => Ok(mlua::Value::Nil),
+                }
+            },
+        );
+        methods.add_method(
+            "history",
+            |_, repository, (path, limit): (String, usize)| {
+                repository
+                    .history(&path, limit)
+                    .map_err(mlua::Error::external)
+            },
+        );
+        methods.add_meta_method(mlua::MetaMethod::ToString, |_, repository, ()| {
+            Ok(format!("Repository({})", repository.folder().name()))
+        });
+    }
+}
+
+impl IntoLua for Commit {
+    fn into_lua(self, lua: &mlua::Lua) -> mlua::Result<mlua::Value> {
+        let table = lua.create_table()?;
+        table.set("id", self.id)?;
+        table.set("summary", self.summary)?;
+        table.set("author", self.author)?;
+        table.set("time", self.time)?;
+        Ok(mlua::Value::Table(table))
     }
 }
 

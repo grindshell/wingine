@@ -1,0 +1,2 @@
+# A repository as git wrote it, which tests read: its bytes are kept as they are on every system.
+tests/repositories/** -text
