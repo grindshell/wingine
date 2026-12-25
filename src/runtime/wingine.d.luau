@@ -211,6 +211,15 @@ export type SongListener = {
     listening: boolean,
 }
 
+--- How `graphics.load_sprite_sheet` samples an image.
+export type SheetSettings = {
+    --- Whether it's filtered where it's drawn larger or smaller than its texels, with mipmaps, as
+    --- painted art is, or each pixel takes the texel nearest it, so pixel art stays crisp. Its
+    --- texels blend with those beside them, so keep a smooth picture to a file of its own. By
+    --- default, false.
+    smooth: boolean?,
+}
+
 --- How `graphics.load_font` draws a TrueType or OpenType font.
 export type FontSettings = {
     --- How many pixels its em is. A pixel font made as a TrueType font is drawn at the size it was
@@ -1917,8 +1926,9 @@ export type GraphicsApi = {
     --- the next frame on, or stops. Timing a call costs about a tenth of the call, so calls aren't
     --- timed until a game asks.
     time_library_calls: (on: boolean) -> (),
-    --- Loads the PNG image at `path`, divided into sprites `tile_width` by `tile_height` texels.
-    load_sprite_sheet: (path: string, tile_width: number, tile_height: number) -> SpriteSheet,
+    --- Loads the PNG image at `path`, divided into sprites `tile_width` by `tile_height` texels,
+    --- sampled as `settings` say: by default, nearest-neighbor.
+    load_sprite_sheet: (path: string, tile_width: number, tile_height: number, settings: SheetSettings?) -> SpriteSheet,
     --- Returns a texture of `width` by `height` pixels: `pixels` is a buffer of sRGB RGBA bytes,
     --- four to a pixel, row by row from the top, or `nil` for clear ones. `texture:write` writes
     --- them again, so what's worked out again and again, such as a minimap, is made once.

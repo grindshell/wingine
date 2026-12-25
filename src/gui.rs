@@ -587,7 +587,8 @@ impl Context {
     ///
     /// egui shows a copy of the texture, with its colors multiplied by their alpha, as egui
     /// blends them, made again when it's shown after being written
-    /// ([`Context::write_texture`]).
+    /// ([`Context::write_texture`]). A smooth texture's copy is smooth too, filtered with its
+    /// own mipmaps wherever egui shows it at another size.
     pub fn gui_texture(&mut self, texture: &Texture) -> SizedTexture {
         let size = egui::vec2(texture.width() as f32, texture.height() as f32);
         let Context {
@@ -606,13 +607,22 @@ impl Context {
             }
             return SizedTexture::new(shown.id, size);
         }
-        let copy = renderer.create_render_target(device, texture.width(), texture.height());
+        let [width, height] = [texture.width(), texture.height()];
+        let (copy, sampling) = if texture.is_smooth() {
+            let copy = renderer.create_smooth_render_target(device, width, height);
+            (copy, crate::graphics::renderer::smooth_sampling())
+        } else {
+            let copy = renderer.create_render_target(device, width, height);
+            (copy, wgpu::SamplerDescriptor::default())
+        };
         copy_premultiplied(device, &gpu.queue, renderer, texture, &copy);
-        let id = gui.renderer(device).register_native_texture(
-            device,
-            copy.texture.gui_view(),
-            wgpu::FilterMode::Nearest,
-        );
+        let id = gui
+            .renderer(device)
+            .register_native_texture_with_sampler_options(
+                device,
+                copy.texture.gui_view(),
+                sampling,
+            );
         gui.shown.push(Shown {
             texture: texture.downgrade(),
             writes: texture.writes(),
@@ -624,7 +634,8 @@ impl Context {
 }
 
 /// Draws `texture` onto `copy`, its size, through the quad pipeline, which multiplies colors by
-/// their alpha, onto a clear target.
+/// their alpha, onto a clear target; and onto each of a smooth copy's mipmap levels, at its
+/// size, which draws it from the texture's own level of that size.
 fn copy_premultiplied(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -632,13 +643,17 @@ fn copy_premultiplied(
     texture: &Texture,
     copy: &RenderTarget,
 ) {
-    let [width, height] = [texture.width(), texture.height()];
-    let mut canvas = Canvas::new();
-    canvas.begin(width as f32, height as f32);
-    canvas.clear(Color::TRANSPARENT);
-    let whole = Rect::new(0.0, 0.0, width as f32, height as f32);
-    canvas.draw_sprite(&texture.sprite(), whole, Color::WHITE);
-    renderer.render(device, queue, &canvas, &copy.view, [width, height]);
+    let size = [texture.width(), texture.height()];
+    let views = std::iter::once(&copy.view).chain(&copy.levels);
+    for (level, view) in (0..).zip(views) {
+        let [width, height] = crate::graphics::level_size(size, level);
+        let mut canvas = Canvas::new();
+        canvas.begin(width as f32, height as f32);
+        canvas.clear(Color::TRANSPARENT);
+        let whole = Rect::new(0.0, 0.0, width as f32, height as f32);
+        canvas.draw_sprite(&texture.sprite(), whole, Color::WHITE);
+        renderer.render(device, queue, &canvas, view, [width, height]);
+    }
 }
 
 /// An engine texture shown in egui, by [`Context::gui_texture`].

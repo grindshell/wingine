@@ -7,7 +7,7 @@ use mlua::{Lua, Table};
 use super::{Lent, Textures};
 use crate::{
     Context, Result,
-    graphics::{Font, Mesh, Model, Texture},
+    graphics::{Font, Mesh, Model, Texture, TextureSettings},
     lua::SceneNode,
     scene::{Assets, Scene, SceneFile, Shape, TilesetFile},
 };
@@ -139,7 +139,8 @@ struct GameAssets<'a> {
 impl Assets for GameAssets<'_> {
     fn texture(&mut self, path: &str) -> Result<Texture> {
         let path = crate::files::in_folder(&self.files.folder, path)?;
-        self.textures.load(self.ctx, path)
+        self.textures
+            .load(self.ctx, path, TextureSettings::default())
     }
 
     fn scene(&mut self, path: &str) -> Result<Rc<SceneFile>> {

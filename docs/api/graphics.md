@@ -150,7 +150,8 @@ wg.graphics.draw_sprite(coin, 100, 20, nil, 32, 32) -- twice the size of a 16x16
 Sprites are sampled nearest-neighbor, so pixel art stays crisp. Drawn smaller than its texels, a
 sprite loses some, unless the game has a fixed resolution with a
 [`density`](../project-structure.md#density) that keeps them: at 2, a 64x64 sprite drawn 32x32
-shows every texel. Consecutive sprites from the same
+shows every texel. Painted art, drawn at sizes it wasn't painted at, is loaded
+[smooth](#graphicsload_sprite_sheet) instead, and filtered. Consecutive sprites from the same
 image are drawn together in one draw call, so drawing everything from one sprite sheet in a row is
 cheaper than alternating between sheets.
 
@@ -504,7 +505,7 @@ a grid of sprites the same size; and from textures, images of pixels a game work
 ### `graphics.load_sprite_sheet`
 
 ```lua
-wg.graphics.load_sprite_sheet(path: string, tile_width: number, tile_height: number): SpriteSheet
+wg.graphics.load_sprite_sheet(path: string, tile_width: number, tile_height: number, settings: SheetSettings?): SpriteSheet
 ```
 
 Loads the PNG image at `path`, relative to the game's folder, divided into a grid of sprites
@@ -521,6 +522,32 @@ local large = wg.graphics.load_sprite_sheet("bullets.png", 16, 16)
 
 For an image that's a single sprite, use its whole size: `load_sprite_sheet("title.png", 320,
 180):sprite(0, 0)`.
+
+`settings` is a table with one field:
+
+| Field | Type | |
+|---|---|---|
+| `smooth` | `boolean?` | Whether the image is filtered where it's drawn larger or smaller than its texels, as painted art is, or each pixel takes the texel nearest it, so pixel art stays crisp. By default, false |
+
+A smooth image is for art painted larger than it's drawn, a portrait or a character's pieces,
+drawn at any size and turned to any angle:
+
+```lua
+-- A portrait painted 1024x1536, drawn a sixth the size.
+local portrait = wg.graphics.load_sprite_sheet("portraits/spare.png", 1024, 1536, { smooth = true }):sprite(0, 0)
+wg.graphics.draw_sprite(portrait, 40, 40, nil, 160, 240)
+```
+
+It keeps copies of itself at half its size, a quarter, and so on down to a texel (its mipmaps),
+a third as many texels again, and drawn smaller than its texels it shows a blend of the two
+nearest in size, each pixel a blend of the texels around it: so it neither breaks up nor
+shimmers as it moves. Colors are averaged in linear light and by their alpha, and a clear
+texel beside others shades to their color, not its own, so a sprite's edge doesn't darken.
+
+A smooth image's texels blend with those beside them, so the sprites of a smooth sheet show a
+little of their neighbors along their edges, more the smaller they're drawn, unless each has a
+clear margin around it: keep a smooth picture to a file of its own. An image loaded both ways
+is two textures, each read once.
 
 Works while the game loads and in `update`.
 

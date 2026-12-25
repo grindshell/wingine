@@ -17,7 +17,7 @@ use super::{
     mesh::{GpuVertex, SkinVertex},
     mesh_buffers::{ArenaBuffers, MeshBuffers},
     pose::JointRows,
-    texture::Written,
+    texture::{Written, level_count, smooth_levels},
     view3d::{
         Instance, MapSight, MeshDraw, MeshOrder, Segment3d, lights_of, placed_box, shadows_of,
     },
@@ -178,6 +178,8 @@ pub(crate) struct Renderer {
     texture_layout: wgpu::BindGroupLayout,
     /// Nearest-neighbor, so pixel art stays crisp when scaled.
     sampler: wgpu::Sampler,
+    /// Filtered, between texels and between mipmap levels, for smooth textures.
+    smooth_sampler: wgpu::Sampler,
     /// Nearest-neighbor samplers for model files' textures that repeat, by how they wrap across
     /// and down, made as they're first wanted.
     #[cfg(feature = "models")]
@@ -620,6 +622,7 @@ impl Renderer {
             min_filter: wgpu::FilterMode::Nearest,
             ..Default::default()
         });
+        let smooth_sampler = device.create_sampler(&smooth_sampling());
 
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("quad"),
@@ -663,7 +666,7 @@ impl Renderer {
             })
         });
 
-        let white = create_texture(device, queue, [1, 1], &[255; 4]);
+        let white = create_texture(device, queue, [1, 1], &[&[255; 4]]);
         let white = bind_texture(device, &texture_layout, &sampler, &white);
 
         let vertex_buffer = create_buffer(
@@ -681,6 +684,7 @@ impl Renderer {
             globals_bind_group,
             texture_layout,
             sampler,
+            smooth_sampler,
             #[cfg(feature = "models")]
             wrapped_samplers: Vec::new(),
             #[cfg(feature = "models")]
@@ -731,20 +735,39 @@ impl Renderer {
         height: u32,
         rgba: &[u8],
     ) -> Texture {
-        let texture = create_texture(device, queue, [width, height], rgba);
-        self.of_pixels(device, &self.sampler, texture)
+        let texture = create_texture(device, queue, [width, height], &[rgba]);
+        self.of_pixels(device, &self.sampler, texture, false)
+    }
+
+    /// Uploads `rgba` as [`create_texture`](Self::create_texture) does, as a smooth texture:
+    /// with its mipmap levels ([`smooth_levels`]), and filtered between its texels and between
+    /// those.
+    pub fn create_smooth_texture(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+    ) -> Texture {
+        let levels = smooth_levels(rgba, [width, height]);
+        let levels: Vec<&[u8]> = levels.iter().map(Vec::as_slice).collect();
+        let texture = create_texture(device, queue, [width, height], &levels);
+        self.of_pixels(device, &self.smooth_sampler, texture, true)
     }
 
     /// Wraps `texture`, of pixels, as a texture sampled by `sampler` that can be written again,
-    /// what's written uploaded before the next canvas is rendered.
+    /// what's written uploaded before the next canvas is rendered: `smooth` if it has a smooth
+    /// texture's levels, which writing it then makes again.
     fn of_pixels(
         &self,
         device: &wgpu::Device,
         sampler: &wgpu::Sampler,
         texture: wgpu::Texture,
+        smooth: bool,
     ) -> Texture {
         let (bind_group, gui_view) = bind_view(device, &self.texture_layout, sampler, &texture);
-        Texture::of_pixels(bind_group, gui_view, texture, self.written.clone())
+        Texture::of_pixels(bind_group, gui_view, texture, self.written.clone(), smooth)
     }
 
     /// Uploads `rgba` as [`create_texture`](Self::create_texture) does, sampled by `address`
@@ -784,8 +807,8 @@ impl Renderer {
             };
             &self.wrapped_samplers[index].1
         };
-        let texture = create_texture(device, queue, [width, height], rgba);
-        self.of_pixels(device, sampler, texture)
+        let texture = create_texture(device, queue, [width, height], &[rgba]);
+        self.of_pixels(device, sampler, texture, false)
     }
 
     /// The texture a model file made of the image `key` tells, while a model holds it.
@@ -850,7 +873,52 @@ impl Renderer {
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let texture = bind_texture(device, &self.texture_layout, &self.sampler, &texture);
-        RenderTarget { view, texture }
+        RenderTarget {
+            view,
+            texture,
+            levels: Vec::new(),
+        }
+    }
+
+    /// Creates a render target as [`create_render_target`](Self::create_render_target) does,
+    /// with the mipmap levels of a smooth texture its size, each rendered into through its own
+    /// view ([`RenderTarget::levels`]), and filtered where this renderer draws with it.
+    #[cfg_attr(not(feature = "egui"), expect(dead_code))]
+    pub fn create_smooth_render_target(
+        &self,
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+    ) -> RenderTarget {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("smooth render target"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: level_count([width, height]),
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.target_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[self.target_format.remove_srgb_suffix()],
+        });
+        let mut levels = (0..texture.mip_level_count()).map(|level| {
+            texture.create_view(&wgpu::TextureViewDescriptor {
+                base_mip_level: level,
+                mip_level_count: Some(1),
+                ..Default::default()
+            })
+        });
+        let view = levels.next().expect("a texture has a level");
+        let levels = levels.collect();
+        let texture = bind_texture(device, &self.texture_layout, &self.smooth_sampler, &texture);
+        RenderTarget {
+            view,
+            texture,
+            levels,
+        }
     }
 
     /// Renders `canvas` onto `target`, which is `target_size` pixels: quads in passes of their
@@ -2263,32 +2331,46 @@ impl Viewport {
     }
 }
 
-/// Uploads `rgba`, `[width, height]` sRGB pixels, as a GPU texture that can be written to.
+/// Uploads `levels`, sRGB pixels, as a GPU texture that can be written to: the first
+/// `[width, height]` of them, and each after it the mipmap level below the last, half its size
+/// ([`level_size`](super::texture::level_size)).
 fn create_texture(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     [width, height]: [u32; 2],
-    rgba: &[u8],
+    levels: &[&[u8]],
 ) -> wgpu::Texture {
-    device.create_texture_with_data(
-        queue,
-        &wgpu::TextureDescriptor {
-            label: None,
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8UnormSrgb,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[wgpu::TextureFormat::Rgba8Unorm],
+    let descriptor = wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
         },
-        wgpu::util::TextureDataOrder::LayerMajor,
-        rgba,
-    )
+        mip_level_count: levels.len() as u32,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[wgpu::TextureFormat::Rgba8Unorm],
+    };
+    // A level after another, as the order asks for them.
+    let order = wgpu::util::TextureDataOrder::LayerMajor;
+    match levels {
+        [rgba] => device.create_texture_with_data(queue, &descriptor, order, rgba),
+        _ => device.create_texture_with_data(queue, &descriptor, order, &levels.concat()),
+    }
+}
+
+/// How a smooth texture is sampled: filtered between its texels, and between its mipmap levels.
+pub(crate) fn smooth_sampling() -> wgpu::SamplerDescriptor<'static> {
+    wgpu::SamplerDescriptor {
+        label: Some("smooth"),
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        mipmap_filter: wgpu::MipmapFilterMode::Linear,
+        ..Default::default()
+    }
 }
 
 /// Makes the pages a vector font's glyphs are drawn from, clear until glyphs are written to them,
@@ -2400,6 +2482,10 @@ fn bind_view(
 pub(crate) struct RenderTarget {
     pub view: wgpu::TextureView,
     pub texture: Texture,
+    /// For a smooth one ([`Renderer::create_smooth_render_target`]), a view of each mipmap level
+    /// below the first, to render it through, in order: nothing fills them otherwise.
+    #[cfg_attr(not(feature = "egui"), expect(dead_code))]
+    pub levels: Vec<wgpu::TextureView>,
 }
 
 fn create_buffer(

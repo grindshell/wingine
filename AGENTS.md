@@ -614,7 +614,12 @@ game's tests check: after editing one, write it again with `SceneFile::write`.
 - Text positions are the top-left of the first line, rounded to whole pixels; measured widths run
   to the edge of the ink, so centering is exact.
 - `Color`s are sRGB, as authored; rendering and blending are linear, and textures are uploaded as
-  sRGB. Textures are sampled nearest-neighbor.
+  sRGB. Textures are sampled nearest-neighbor, but for one loaded smooth
+  (`TextureSettings::smooth`, `load_sprite_sheet`'s `smooth`), for painted art: filtered, with
+  mipmaps the engine makes as it's loaded and again as it's written (`smooth_levels`), averaged
+  in linear light by alpha, clear texels taking their neighbors' color, since the quad shader
+  multiplies by alpha after sampling. egui shows a smooth texture through a smooth copy, each
+  level rendered from the texture's own.
 - Recording a quad runs for every sprite, so keep it free of math-library calls (`f32::round`,
   `powf` are calls on baseline x86-64, each costing as much as the rest of the quad). Measure
   changes to it with `cargo bench`.

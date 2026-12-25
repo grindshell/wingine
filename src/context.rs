@@ -11,6 +11,7 @@ use crate::{
     folders::Folders,
     graphics::{
         Font, FontSettings, Mesh, MeshData, MeshVertex, Resolution, Scaling, Texture,
+        TextureSettings,
         gpu::{Gpu, texture_size_problem},
         renderer::Renderer,
         screen::Screen,
@@ -318,8 +319,18 @@ impl Context {
         mesh.write(vertices).map_err(Error::Mesh)
     }
 
-    /// Loads a PNG file into a texture.
+    /// Loads a PNG file into a texture, sampled nearest-neighbor, so pixel art stays crisp.
     pub fn load_texture(&mut self, path: impl AsRef<Path>) -> Result<Texture> {
+        self.load_texture_with(path, TextureSettings::default())
+    }
+
+    /// Loads a PNG file into a texture sampled as `settings` say: smooth, for painted art drawn
+    /// at other sizes than it's painted at ([`TextureSettings::smooth`]).
+    pub fn load_texture_with(
+        &mut self,
+        path: impl AsRef<Path>,
+        settings: TextureSettings,
+    ) -> Result<Texture> {
         let path = path.as_ref();
         let error = |source| Error::LoadImage {
             path: path.to_owned(),
@@ -339,13 +350,15 @@ impl Context {
                 message,
             });
         }
-        Ok(self.renderer.create_texture(
-            &self.gpu.device,
-            &self.gpu.queue,
-            image.width(),
-            image.height(),
-            image.as_raw(),
-        ))
+        let (device, queue) = (&self.gpu.device, &self.gpu.queue);
+        let [width, height] = size;
+        Ok(if settings.smooth {
+            self.renderer
+                .create_smooth_texture(device, queue, width, height, image.as_raw())
+        } else {
+            self.renderer
+                .create_texture(device, queue, width, height, image.as_raw())
+        })
     }
 
     /// Fails for a texture `width` by `height` that's empty or larger than the GPU takes, as

@@ -605,8 +605,10 @@ ui:sprite(sprite: Sprite, tint: Color?, width: number?, height: number?)
 
 Shows `sprite`, its colors multiplied by `tint` (by default, white: unchanged), at `width` by
 `height` points, or its own size in texels. It's sampled as the game draws it, so pixel art stays
-crisp at any size. A sprite of a [texture](graphics.md#graphicsnew_texture) the game writes shows
-what was written last before it's shown.
+crisp at any size, and a sprite of an image loaded
+[smooth](graphics.md#graphicsload_sprite_sheet) is filtered. A sprite of a
+[texture](graphics.md#graphicsnew_texture) the game writes shows what was written last before
+it's shown.
 
 ### `ui:sprite_button`
 
@@ -707,7 +709,7 @@ nothing painted shows outside it. What's painted later is over what was painted 
 |---|---|
 | `paint:size(): (number, number)` | Nothing: returns the canvas's width and height. |
 | `paint:bounds(): Rect` | Nothing: returns where the canvas is on the game's canvas, in canvas pixels, as below. |
-| `paint:scene(width, height, draw)` | Fills the paint area with a separate game canvas of `width` by `height` pixels. Use `wingine.graphics` in `draw()` to draw into it. The image scales with nearest-neighbor sampling, and later paint calls overlay it in UI points. |
+| `paint:scene(width, height, draw)` | Fills the paint area with a separate game canvas of `width` by `height` pixels. Use `wingine.graphics` in `draw()` to draw into it. The image scales with nearest-neighbor sampling, so for a smooth sprite filtered at the size it's shown, make the canvas that many pixels; later paint calls overlay it in UI points. |
 | `paint:line(x1, y1, x2, y2, color, thickness?)` | A line from one point to the other, `thickness` wide, by default 1. |
 | `paint:path(points, color, thickness?)` | Lines through `points`, `{ x1, y1, x2, y2, ... }`, two or more. |
 | `paint:fill_polygon(points, color)` | The convex polygon whose corners are `points`, three or more, such as an arrow's head. |

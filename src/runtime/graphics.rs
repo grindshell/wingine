@@ -10,7 +10,7 @@ use crate::{
     graphics::{
         Align, Animation, Blend, Camera, Camera3d, Canvas, Canvas3d, Color, Font, FontSettings,
         Light, Lighting, Mesh, MeshData, MeshVertex, Model, ModelPart, Pose, Ray, Sprite,
-        SpriteSheet, TextLayout, View3d,
+        SpriteSheet, TextLayout, TextureSettings, View3d,
     },
     lua::{SceneNode, check_layer, mesh_tile, orientation, packed_color, vector3},
     math::{Affine3, Bounds3, Rect},
@@ -110,6 +110,32 @@ fn font_settings(settings: &Table) -> mlua::Result<FontSettings> {
     Ok(FontSettings {
         size,
         smooth: smooth.unwrap_or(true),
+    })
+}
+
+/// The arguments of `graphics.load_sprite_sheet`: the image's path and its tiles' size, then
+/// optionally its settings.
+type SheetArgs = (String, u32, u32, Option<Table>);
+
+/// `graphics.load_sprite_sheet`'s `settings`: whether it's `smooth`, false by default.
+fn sheet_settings(settings: &Table) -> mlua::Result<TextureSettings> {
+    for pair in settings.pairs::<mlua::Value, mlua::Value>() {
+        let (key, _) = pair?;
+        let known = key
+            .as_string()
+            .is_some_and(|key| matches!(&*key.as_bytes(), b"smooth"));
+        if !known {
+            return Err(mlua::Error::runtime(format!(
+                "a sprite sheet's settings are `smooth`, not `{}`",
+                key.to_string()?
+            )));
+        }
+    }
+    let smooth: Option<bool> = settings
+        .get("smooth")
+        .context("a sprite sheet's `smooth` is true or false")?;
+    Ok(TextureSettings {
+        smooth: smooth.unwrap_or(false),
     })
 }
 
@@ -542,12 +568,16 @@ pub(super) fn module(
         let lent = lent.clone();
         let root = folder.to_owned();
         lua.create_function(
-            move |_, (path, tile_width, tile_height): (String, u32, u32)| {
+            move |_, (path, tile_width, tile_height, settings): SheetArgs| {
+                let settings = match &settings {
+                    Some(settings) => sheet_settings(settings)?,
+                    None => TextureSettings::default(),
+                };
                 let path = crate::files::in_folder(&root, path).map_err(mlua::Error::external)?;
                 // Through the context even when loaded already, so this works at the same times
                 // either way.
                 let texture = lent
-                    .context(|ctx| textures.load(ctx, path))?
+                    .context(|ctx| textures.load(ctx, path, settings))?
                     .map_err(mlua::Error::external)?;
                 SpriteSheet::try_new(texture, tile_width, tile_height).map_err(mlua::Error::runtime)
             },

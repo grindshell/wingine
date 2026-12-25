@@ -2635,6 +2635,90 @@ fn sprites_load_from_sheets_and_draw() {
     assert_eq!(image.pixel(13, 0), BLACK);
 }
 
+/// A sheet loaded smooth is filtered, between its texels and between its mipmaps, where it's
+/// drawn at another size; one that isn't keeps to its texels, though it's the same file.
+#[test]
+fn smooth_sheets_are_filtered_and_others_stay_crisp() {
+    let folder = game(
+        "smooth_sheet",
+        &[
+            ("conf.luau", SMALL_WINDOW),
+            (
+                "main.luau",
+                "local wg = require('@wingine')
+                local crisp = wg.graphics.load_sprite_sheet('checks.png', 8, 8):sprite(0, 0)
+                local smooth = wg.graphics.load_sprite_sheet('checks.png', 8, 8, { smooth = true }):sprite(0, 0)
+                local edge = wg.graphics.load_sprite_sheet('edge.png', 2, 1):sprite(0, 0)
+                local soft_edge = wg.graphics.load_sprite_sheet('edge.png', 2, 1, { smooth = true }):sprite(0, 0)
+                function draw()
+                    wg.graphics.clear('#000000')
+                    -- Half the size, and an eighth: a pixel.
+                    wg.graphics.draw_sprite(crisp, 0, 0, nil, 4, 4)
+                    wg.graphics.draw_sprite(smooth, 8, 0, nil, 4, 4)
+                    wg.graphics.draw_sprite(smooth, 16, 0, nil, 1, 1)
+                    -- Four times the size.
+                    wg.graphics.draw_sprite(edge, 0, 10, nil, 8, 4)
+                    wg.graphics.draw_sprite(soft_edge, 10, 10, nil, 8, 4)
+                end",
+            ),
+        ],
+    );
+    // Black and white texels in turn, which half the size shows half of, or their gray.
+    let checks: Vec<[u8; 4]> = (0..64)
+        .map(|at| {
+            if (at / 8 + at % 8) % 2 == 0 {
+                BLACK
+            } else {
+                WHITE
+            }
+        })
+        .collect();
+    write_png(&folder.join("checks.png"), 8, 8, &checks);
+    // Red beside a clear texel that's green underneath, as an image editor may leave it.
+    write_png(&folder.join("edge.png"), 2, 1, &[RED, [0, 255, 0, 0]]);
+
+    let mut simulation = simulation(&folder);
+    simulation.step();
+    let image = simulation.screenshot().unwrap();
+    // Half the light of white, in sRGB.
+    let gray = |pixel: [u8; 4]| pixel[..3].iter().all(|&c| (184..=192).contains(&c));
+    for y in 0..4 {
+        for x in 0..4 {
+            let crisp = image.pixel(x, y);
+            assert!(crisp == BLACK || crisp == WHITE, "{x}, {y}: {crisp:?}");
+            let smooth = image.pixel(8 + x, y);
+            assert!(gray(smooth), "{x}, {y}: {smooth:?}");
+        }
+    }
+    assert!(gray(image.pixel(16, 0)), "{:?}", image.pixel(16, 0));
+    assert_eq!(image.pixel(17, 0), BLACK, "a pixel, and no more");
+
+    // The crisp edge is where its texels meet.
+    assert_eq!(image.pixel(3, 12), RED);
+    assert_eq!(image.pixel(4, 12), BLACK);
+    // The smooth one fades across it, and to red's color, not the clear texel's green.
+    assert_eq!(image.pixel(10, 12), RED);
+    let fade: Vec<[u8; 4]> = (12..=16).map(|x| image.pixel(x, 12)).collect();
+    assert!(
+        fade.windows(2).all(|pair| pair[0][0] > pair[1][0]),
+        "{fade:?}"
+    );
+    assert!(fade.iter().all(|pixel| pixel[1] == 0), "{fade:?}");
+    assert_eq!(image.pixel(17, 12), BLACK);
+
+    let err = simulation
+        .try_exec(
+            "local wg = require('@wingine')
+            wg.graphics.load_sprite_sheet('checks.png', 8, 8, { smoth = true })",
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("a sprite sheet's settings are `smooth`, not `smoth`"),
+        "{err}"
+    );
+}
+
 #[test]
 fn sprites_draw_rotated_about_their_centers() {
     let folder = game(
@@ -10773,6 +10857,75 @@ mod gui {
         let [x, y] = [beside.x - 20.0, beside.y + beside.h / 2.0];
         let image = simulation.screenshot().unwrap();
         assert_eq!(image.pixel(x as u32, y as u32), RED);
+    }
+
+    /// A smooth sheet's sprite is filtered in the interface too, from its mipmaps, where one
+    /// that isn't shows some of its texels and not the rest.
+    #[test]
+    fn smooth_sprites_are_filtered_in_the_interface() {
+        let folder = game(
+            "gui_smooth_sprite",
+            &[
+                ("conf.luau", WINDOW),
+                (
+                    "main.luau",
+                    "local wg = require('@wingine')
+                    local crisp = wg.graphics.load_sprite_sheet('checks.png', 64, 64):sprite(0, 0)
+                    local smooth = wg.graphics.load_sprite_sheet('checks.png', 64, 64, { smooth = true }):sprite(0, 0)
+                    function draw()
+                        wg.graphics.clear('#000000')
+                    end
+                    function gui(ui: Ui)
+                        ui:panel('left', function(ui)
+                            ui:horizontal(function(ui)
+                                ui:sprite(crisp, nil, 16, 16)
+                                ui:label('Crisp')
+                            end)
+                            ui:horizontal(function(ui)
+                                ui:sprite(smooth, nil, 16, 16)
+                                ui:label('Smooth')
+                            end)
+                        end)
+                    end",
+                ),
+            ],
+        );
+        // Black and white texels in turn, shown a quarter the size.
+        let checks: Vec<[u8; 4]> = (0..64 * 64)
+            .map(|at| {
+                if (at / 64 + at % 64) % 2 == 0 {
+                    BLACK
+                } else {
+                    WHITE
+                }
+            })
+            .collect();
+        write_png(&folder.join("checks.png"), 64, 64, &checks);
+        let mut simulation = simulation(&folder);
+        simulation.run_frames(2);
+        // A few pixels in the middle of each sprite, left of the label beside it.
+        let shown = |simulation: &mut Simulation<LuauGame>, label: &str| -> Vec<[u8; 4]> {
+            let beside = simulation.gui_rect(label).unwrap();
+            let [x, y] = [beside.x - 20.0, beside.y + beside.h / 2.0];
+            let image = simulation.screenshot().unwrap();
+            (0..4)
+                .map(|dx| image.pixel(x as u32 + dx, y as u32))
+                .collect()
+        };
+        let crisp = shown(&mut simulation, "Crisp");
+        assert!(
+            crisp.iter().all(|&pixel| pixel == BLACK || pixel == WHITE),
+            "{crisp:?}"
+        );
+        // Half the light of white, in sRGB.
+        let smooth = shown(&mut simulation, "Smooth");
+        assert!(
+            smooth
+                .iter()
+                .flat_map(|pixel| &pixel[..3])
+                .all(|c| (184..=192).contains(c)),
+            "{smooth:?}"
+        );
     }
 
     /// A texture a script makes of pixels shows what it wrote last, drawn and in the interface,

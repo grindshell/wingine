@@ -34,7 +34,9 @@ pub use model::{Model, ModelPart};
 pub use pose::{Binding, ModelClip, NodePose, Pose, Skeleton};
 pub use screen::{Resolution, Scaling};
 pub use sprite::{Sprite, SpriteSheet};
-pub use texture::Texture;
 #[cfg(any(feature = "egui", feature = "models"))]
 pub(crate) use texture::WeakTexture;
+#[cfg(feature = "egui")]
+pub(crate) use texture::level_size;
+pub use texture::{Texture, TextureSettings};
 pub use view3d::{Canvas3d, Fog, Highlights, Light, Lighting, Sky, SunShadows, View3d};

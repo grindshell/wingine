@@ -175,9 +175,13 @@
 //! - `graphics.time_library_calls(on)` times the calls scripts make into native libraries, for
 //!   `frame_stats`, from the next frame on, or stops. Timing a call costs about a tenth of the
 //!   call, so calls aren't timed until a game asks.
-//! - `graphics.load_sprite_sheet(path, tile_width, tile_height)` loads a PNG divided into a grid
-//!   of sprites `tile_width` by `tile_height` texels, starting at its top-left corner. Each image
-//!   is read once; loading it again, even divided differently, reuses it.
+//! - `graphics.load_sprite_sheet(path, tile_width, tile_height, settings)` loads a PNG divided
+//!   into a grid of sprites `tile_width` by `tile_height` texels, starting at its top-left
+//!   corner. Each image is read once; loading it again, even divided differently, reuses it.
+//!   `settings`, optional, is a table: `smooth` (false by default) filters the image where it's
+//!   drawn larger or smaller than its texels, with mipmaps, as painted art is, rather than each
+//!   pixel taking the texel nearest it, as pixel art is. A smooth image's texels blend with
+//!   those beside them, so it's for a picture to a file; loaded both ways, it's two textures.
 //! - `graphics.new_texture(width, height, pixels)` returns a texture of `width` by `height`
 //!   pixels the game worked out: `pixels` is a `buffer` of sRGB RGBA bytes, four to a pixel, row
 //!   by row from the top, or `nil` for clear ones. `texture:sprite()` draws it, and
@@ -715,7 +719,9 @@ use fs_require::{FsRequirer as FileRequirer, Lookups};
 use crate::watch::Watcher;
 use crate::{
     Context, Error, Game, Result, WindowConfig, WindowIcon,
-    graphics::{Blend, Canvas, Color, Font, FontSettings, Model, Resolution, Texture},
+    graphics::{
+        Blend, Canvas, Color, Font, FontSettings, Model, Resolution, Texture, TextureSettings,
+    },
     lua::{
         ApiModule, Bytecode, Scripts, mlua,
         mlua::{
@@ -1589,7 +1595,9 @@ struct Textures(Rc<Loaded>);
 
 #[derive(Default)]
 struct Loaded {
-    textures: RefCell<HashMap<PathBuf, Texture>>,
+    /// Images by path and how they're sampled: a file loaded both crisp and smooth is two
+    /// textures.
+    textures: RefCell<HashMap<(PathBuf, TextureSettings), Texture>>,
     fonts: RefCell<HashMap<PathBuf, Font>>,
     /// TrueType and OpenType fonts by path and whether they're smooth, at the size they were
     /// first loaded at; other sizes share their files.
@@ -1619,13 +1627,14 @@ impl Textures {
         self.0.others.borrow_mut().push(Box::new(forget));
     }
 
-    /// The image at `path`, loading it if it hasn't been.
-    fn load(&self, ctx: &mut Context, path: PathBuf) -> Result<Texture> {
-        if let Some(texture) = self.0.textures.borrow().get(&path) {
+    /// The image at `path`, sampled as `settings` say, loading it if it hasn't been so.
+    fn load(&self, ctx: &mut Context, path: PathBuf, settings: TextureSettings) -> Result<Texture> {
+        let key = (path, settings);
+        if let Some(texture) = self.0.textures.borrow().get(&key) {
             return Ok(texture.clone());
         }
-        let texture = ctx.load_texture(&path)?;
-        self.0.textures.borrow_mut().insert(path, texture.clone());
+        let texture = ctx.load_texture_with(&key.0, settings)?;
+        self.0.textures.borrow_mut().insert(key, texture.clone());
         Ok(texture)
     }
 
