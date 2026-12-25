@@ -273,7 +273,10 @@ impl Saves {
 /// which then takes the old file's place, so stopping partway through leaves the old one as it
 /// was. The new file is this write's own (see [`create_partial`]), so writes of one file at
 /// once, as two windows of a game saving make, each replace it whole, in either order.
-pub(crate) fn write_replacing(path: &Path, contents: &[u8]) -> Result<()> {
+///
+/// Saves, scenes and songs are written so, and so is anything else a tool writes that someone
+/// would miss, as the editor writes scripts.
+pub fn write_replacing(path: &Path, contents: &[u8]) -> Result<()> {
     let error = |source| Error::WriteFile {
         path: path.to_owned(),
         source,

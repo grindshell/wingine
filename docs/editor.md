@@ -272,8 +272,10 @@ own.
   level away.
 - **Ctrl+Z** and **Ctrl+Y** undo and redo typing.
 - **Ctrl+S** saves the script shown. Its name shows `*` while it has unsaved changes, and closing it
-  or the editor asks first. A script changed on disk by another program is read again, unless it
-  has changes of its own.
+  or the editor asks first.
+- A script changed on disk by another program is read again. One with unsaved changes is kept, and
+  a bar over the script asks whether to **Replace the File** or **Read It Again**, as for
+  [every file](#saving-undo-and-playing) open in the editor.
 
 The status line under the script shows where the cursor is and how luau-lsp is doing.
 
@@ -512,9 +514,16 @@ The editor writes scene files in the [canonical layout](scenes.md#files-that-too
 already in it changes only where the scene did, but
 the layout has no comments: saving a scene written by hand drops its comments.
 
+Each file is written whole to a new file that then takes the old one's place, so a save that stops
+partway leaves the old file as it was.
+
 The editor looks at the game's folder every second, and reads what's changed elsewhere, such as an
-image, or a scene or script with no unsaved changes, without opening it again. A scene with unsaved
-changes is left as it is, and Output says its file changed.
+image, or a scene, script or song with no unsaved changes, without opening it again. One with
+unsaved changes is left as it is: Output says its file changed, and a bar over it asks whether to
+**Replace the File** or **Read It Again**, so neither is lost until the person chooses. Reading a
+scene or a song again is a change **Ctrl+Z** undoes. Saving doesn't choose for them: it looks at
+the file itself first, and writes over nothing that changed there. Until they choose, Play runs
+the file as it is on disk.
 
 The editor draws only when something changes: when it's used, when a clip plays, while what's
 selected holds particles, while a song plays, when the game it's playing prints something, or when

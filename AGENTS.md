@@ -495,6 +495,14 @@ references in their own right.
   in 3D. The Animation panel keys what the clip it shows tracks. The Script screen checks scripts
   with luau-lsp (`lsp.rs`, with the engine's definitions). Play runs the editor's own executable
   with `--run`, watching the folder.
+- A file changed on disk while it's open is read again unless it has unsaved changes, which put
+  it in conflict: a bar over it offers to settle it (**Replace the File**, **Read It Again**,
+  `disk::conflict_row`), and saving refuses until it is, looking at the file itself first, since
+  the watcher may not have said yet that it changed. `disk.rs`'s `OnDisk<F>` is that for scenes
+  and songs, by the text last read or written, then by what the text makes, so a file written
+  out another way is no change; scripts and plugins' documents do the same over their own text
+  and values. Everything the editor saves is written by `save::write_replacing`, whole to a new
+  file that then takes the old one's place.
 - It redraws on demand: threads (luau-lsp, the game played, the `Watcher`) wake it with a `Waker`.
   A rebuilt preview runs its particles a few seconds to show them; they animate, asking for frames,
   only while the selection holds a particles node (`Document::animate_particles`).

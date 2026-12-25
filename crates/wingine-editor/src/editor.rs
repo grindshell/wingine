@@ -22,6 +22,7 @@ use wingine::{
 };
 
 use crate::{
+    disk,
     docks::{
         animation::Animation,
         filesystem::{self, FileSystem},
@@ -30,7 +31,7 @@ use crate::{
         scene_tree::{self, Addable, SceneTree},
         tiles::{Palette, Target, Tiles},
     },
-    document::{Document, Reloaded},
+    document::Document,
     edit::{self, NodePath},
     music::{self, MusicEditor},
     play::Play,
@@ -381,15 +382,51 @@ impl Editor {
             return;
         };
         match document.save(&project.folder) {
-            Ok(()) => {
-                let message = format!("Saved {}", document.path);
-                self.output.push(Level::Info, message);
+            Ok(saved) => {
+                let (level, message) = saved.said(&document.path);
+                self.output.push(level, message);
                 // Other scenes may place it.
                 for document in &mut self.documents {
                     document.rebuild();
                 }
             }
-            Err(err) => self.output.push(Level::Error, err.to_string()),
+            Err(err) => self.output.push(Level::Error, err),
+        }
+    }
+
+    /// Settles the conflict over the scene at `index`, whose file changed on disk while it had
+    /// unsaved changes: by writing it over its file, or by reading the file again, dropping its
+    /// changes here, which undo brings back.
+    pub fn settle_scene(&mut self, index: usize, replace: bool) {
+        let (Some(project), Some(document)) = (&self.project, self.documents.get_mut(index)) else {
+            return;
+        };
+        let result = if replace {
+            document.replace(&project.folder)
+        } else {
+            document.read_again(&project.folder)
+        };
+        let (level, message) = disk::settled(&document.path, replace, result);
+        self.output.push(level, message);
+        // Other scenes may place it.
+        for document in &mut self.documents {
+            document.rebuild();
+        }
+    }
+
+    /// Asks, over the scene shown, what to do about each scene whose file changed on disk while
+    /// it had unsaved changes, so neither is lost unless the person chooses.
+    fn conflict_bar(&mut self, ui: &mut egui::Ui) {
+        let mut answer = None;
+        for (index, document) in self.documents.iter().enumerate() {
+            if document.has_conflict()
+                && let Some(replace) = disk::conflict_row(ui, &document.path)
+            {
+                answer = Some((index, replace));
+            }
+        }
+        if let Some((index, replace)) = answer {
+            self.settle_scene(index, replace);
         }
     }
 
@@ -1348,24 +1385,9 @@ impl Game for Editor {
             self.palette = None;
             // The scenes themselves may have changed, images and files they use, and scripts.
             for document in &mut self.documents {
-                let reloaded = document.reload_if_changed(&project.folder);
-                let path = &document.path;
-                match reloaded {
-                    Some(Reloaded::Read) => self.output.push(
-                        Level::Info,
-                        format!("Read {path} again: it changed on disk."),
-                    ),
-                    Some(Reloaded::Kept) => self.output.push(
-                        Level::Warning,
-                        format!(
-                            "{path} changed on disk, but has unsaved changes here: saving it \
-                             will replace the file."
-                        ),
-                    ),
-                    Some(Reloaded::Failed(err)) => self
-                        .output
-                        .push(Level::Warning, format!("Couldn't read {path} again: {err}")),
-                    None => {}
+                if let Some(reloaded) = document.reload_if_changed(&project.folder) {
+                    let (level, message) = reloaded.said(&document.path);
+                    self.output.push(level, message);
                 }
                 document.rebuild();
             }
@@ -1632,6 +1654,7 @@ impl Game for Editor {
         } else {
             egui::CentralPanel::default().show(ui, |ui| {
                 self.tabs(ui);
+                self.conflict_bar(ui);
                 let document = self.documents.get_mut(self.current);
                 self.viewport.toolbar(ui, document, game_size);
                 ui.separator();

@@ -49,6 +49,7 @@ use wingine::{
 };
 
 use crate::{
+    disk,
     docks::output::Level,
     plugin_documents::{self, Documents, Handle, ScreenKey},
 };
@@ -618,23 +619,7 @@ impl Plugins {
     fn conflict_bar(&mut self, ui: &mut egui::Ui, key: &str) {
         let conflicts = self.documents.borrow().conflicts(key);
         for path in conflicts {
-            let mut answer = None;
-            egui::Frame::group(ui.style())
-                .fill(ui.visuals().extreme_bg_color)
-                .show(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.colored_label(
-                            ui.visuals().warn_fg_color,
-                            format!("{path} changed on disk, and has unsaved changes here."),
-                        );
-                        if ui.button("Replace the File").clicked() {
-                            answer = Some(true);
-                        }
-                        if ui.button("Read It Again").clicked() {
-                            answer = Some(false);
-                        }
-                    });
-                });
+            let answer = disk::conflict_row(ui, &path);
             let mut documents = self.documents.borrow_mut();
             match answer {
                 Some(true) => documents.replace(&path),

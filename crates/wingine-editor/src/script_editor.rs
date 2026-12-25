@@ -24,6 +24,7 @@ use wingine::{
 };
 
 use crate::{
+    disk::{self, Saved},
     docks::output::Level,
     lsp::{self, Completion, Diagnostic, Event, LanguageServer, RequestId, Severity, Signature},
     luau::{self, Kind, Token},
@@ -218,9 +219,34 @@ impl ScriptEditor {
         let (Some(folder), Some(script)) = (&self.folder, self.scripts.get_mut(index)) else {
             return (Level::Error, "there's no script to save".into());
         };
-        match script.save(folder) {
-            Ok(()) => (Level::Info, format!("Saved {}", script.path)),
-            Err(err) => (Level::Error, format!("{}: {err}", script.path)),
+        let saved = script.save(folder);
+        let said = match &saved {
+            Ok(saved) => saved.said(&script.path),
+            Err(err) => (Level::Error, err.clone()),
+        };
+        if matches!(saved, Ok(Saved::Read)) && index == self.current {
+            // What they offer was worked out from the text before.
+            self.close_popups();
+        }
+        said
+    }
+
+    /// Settles the conflict over the script at `index`, whose file changed on disk while it had
+    /// unsaved changes: by writing it over its file, or by reading the file again, dropping its
+    /// changes here. Output hears how it went.
+    pub fn settle(&mut self, index: usize, replace: bool) {
+        let (Some(folder), Some(script)) = (&self.folder, self.scripts.get_mut(index)) else {
+            return;
+        };
+        let result = if replace {
+            script.replace(folder)
+        } else {
+            script.read_again(folder).map_err(|err| err.to_string())
+        };
+        self.messages
+            .push(disk::settled(&script.path, replace, result));
+        if index == self.current {
+            self.close_popups();
         }
     }
 
@@ -280,11 +306,15 @@ impl ScriptEditor {
         true
     }
 
-    /// Reads scripts again whose files have changed, unless they have changes of their own.
+    /// Reads scripts again whose files have changed on disk, unless they have changes of their
+    /// own, which are kept, in conflict, until the person chooses between them and the file.
+    /// Output hears what became of each.
     pub fn rescan(&mut self) {
         let Some(folder) = &self.folder else { return };
         for script in &mut self.scripts {
-            script.reload_if_changed(folder);
+            if let Some(reloaded) = script.reload_if_changed(folder) {
+                self.messages.push(reloaded.said(&script.path));
+            }
         }
     }
 
@@ -350,6 +380,9 @@ impl ScriptEditor {
         self.sync();
         let mut action = None;
         egui::Panel::top("script toolbar").show(ui, |ui| self.toolbar(ui, &mut action));
+        if self.scripts.iter().any(Script::has_conflict) {
+            egui::Panel::top("script conflicts").show(ui, |ui| self.conflicts(ui));
+        }
         egui::Panel::left("script list")
             .resizable(true)
             .default_size(180.0)
@@ -494,6 +527,23 @@ impl ScriptEditor {
                 ui.label("Ctrl+Z and Ctrl+Y undo and redo typing.");
             });
         });
+    }
+
+    /// Asks what to do about each script whose file changed on disk while it had unsaved
+    /// changes, whichever is shown, so neither is lost unless the person chooses.
+    fn conflicts(&mut self, ui: &mut egui::Ui) {
+        let mut answer = None;
+        for (index, script) in self.scripts.iter().enumerate() {
+            if !script.has_conflict() {
+                continue;
+            }
+            if let Some(replace) = disk::conflict_row(ui, &script.path) {
+                answer = Some((index, replace));
+            }
+        }
+        if let Some((index, replace)) = answer {
+            self.settle(index, replace);
+        }
     }
 
     fn list(&mut self, ui: &mut egui::Ui, action: &mut Option<Action>) {
@@ -665,12 +715,13 @@ impl ScriptEditor {
         if create {
             let path = self.new_script.take().unwrap_or_default();
             let file = folder.join(&path);
+            // A new file, or none: a file made there since the dialog looked is left as it is.
             let made = file
                 .parent()
                 .map_or(Ok(()), std::fs::create_dir_all)
-                .and_then(|()| std::fs::write(&file, ""));
+                .and_then(|()| std::fs::File::create_new(&file).map(drop));
             match made
-                .map_err(|err| err.to_string())
+                .map_err(|err| format!("{path}: {err}"))
                 .and_then(|()| self.open(&path))
             {
                 Ok(()) => *action = Some(Action::Rescan),

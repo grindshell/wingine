@@ -2900,7 +2900,7 @@ fn files_changed_elsewhere_wake_the_editor_to_read_them() {
 }
 
 #[test]
-fn scenes_changed_elsewhere_are_read_again_unless_changed_here() {
+fn scenes_changed_elsewhere_are_read_again_or_kept_until_the_person_chooses() {
     let folder = copy_of("garden", "scene_changed");
     let mut simulation = garden(folder.clone());
     settle(&mut simulation);
@@ -2914,10 +2914,12 @@ fn scenes_changed_elsewhere_are_read_again_unless_changed_here() {
     });
     assert!(!simulation.game().has_unsaved_changes());
 
-    // With changes of its own, it's kept as it is here, and Output says so.
+    // With changes of its own, it's kept as it is here until the person chooses, and Output
+    // says so.
     let document = simulation.game_mut().document_mut().unwrap();
     edit::node_mut(document.edit(), &[0]).unwrap().y += 1.0;
     document.end_change();
+    let y = file(&simulation).children[0].y;
     changed.children[0].x += 10.0;
     changed.write(&path).unwrap();
     wait_for(
@@ -2931,6 +2933,45 @@ fn scenes_changed_elsewhere_are_read_again_unless_changed_here() {
     );
     assert_eq!(file(&simulation).children[0].x, x);
     assert!(simulation.game().has_unsaved_changes());
+    wait_for_gui(&mut simulation, "Replace the File");
+    // Saving doesn't choose for the person.
+    control(&mut simulation, Key::S);
+    let on_disk = |path: &Path| {
+        let node = &SceneFile::read(path).unwrap().children[0];
+        [node.x, node.y]
+    };
+    assert_eq!(on_disk(&path), [x + 10.0, y - 1.0]);
+    assert!(simulation.game().has_unsaved_changes());
+    let errors = output_errors(&simulation);
+    assert!(
+        errors.iter().any(|line| line.contains("changed on disk")),
+        "{errors:#?}"
+    );
+
+    // Reading it again drops the change here, which undo brings back...
+    simulation.click_gui("Read It Again");
+    simulation.run_frames(2);
+    let node = &file(&simulation).children[0];
+    assert_eq!([node.x, node.y], [x + 10.0, y - 1.0]);
+    assert!(!simulation.game().has_unsaved_changes());
+    assert!(simulation.gui_rect("Replace the File").is_none());
+    control(&mut simulation, Key::Z);
+    let node = &file(&simulation).children[0];
+    assert_eq!([node.x, node.y], [x, y]);
+    assert!(simulation.game().has_unsaved_changes());
+
+    // ...and replacing the file keeps it. Saving looks at the file itself, so it writes over
+    // nothing whether or not the folder's watcher has said yet that the file changed.
+    changed.children[0].x += 10.0;
+    changed.write(&path).unwrap();
+    control(&mut simulation, Key::S);
+    assert_eq!(on_disk(&path), [x + 20.0, y - 1.0]);
+    wait_for_gui(&mut simulation, "Replace the File");
+    simulation.click_gui("Replace the File");
+    simulation.run_frames(2);
+    assert_eq!(on_disk(&path), [x, y]);
+    assert!(!simulation.game().has_unsaved_changes());
+    assert!(simulation.gui_rect("Replace the File").is_none());
 }
 
 fn script_is(editor: &Editor, text: &str) -> bool {
@@ -2999,6 +3040,73 @@ fn double_clicking_a_script_opens_it_to_edit_and_save() {
     simulation.click_gui("🖼 2D");
     assert_eq!(simulation.game().screen(), MainScreen::TwoD);
     assert_eq!(simulation.game().scripts().scripts().len(), 1);
+}
+
+#[test]
+fn scripts_changed_elsewhere_are_read_again_or_kept_until_the_person_chooses() {
+    let folder = copy_of("pong", "script-changed");
+    let mut simulation = editor(Some(folder.clone()));
+    simulation.game_mut().scripts_mut().set_program(None);
+    simulation.game_mut().open_script("opponent.luau").unwrap();
+    simulation.run_frames(3);
+    let file = folder.join("opponent.luau");
+    let type_at_start = |simulation: &mut Simulation<Editor>| {
+        simulation.game_mut().scripts_mut().go_to(0);
+        simulation.run_frames(2);
+        simulation.type_text("--mine ");
+        simulation.run_frames(2);
+    };
+
+    // With no changes of its own, a script is read again as its file changes.
+    fs::write(&file, "return 1\n").unwrap();
+    wait_for(&mut simulation, "the script to be read again", |editor| {
+        script_is(editor, "return 1\n")
+    });
+    assert!(!simulation.game().scripts().is_dirty());
+    assert!(simulation.gui_rect("Replace the File").is_none());
+
+    // With some, both are kept until the person chooses, and Output says so.
+    type_at_start(&mut simulation);
+    assert_eq!(script_text(&simulation), "--mine return 1\n");
+    fs::write(&file, "return 2\n").unwrap();
+    wait_for_gui(&mut simulation, "Replace the File");
+    let lines = simulation.game().output().lines();
+    assert!(
+        lines.iter().any(|line| {
+            line.level == Level::Warning && line.text.contains("has unsaved changes here")
+        }),
+        "{lines:?}"
+    );
+    assert_eq!(script_text(&simulation), "--mine return 1\n");
+    // Saving doesn't choose for the person.
+    control(&mut simulation, Key::S);
+    assert_eq!(fs::read_to_string(&file).unwrap(), "return 2\n");
+    assert!(simulation.game().scripts().is_dirty());
+    let errors = output_errors(&simulation);
+    assert!(
+        errors.iter().any(|line| line.contains("changed on disk")),
+        "{errors:#?}"
+    );
+
+    // Reading it again drops the changes here...
+    simulation.click_gui("Read It Again");
+    simulation.run_frames(2);
+    assert_eq!(script_text(&simulation), "return 2\n");
+    assert!(!simulation.game().scripts().is_dirty());
+    assert!(simulation.gui_rect("Replace the File").is_none());
+
+    // ...and replacing the file keeps them. Saving looks at the file itself, so it writes over
+    // nothing whether or not the folder's watcher has said yet that the file changed.
+    type_at_start(&mut simulation);
+    fs::write(&file, "return 3\n").unwrap();
+    control(&mut simulation, Key::S);
+    assert_eq!(fs::read_to_string(&file).unwrap(), "return 3\n");
+    wait_for_gui(&mut simulation, "Replace the File");
+    simulation.click_gui("Replace the File");
+    simulation.run_frames(2);
+    assert_eq!(fs::read_to_string(&file).unwrap(), "--mine return 2\n");
+    assert!(!simulation.game().scripts().is_dirty());
+    assert!(simulation.gui_rect("Replace the File").is_none());
 }
 
 #[test]
@@ -3373,6 +3481,74 @@ fn notes_are_added_moved_lengthened_and_removed_in_the_piano_roll() {
     assert_eq!(saved.to_luau().unwrap(), text.replace("\r\n", "\n"));
     assert_eq!(&saved, simulation.game().music().song().unwrap().file());
     assert!(!simulation.game().has_unsaved_changes());
+}
+
+#[test]
+fn songs_changed_elsewhere_are_read_again_or_kept_until_the_person_chooses() {
+    let folder = song_game("song-changed");
+    let mut simulation = song_editor(&folder);
+    let path = folder.join("tune.song.luau");
+    let mut changed = SongFile::read(&path).unwrap();
+    let tempo = |simulation: &Simulation<Editor>| {
+        let song = simulation.game().music().song().expect("a song is open");
+        song.file().tempo
+    };
+    let on_disk = |path: &Path| {
+        let file = SongFile::read(path).unwrap();
+        (file.tempo, file.patterns["tune"].notes.len())
+    };
+
+    // With no changes of its own, a song is read again as its file changes.
+    changed.tempo = 90.0;
+    changed.write(&path).unwrap();
+    wait_for(&mut simulation, "the song to be read again", |editor| {
+        editor.music().song().unwrap().file().tempo == 90.0
+    });
+    assert!(!simulation.game().has_unsaved_changes());
+    assert!(simulation.gui_rect("Replace the File").is_none());
+
+    // With some, both are kept until the person chooses, and Output says so.
+    let at = roll_point(&simulation, 1.1, pitch("E5"));
+    click_at(&mut simulation, MouseButton::Left, at);
+    assert_eq!(tune(&simulation).len(), 2);
+    changed.tempo = 100.0;
+    changed.write(&path).unwrap();
+    wait_for_gui(&mut simulation, "Replace the File");
+    let lines = simulation.game().output().lines();
+    assert!(
+        lines.iter().any(|line| {
+            line.level == Level::Warning && line.text.contains("has unsaved changes here")
+        }),
+        "{lines:?}"
+    );
+    assert_eq!((tempo(&simulation), tune(&simulation).len()), (90.0, 2));
+    // Saving doesn't choose for the person.
+    control(&mut simulation, Key::S);
+    assert_eq!(on_disk(&path), (100.0, 1));
+    assert!(simulation.game().has_unsaved_changes());
+
+    // Reading it again drops the change here, which undo brings back...
+    simulation.click_gui("Read It Again");
+    simulation.run_frames(2);
+    assert_eq!((tempo(&simulation), tune(&simulation).len()), (100.0, 1));
+    assert!(!simulation.game().has_unsaved_changes());
+    assert!(simulation.gui_rect("Replace the File").is_none());
+    control(&mut simulation, Key::Z);
+    assert_eq!((tempo(&simulation), tune(&simulation).len()), (90.0, 2));
+    assert!(simulation.game().has_unsaved_changes());
+
+    // ...and replacing the file keeps it. Saving looks at the file itself, so it writes over
+    // nothing whether or not the folder's watcher has said yet that the file changed.
+    changed.tempo = 110.0;
+    changed.write(&path).unwrap();
+    control(&mut simulation, Key::S);
+    assert_eq!(on_disk(&path), (110.0, 1));
+    wait_for_gui(&mut simulation, "Replace the File");
+    simulation.click_gui("Replace the File");
+    simulation.run_frames(2);
+    assert_eq!(on_disk(&path), (90.0, 2));
+    assert!(!simulation.game().has_unsaved_changes());
+    assert!(simulation.gui_rect("Replace the File").is_none());
 }
 
 #[test]

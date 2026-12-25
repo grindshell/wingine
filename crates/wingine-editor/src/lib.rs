@@ -3,6 +3,7 @@
 //! of, for tests.
 
 pub mod clips;
+pub mod disk;
 pub mod docks;
 pub mod document;
 pub mod edit;

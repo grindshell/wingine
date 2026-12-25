@@ -1,7 +1,7 @@
 //! A scene file open in the editor: the file as it's being edited, its history for undo, what's
 //! selected, and the scene it makes, to show.
 
-use std::{mem, path::Path, time::SystemTime};
+use std::{mem, path::Path};
 
 use wingine::{
     Context,
@@ -10,10 +10,10 @@ use wingine::{
 
 use crate::{
     clips,
+    disk::{Looked, OnDisk, Reloaded, Saved},
     edit::{self, NodePath},
     history::History,
     project::AssetCache,
-    script::modified,
 };
 
 /// The most seconds particles in a preview run for as it's built, so they show.
@@ -24,10 +24,8 @@ pub struct Document {
     /// Its path in the project, as files name each other.
     pub path: String,
     file: SceneFile,
-    /// The file as it is on disk.
-    saved: SceneFile,
-    /// When its file was changed, as of the last time it was read or saved.
-    modified: Option<SystemTime>,
+    /// The file as it is on disk, as far as the editor has seen.
+    disk: OnDisk<SceneFile>,
     /// The file before each change, to undo, and after each undone, to redo: a drag, or typing
     /// in a field, is one change.
     history: History<Snapshot>,
@@ -67,17 +65,6 @@ struct Snapshot {
     inner: Option<(NodePath, String)>,
 }
 
-/// What became of a scene whose file changed on disk.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Reloaded {
-    /// It was read again.
-    Read,
-    /// It has changes of its own, so it wasn't.
-    Kept,
-    /// Its file couldn't be read, so it wasn't, and why.
-    Failed(String),
-}
-
 /// A clip open in the Animation panel, and when in it its playhead is.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Timeline {
@@ -98,11 +85,9 @@ pub struct View {
 impl Document {
     /// Opens the scene file at `path` in the game's `folder`.
     pub fn open(folder: &Path, path: &str) -> wingine::Result<Self> {
-        let at = folder.join(path);
-        let modified = modified(&at);
-        let file = SceneFile::read(at)?;
+        let (file, disk) = OnDisk::open(&folder.join(path))?;
         Ok(Self {
-            modified,
+            disk,
             ..Self::new(path, file)
         })
     }
@@ -110,8 +95,7 @@ impl Document {
     pub fn new(path: &str, file: SceneFile) -> Self {
         Self {
             path: path.to_owned(),
-            saved: file.clone(),
-            modified: None,
+            disk: OnDisk::new(&file),
             file,
             history: History::default(),
             restores: 0,
@@ -236,7 +220,13 @@ impl Document {
 
     /// Whether the file differs from what's on disk.
     pub fn is_dirty(&self) -> bool {
-        self.file != self.saved
+        self.disk.is_dirty(&self.file)
+    }
+
+    /// Whether its file changed on disk while it had unsaved changes, and the person hasn't
+    /// chosen between them yet ([`Document::replace`], [`Document::read_again`]).
+    pub fn has_conflict(&self) -> bool {
+        self.disk.has_conflict()
     }
 
     pub fn can_undo(&self) -> bool {
@@ -275,39 +265,64 @@ impl Document {
         }
     }
 
-    /// Writes the file to `folder`, in the canonical layout.
-    pub fn save(&mut self, folder: &Path) -> wingine::Result<()> {
+    /// Writes the file to `folder`, in the canonical layout, unless its file there has changed
+    /// since the scene read or wrote it, which it looks for first ([`OnDisk::save`]). With no
+    /// changes of its own, the scene is then read again instead. With some, it's in conflict,
+    /// which fails, as saving does until the person has chosen.
+    pub fn save(&mut self, folder: &Path) -> Result<Saved, String> {
         self.end_change();
         let path = folder.join(&self.path);
-        self.file.write(&path)?;
-        self.saved = self.file.clone();
-        self.modified = modified(&path);
+        match self.disk.save(&path, &self.path, &self.file)? {
+            Some(file) => {
+                self.take(file);
+                Ok(Saved::Read)
+            }
+            None => Ok(Saved::Written),
+        }
+    }
+
+    /// Settles its conflict by writing it over its file in the game in `folder`.
+    pub fn replace(&mut self, folder: &Path) -> Result<(), String> {
+        self.end_change();
+        self.disk.replace(&folder.join(&self.path), &self.file)
+    }
+
+    /// Settles its conflict by reading its file in the game in `folder` again, dropping its
+    /// changes here, which undo brings back.
+    pub fn read_again(&mut self, folder: &Path) -> Result<(), String> {
+        let file = self
+            .disk
+            .read_again(&folder.join(&self.path))
+            .map_err(|err| err.to_string())?;
+        self.end_change();
+        self.begin_change();
+        self.file = file;
+        self.changed();
+        self.end_change();
         Ok(())
     }
 
     /// Reads its file in the game in `folder` again if it has changed on disk since it was last
-    /// read or saved, unless the scene has changes of its own: `None` if it hasn't changed.
+    /// looked at, unless the scene has changes of its own, which puts it in conflict: `None` if
+    /// there's nothing to say, as when it hasn't changed.
     pub fn reload_if_changed(&mut self, folder: &Path) -> Option<Reloaded> {
         let path = folder.join(&self.path);
-        let now = modified(&path);
-        if now == self.modified {
-            return None;
-        }
-        self.modified = now;
-        if self.is_dirty() {
-            return Some(Reloaded::Kept);
-        }
-        match SceneFile::read(&path) {
-            Ok(file) if file == self.file => None,
-            Ok(file) => {
-                self.end_change();
-                self.saved = file.clone();
-                self.file = file;
-                self.changed();
+        match self.disk.reload_if_changed(&path, &self.file) {
+            Ok(None) => None,
+            Ok(Some(Looked::Kept)) => Some(Reloaded::Kept),
+            Ok(Some(Looked::Read(file))) => {
+                self.take(file);
                 Some(Reloaded::Read)
             }
             Err(err) => Some(Reloaded::Failed(err.to_string())),
         }
+    }
+
+    /// Makes `file`, read from its file, its own, with nothing unsaved.
+    fn take(&mut self, file: SceneFile) {
+        self.end_change();
+        self.file = file;
+        self.changed();
     }
 
     /// Poses the preview by the timeline's clip from now on, or stops posing it.

@@ -22,7 +22,7 @@ use wingine::{
     },
 };
 
-use crate::{docks::output::Level, document::Reloaded, song_document::SongDocument, songs, theme};
+use crate::{disk, docks::output::Level, song_document::SongDocument, songs, theme};
 
 /// Height of a pitch's row in the piano roll, in points.
 const ROW: f32 = 14.0;
@@ -210,8 +210,40 @@ impl MusicEditor {
             return (Level::Warning, "There's no song to save.".into());
         };
         match song.save(folder) {
-            Ok(()) => (Level::Info, format!("Saved {}", song.path)),
-            Err(err) => (Level::Error, err.to_string()),
+            Ok(saved) => saved.said(&song.path),
+            Err(err) => (Level::Error, err),
+        }
+    }
+
+    /// Settles the conflict over the song at `index`, whose file changed on disk while it had
+    /// unsaved changes: by writing it over its file, or by reading the file again, dropping its
+    /// changes here, which undo brings back. Output hears how it went.
+    pub fn settle(&mut self, index: usize, replace: bool) {
+        let (Some(folder), Some(song)) = (&self.folder, self.songs.get_mut(index)) else {
+            return;
+        };
+        let result = if replace {
+            song.replace(folder)
+        } else {
+            song.read_again(folder)
+        };
+        self.messages
+            .push(disk::settled(&song.path, replace, result));
+    }
+
+    /// Asks what to do about each song whose file changed on disk while it had unsaved changes,
+    /// whichever is shown, so neither is lost unless the person chooses.
+    fn conflicts(&mut self, ui: &mut egui::Ui) {
+        let mut answer = None;
+        for (index, song) in self.songs.iter().enumerate() {
+            if song.has_conflict()
+                && let Some(replace) = disk::conflict_row(ui, &song.path)
+            {
+                answer = Some((index, replace));
+            }
+        }
+        if let Some((index, replace)) = answer {
+            self.settle(index, replace);
         }
     }
 
@@ -273,23 +305,8 @@ impl MusicEditor {
             return;
         };
         for song in &mut self.songs {
-            let path = song.path.clone();
-            match song.reload_if_changed(&folder) {
-                Some(Reloaded::Read) => self.messages.push((
-                    Level::Info,
-                    format!("Read {path} again: it changed on disk."),
-                )),
-                Some(Reloaded::Kept) => self.messages.push((
-                    Level::Warning,
-                    format!(
-                        "{path} changed on disk, but has unsaved changes here: saving it will \
-                         replace the file."
-                    ),
-                )),
-                Some(Reloaded::Failed(err)) => self
-                    .messages
-                    .push((Level::Warning, format!("Couldn't read {path} again: {err}"))),
-                None => {}
+            if let Some(reloaded) = song.reload_if_changed(&folder) {
+                self.messages.push(reloaded.said(&song.path));
             }
         }
     }
@@ -456,6 +473,9 @@ impl MusicEditor {
             self.menu(ui, &mut action);
             self.tabs(ui, &mut action);
         });
+        if self.songs.iter().any(SongDocument::has_conflict) {
+            egui::Panel::top("music conflicts").show(ui, |ui| self.conflicts(ui));
+        }
         if self.songs.is_empty() {
             egui::CentralPanel::default().show(ui, |ui| {
                 ui.centered_and_justified(|ui| {

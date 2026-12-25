@@ -25,6 +25,7 @@ use std::{
 
 use wingine::{
     lua::mlua::{self, Function, IntoLua, UserData, UserDataMethods, Value as LuaValue},
+    save::write_replacing,
     scene::Value,
 };
 
@@ -261,19 +262,26 @@ impl Documents {
     }
 
     /// Saves the document `path`, unless its file changed on disk while it had unsaved changes,
-    /// which only [`Documents::replace`] saves over.
+    /// which only [`Documents::replace`] saves over. It looks at the file first, since the
+    /// folder's watcher may not have said yet that it changed.
     pub fn save(&mut self, path: &str) -> Result<(), String> {
         let folder = self.folder.clone();
         let document = self
             .get_mut(path)
             .ok_or_else(|| format!("{path} isn't open"))?;
+        let looked = look(&folder, document);
         if document.conflict {
             return Err(format!(
                 "{path} changed on disk while it had unsaved changes here: choose whether to \
                  replace the file or read it again, above the screen"
             ));
         }
-        write(&folder, document)
+        // What can't be read isn't written over either: it's not what the document read.
+        let said =
+            looked.map_err(|err| format!("its file changed on disk, and can't be read: {err}"))?;
+        write(&folder, document)?;
+        self.messages.extend(said);
+        Ok(())
     }
 
     /// Saves every document with unsaved changes, or those `screen` has opened or changed, and
@@ -350,54 +358,58 @@ impl Documents {
     /// saved, or marks it as conflicting if it has unsaved changes.
     pub fn reload_changed(&mut self) {
         let folder = self.folder.clone();
-        let mut messages = Vec::new();
         for document in &mut self.documents {
-            let file = folder.join(&document.path);
-            let disk = fs::read_to_string(&file).ok();
-            if disk == document.disk {
-                continue;
-            }
-            let path = &document.path;
-            if document.is_dirty() {
-                if !document.conflict {
-                    document.conflict = true;
-                    messages.push((
-                        Level::Warning,
-                        format!(
-                            "{path} changed on disk, but has unsaved changes here: choose \
-                             whether to keep them or read it again"
-                        ),
-                    ));
-                }
-                continue;
-            }
-            match read(&file) {
-                Ok((value, disk)) => {
-                    document.value = value.clone();
-                    document.saved = value;
-                    document.disk = disk;
-                    messages.push((
-                        Level::Info,
-                        format!("Read {path} again: it changed on disk."),
-                    ));
-                }
-                Err(err) => {
-                    messages.push((Level::Warning, format!("Couldn't read {path} again: {err}")))
-                }
-            }
+            let said = look(&folder, document).unwrap_or_else(|err| {
+                let path = &document.path;
+                Some((Level::Warning, format!("Couldn't read {path} again: {err}")))
+            });
+            self.messages.extend(said);
         }
-        self.messages.extend(messages);
     }
 }
 
-/// Writes `document` to its file in `folder`, as saved.
+/// Looks at `document`'s file in `folder`: if it has changed since it was last read or saved,
+/// reads it again, or marks the document as conflicting if it has unsaved changes. Returns what
+/// to tell Output, if anything, or why the file couldn't be read again.
+fn look(folder: &Path, document: &mut PluginDocument) -> Result<Option<(Level, String)>, String> {
+    let file = folder.join(&document.path);
+    let disk = fs::read_to_string(&file).ok();
+    if disk == document.disk {
+        return Ok(None);
+    }
+    let path = &document.path;
+    if document.is_dirty() {
+        if document.conflict {
+            return Ok(None);
+        }
+        document.conflict = true;
+        return Ok(Some((
+            Level::Warning,
+            format!(
+                "{path} changed on disk, but has unsaved changes here: choose whether to keep \
+                 them or read it again"
+            ),
+        )));
+    }
+    let (value, disk) = read(&file)?;
+    document.value = value.clone();
+    document.saved = value;
+    document.disk = disk;
+    Ok(Some((
+        Level::Info,
+        format!("Read {path} again: it changed on disk."),
+    )))
+}
+
+/// Writes `document` to its file in `folder`, as saved: the whole of it to a new file that then
+/// takes the old one's place, so a save that stops partway leaves the file as it was.
 fn write(folder: &Path, document: &mut PluginDocument) -> Result<(), String> {
     let text = document.value.to_luau()?;
     let file = folder.join(&document.path);
     if let Some(parent) = file.parent() {
         fs::create_dir_all(parent).map_err(|err| err.to_string())?;
     }
-    fs::write(&file, &text).map_err(|err| err.to_string())?;
+    write_replacing(&file, text.as_bytes()).map_err(|err| err.to_string())?;
     document.saved = document.value.clone();
     document.disk = Some(text);
     document.conflict = false;
