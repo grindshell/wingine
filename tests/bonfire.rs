@@ -57,7 +57,7 @@ fn the_luau_tests_pass() {
         ..Default::default()
     };
     let report = testing::run(GAME, &options, |_| {}).expect("the tests run");
-    assert!(report.outcomes.len() >= 4, "{report}");
+    assert!(report.outcomes.len() >= 5, "{report}");
     assert!(report.passed(), "{report}");
 }
 

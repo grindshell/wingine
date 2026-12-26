@@ -74,6 +74,8 @@
 //! - A [`Rect`] is a table `{ x, y, width, height }`.
 //! - [`PlaySettings`] are a table with any of `volume`, `speed`, `pan`, `looping` (a boolean) and
 //!   `fade_in` (seconds); the rest, or all of them for `nil`, keep their defaults.
+//!   [`StreamSettings`] are one with any of `channels` (1 or 2), `volume`, `fade_in` and `music`
+//!   (a boolean).
 //! - A [`Font`] is userdata with the methods `font:scaled(scale)` (a TrueType or OpenType font
 //!   rasterized at the new size, so it stays sharp), `font:measure(text)` (its width and height),
 //!   `font:line_height()`, `font:wrap(text, max_width)`, the lines text breaks into to fit a
@@ -320,7 +322,7 @@ use mlua::{
 
 use crate::{
     Error, Fullscreen, Result,
-    audio::{PlaySettings, Sound},
+    audio::{PlaySettings, Sound, StreamSettings},
     folders::{Commit, Entry, EntryKind, Folder, Repository},
     graphics::{
         Animation, Blend, Camera3d, Color, Fog, Font, Highlights, Light, Lighting, Mesh, Model,
@@ -1146,6 +1148,39 @@ impl FromLua for PlaySettings {
         match settings.problem() {
             Some(message) => Err(conversion_error(&value, "PlaySettings", message)),
             None => Ok(settings),
+        }
+    }
+}
+
+impl FromLua for StreamSettings {
+    fn from_lua(value: mlua::Value, _: &mlua::Lua) -> mlua::Result<Self> {
+        let defaults = Self::default();
+        match &value {
+            mlua::Value::Nil => Ok(defaults),
+            mlua::Value::Table(table) => Ok(Self {
+                channels: match table.get::<Option<f64>>("channels")? {
+                    None => defaults.channels,
+                    Some(1.0) => 1,
+                    Some(2.0) => 2,
+                    Some(channels) => {
+                        let message = format!("a stream has 1 channel or 2, not {channels}");
+                        return Err(conversion_error(&value, "StreamSettings", message));
+                    }
+                },
+                volume: table
+                    .get::<Option<f32>>("volume")?
+                    .unwrap_or(defaults.volume),
+                fade_in: table
+                    .get::<Option<f32>>("fade_in")?
+                    .unwrap_or(defaults.fade_in),
+                music: table
+                    .get::<Option<bool>>("music")?
+                    .unwrap_or(defaults.music),
+            }),
+            _ => {
+                let message = "expected a table { channels, volume, fade_in, music }".into();
+                Err(conversion_error(&value, "StreamSettings", message))
+            }
         }
     }
 }
@@ -3774,6 +3809,30 @@ mod tests {
             "{ fade_in = 'slowly' }",
         ] {
             assert!(convert::<PlaySettings>(invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn stream_settings_default_what_they_leave_out() {
+        assert_eq!(
+            convert::<StreamSettings>("nil").unwrap(),
+            StreamSettings::default()
+        );
+        assert_eq!(
+            convert::<StreamSettings>("{ channels = 2, music = true }").unwrap(),
+            StreamSettings {
+                channels: 2,
+                music: true,
+                ..Default::default()
+            }
+        );
+        for invalid in [
+            "1",
+            "{ channels = 1.5 }",
+            "{ channels = 3 }",
+            "{ volume = 'loud' }",
+        ] {
+            assert!(convert::<StreamSettings>(invalid).is_err(), "{invalid}");
         }
     }
 }

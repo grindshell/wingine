@@ -176,6 +176,20 @@ export type SongSettings = {
     beat: number?,
 }
 
+--- How `audio.play_stream` plays a stream.
+export type StreamSettings = {
+    --- Samples for each moment: 1, heard from both speakers alike, or 2, one for the left then one
+    --- for the right. By default, 1.
+    channels: number?,
+    --- Linear volume: 1 is as pushed. By default, 1.
+    volume: number?,
+    --- Seconds it fades in over from silence. By default, 0: at once.
+    fade_in: number?,
+    --- Whether it's music, so `audio.set_music_volume` sets its volume, rather than a sound effect.
+    --- By default, false.
+    music: boolean?,
+}
+
 --- When a change to a song playing happens: at once, at the start of the next beat or bar, or
 --- when the section playing ends, in place of what would follow it.
 export type SongTime = "now" | "beat" | "bar" | "section"
@@ -1356,6 +1370,36 @@ declare extern type Performance with
     function wait_for(self, event: string): SongEvent?
 end
 
+--- A sound the game works out as it plays, from `audio.play_stream`: it plays the samples pushed
+--- to it, and silence whenever it has none. Once it's over, changing it does nothing. Its methods
+--- work where `audio`'s do.
+declare extern type Stream with
+    --- Queues the samples in a buffer, 32-bit floats from -1 to 1, to play after those pushed
+    --- before with no gap: all of them, or the first `count` for each channel. They're copied, so
+    --- the buffer can be filled again at once.
+    function push(self, samples: buffer, count: number?): ()
+    --- Returns how many seconds of what was pushed are still to play: 0 once it's over.
+    function queued(self): number
+    --- Returns how many seconds of what was pushed have played, leaving out any silence for want of
+    --- samples.
+    function played(self): number
+    --- Says nothing more will be pushed, so it's over once it has played what was.
+    function finish(self): ()
+    --- Changes the stream's volume over `fade` seconds.
+    function set_volume(self, volume: number, fade: number?): ()
+    --- Pauses the stream, fading it out over `fade` seconds, until it's resumed.
+    function pause(self, fade: number?): ()
+    --- Resumes the stream where it paused, fading it in over `fade` seconds.
+    function resume(self, fade: number?): ()
+    --- Stops the stream, fading it out over `fade` seconds, whatever is queued. It's over at once.
+    function stop(self, fade: number?): ()
+    --- Returns whether the stream isn't over: neither stopped, nor finished and through what was
+    --- pushed. A paused one is still playing, and so is one with nothing to play yet.
+    function is_playing(self): boolean
+    --- Returns whether the stream is paused.
+    function is_paused(self): boolean
+end
+
 --- Kinds of tile, for building maps with `tilemap.new`.
 declare extern type Tileset with
     --- Adds a kind of tile and returns its ID, for `map:set`. IDs count from 0.
@@ -2095,8 +2139,8 @@ export type InputApi = {
     button_strength: (button: GamepadButton, gamepad: number?) -> number,
 }
 
---- Sound effects and music, from WAV or OGG Vorbis files, and songs of Wingine's own instruments.
---- Volumes are linear: 1 is as recorded.
+--- Sound effects and music, from WAV or OGG Vorbis files, songs of Wingine's own instruments, and
+--- streams of samples the game works out as it plays. Volumes are linear: 1 is as recorded.
 export type AudioApi = {
     --- Loads the sound effect at `path`, decoding all of it into memory.
     load: (path: string) -> Sound,
@@ -2128,6 +2172,13 @@ export type AudioApi = {
     songs_playing: () -> number,
     --- Stops every song, fading them out over `fade` seconds.
     stop_songs: (fade: number?) -> (),
+    --- Starts a stream, which plays the samples the game pushes to it, `rate` of them a second for
+    --- each of its channels.
+    play_stream: (rate: number, settings: StreamSettings?) -> Stream,
+    --- Returns how many streams are playing, paused ones too.
+    streams_playing: () -> number,
+    --- Stops every stream, fading them out over `fade` seconds.
+    stop_streams: (fade: number?) -> (),
     --- Sets the volume of everything: sound effects and music.
     set_volume: (volume: number) -> (),
     --- Sets the volume of sound effects.

@@ -18,7 +18,7 @@ that requires it. Pages are named for the module's tables, and functions for the
 | [Built-ins](globals.md) | The game's `update`, `gui`, `draw`, `close_requested` and `reloading`, tasks (`spawn`, `wait`, `wait_until`), `print`, `require`, `approach` and `arguments` |
 | [`graphics`](graphics.md) | Drawing, the camera, blend modes, sprite sheets, sprites, animations, particles, fonts and text, frame stats, and 3D views of meshes, models, billboards, text and particles, lit by a sun and by lights at places, which can cast shadows, glowing, and fading into fog under a sky, with picking by boxes |
 | [`input`](input.md) | The keyboard, mouse and gamepads, and actions bound to keys and buttons |
-| [`audio`](audio.md) | Sound effects, music, songs of the engine's own instruments played live, and volume |
+| [`audio`](audio.md) | Sound effects, music, songs of the engine's own instruments played live, streams of samples the game works out as it plays, and volume |
 | [`tilemap`](tilemap.md) | Tilesets and maps of tiles in layers |
 | [`grid`](grid.md) | Characters that walk from tile to tile |
 | [`physics`](physics.md) | Scene nodes and tile maps made solid, bodies that fall, roll and stack, and characters that walk among them, in 2D and in 3D views, up steps and slopes, pushing what they bump into; in both, rays, overlaps and sensors that tell where things are |
@@ -83,8 +83,8 @@ time raises an error saying when it works.
 - **The keyboard, mouse, gamepads and sound** work while the game loads (the top level of
   `main.luau` and the modules it requires), in `update` and the tasks it resumes, and in `gui`:
   everything in `input`, everything in `audio` but `audio.load`, `audio.make` and
-  `audio.load_song`, and the methods of the [voices](audio.md#voice) and
-  [performances](audio.md#performance) it plays. So do
+  `audio.load_song`, and the methods of the [voices](audio.md#voice),
+  [performances](audio.md#performance) and [streams](audio.md#stream) it plays. So do
   `graphics.load_sprite_sheet`, `graphics.load_font`, `graphics.load_model`, the functions that
   make meshes
   (`graphics.new_cube`, `new_cuboid`, `new_plane`, `new_sphere` and `new_mesh`), `scene.load`,
@@ -100,7 +100,7 @@ time raises an error saying when it works.
   `graphics.hit_box`, `graphics.unload`, `audio.load`, `audio.make`, `audio.load_song`,
   `tilemap`, `grid`, `physics`, `save`, the rest of `files`, `ui.menu`, `window.reloaded`, and the
   methods of every object, scene nodes, folders,
-  physics worlds, menus and songs included, but `menu:update`, voices' and performances'.
+  physics worlds, menus and songs included, but `menu:update`, voices', performances' and streams'.
 
 ## Values
 
@@ -181,6 +181,12 @@ three numbers, and with `look`, `streak`, `lit`, `glow` and `bounce`. See
 
 How [`audio.play`](audio.md#audioplay) plays a sound: a table with any of `volume`, `speed`,
 `pan`, `looping` and `fade_in`. See [`audio.play`](audio.md#audioplay).
+
+### `StreamSettings`
+
+How [`audio.play_stream`](audio.md#audioplay_stream) plays a stream: a table with any of
+`channels`, `volume`, `fade_in` and `music`. See
+[`audio.play_stream`](audio.md#audioplay_stream).
 
 ### `FontSettings`
 

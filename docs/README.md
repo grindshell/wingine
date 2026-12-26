@@ -4,9 +4,9 @@ Wingine is a 2D game engine for desktops (Windows, macOS and Linux) and the web.
 You write a game as a folder of [Luau](https://luau.org) scripts and assets, and the `wingine`
 executable runs it. The engine draws sprites, tilemaps, text and particles with the GPU, with 3D
 views among them, lays levels and screens out in scenes, makes them solid with physics, plays
-sound effects, music and songs of its own instruments, reads the keyboard, mouse and gamepads,
-shows interfaces, keeps saves between runs, and runs your scripts once a frame or at a fixed rate.
-The [README](../README.md#features) lists its features.
+sound effects, music, songs of its own instruments and streams of samples worked out as it plays,
+reads the keyboard, mouse and gamepads, shows interfaces, keeps saves between runs, and runs your
+scripts once a frame or at a fixed rate. The [README](../README.md#features) lists its features.
 
 Luau is a fast, sandboxed language derived from Lua 5.1, with type annotations, compound
 assignment (`x += 1`), `continue` and a few other additions. If you know Lua, you know most of it;
@@ -78,7 +78,7 @@ The repository's examples are complete games, and the best place to see how the 
 | [`examples/cellar`](../examples/cellar) | A 2.5D cellar in a 3D view of models and billboards on a tiled floor, lit by candles that glow and cast shadows, or keep to a box, with props named under the mouse |
 | [`examples/course`](../examples/course) | A course in a 3D view of models: fixed bodies shaped by their triangles, crates that fall and tumble, a character that walks up stairs and slopes, jumps and pushes crates, and fog fading into a sky |
 | [`examples/quarry`](../examples/quarry) | A level seen from the side in a 2D physics world: a tile map solid where its tiles are, crates that fall and stack, a boulder that rolls and a lift that carries what's on it |
-| [`examples/bonfire`](../examples/bonfire) | A night of particles nodes and blend modes, with fireworks |
+| [`examples/bonfire`](../examples/bonfire) | A night of particles nodes and blend modes, with fireworks, and a fire whose crackling is a stream worked out as it burns |
 | [`examples/lettering`](../examples/lettering) | The built-in font, a bitmap font and a TrueType font, in a scene's text nodes |
 | [`examples/bandstand`](../examples/bandstand) | A rhythm game played to a song played live, which the game changes as it plays and whose beats and markers it hears |
 | [`examples/native-particles`](../examples/native-particles/src/lib.rs) | A small native library: functions, a class and hooks |

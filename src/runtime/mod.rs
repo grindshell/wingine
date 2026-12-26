@@ -504,6 +504,25 @@
 //!     `performance:wait_for(event)` waits in a task for the next such event and returns it, or
 //!     nil if the song is over first. Both are Luau, over `events`.
 //!   - `performance:song()` returns the song.
+//! - `audio.play_stream(rate, settings)` starts a stream of samples the game works out as it
+//!   plays, `rate` a second for each of its channels, and returns its `Stream`. Its settings are a
+//!   table of `channels` (1, or 2, left then right), `volume` (1), `fade_in` (0 seconds) and
+//!   `music` (false), whether it's music rather than a sound effect for volumes. A rate that isn't
+//!   a whole number from 1 to 192,000, other channels, or a setting that isn't a number are errors.
+//! - `audio.streams_playing()` and `audio.stop_streams(fade)`, as for songs.
+//! - A stream's methods work where `audio`'s do. Once it's over, changing it does nothing.
+//!   - `stream:push(samples, count)` queues the samples in a `buffer`, as `audio.make` takes them,
+//!     to play after those pushed before with no gap, or the first `count` for each channel. The
+//!     buffer is copied, so it can be filled again at once. A sample that isn't a number, or a
+//!     buffer that isn't whole samples for each channel or hasn't `count`, is an error.
+//!   - `stream:queued()` returns how many seconds of what was pushed are still to play, and
+//!     `stream:played()` how many have. With nothing queued a stream is silent, until it's pushed
+//!     more. Both are as of now, not the last update, but without a device or a window, when they
+//!     move with the game's time.
+//!   - `stream:finish()` says nothing more will be pushed, so it's over once it has played what
+//!     was. `stream:set_volume(volume, fade)`, `stream:pause(fade)`, `stream:resume(fade)`,
+//!     `stream:stop(fade)`, `stream:is_playing()` and `stream:is_paused()` are as a voice's. A
+//!     stream nothing holds any more finishes, or stops if it's paused.
 //! - `audio.set_volume(volume)`, `audio.set_sound_volume(volume)` and
 //!   `audio.set_music_volume(volume)` set the volume of everything, of sound effects and of
 //!   music, where 1 is as recorded. A volume that isn't a number is an error.

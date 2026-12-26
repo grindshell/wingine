@@ -1,13 +1,13 @@
-//! The `audio` table, for sound effects, music and songs, the voices `audio.play` gives, and the
-//! performances `audio.play_song` gives.
+//! The `audio` table, for sound effects, music, songs and streams, the voices `audio.play` gives,
+//! the performances `audio.play_song` gives, and the streams `audio.play_stream` gives.
 
-use std::path::Path;
+use std::{io::Read, path::Path};
 
 use mlua::{Function, Lua, Table, UserDataFields, UserDataMethods, UserDataRef};
 
 use super::Lent;
 use crate::{
-    audio::{Audio, PlaySettings, Sound, Voice, setting_problem},
+    audio::{Audio, PlaySettings, Sound, Stream, StreamSettings, Voice, setting_problem},
     music::{At, Performance, PlayingSong, Song, SongEvent, SongSettings},
 };
 
@@ -78,6 +78,7 @@ pub(super) fn module(
         volume_setter(lua, lent, Audio::set_music_volume)?,
     )?;
     add_songs(lua, &audio, lent, folder, spawn)?;
+    add_streams(lua, &audio, lent)?;
     audio.set_readonly(true);
     Ok(audio)
 }
@@ -91,31 +92,32 @@ fn make(bytes: &[u8], rate: f64, channels: f64) -> Result<Sound, String> {
             bytes.len()
         ));
     }
-    // A rate or a number of channels that isn't whole, or is past what a sound has, is none it
-    // has: 0 is refused for both.
-    let whole = |number: f64| {
-        if number.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&number) {
-            number as u32
-        } else {
-            0
-        }
-    };
-    if whole(rate) == 0 {
-        return Err(format!(
+    let rate = whole(rate).ok_or_else(|| {
+        format!(
             "a sound's rate must be a whole number from 1 to {}, not {rate}",
             Sound::MAX_RATE
-        ));
-    }
-    if whole(channels) == 0 {
-        return Err(format!("a sound has 1 channel or 2, not {channels}"));
-    }
-    let samples: Vec<f32> = bytes
+        )
+    })?;
+    let channels =
+        whole(channels).ok_or_else(|| format!("a sound has 1 channel or 2, not {channels}"))?;
+    Sound::from_samples(&samples(bytes), rate, channels).map_err(|err| err.to_string())
+}
+
+/// `number`, if it's whole and above 0, as a rate and a number of channels are.
+fn whole(number: f64) -> Option<u32> {
+    (number.fract() == 0.0 && (1.0..=f64::from(u32::MAX)).contains(&number))
+        .then_some(number as u32)
+}
+
+/// The samples in a buffer's `bytes`, each a 32-bit float as `buffer.writef32` writes one. Any
+/// bytes left over are none.
+fn samples(bytes: &[u8]) -> Vec<f32> {
+    bytes
         .as_chunks::<4>()
         .0
         .iter()
         .map(|&bytes| f32::from_le_bytes(bytes))
-        .collect();
-    Sound::from_samples(&samples, whole(rate), whole(channels)).map_err(|err| err.to_string())
+        .collect()
 }
 
 /// A function setting a volume with `set`, which fails for a volume that isn't a number.
@@ -561,4 +563,150 @@ fn event_table(lua: &Lua, song: &Song, event: SongEvent) -> mlua::Result<Table> 
         SongEvent::End => table.set("kind", "end")?,
     }
     Ok(table)
+}
+
+/// Adds the functions for streams to `audio`.
+fn add_streams(lua: &Lua, audio: &Table, lent: &Lent) -> mlua::Result<()> {
+    audio.set("play_stream", {
+        let lent = lent.clone();
+        lua.create_function(move |_, (rate, settings): (f64, StreamSettings)| {
+            let rate = whole(rate).ok_or_else(|| {
+                mlua::Error::runtime(format!(
+                    "a stream's rate must be a whole number from 1 to {}, not {rate}",
+                    Sound::MAX_RATE
+                ))
+            })?;
+            let stream = lent
+                .context(|ctx| ctx.audio().play_stream(rate, settings))?
+                .map_err(mlua::Error::external)?;
+            Ok(ScriptStream {
+                stream,
+                lent: lent.clone(),
+            })
+        })?
+    })?;
+    audio.set("streams_playing", {
+        let lent = lent.clone();
+        lua.create_function(move |_, ()| lent.context(|ctx| ctx.audio().streams_playing()))?
+    })?;
+    audio.set("stop_streams", fader(lua, lent, Audio::stop_streams)?)?;
+    Ok(())
+}
+
+/// A stream playing, as scripts hold it, with the context that's lent whenever `audio` works, so
+/// that a stream does then too. Its methods are in the [module docs](super).
+struct ScriptStream {
+    stream: Stream,
+    lent: Lent,
+}
+
+impl ScriptStream {
+    /// Queues the first `count` samples of `buffer` for each of the stream's channels, or without
+    /// it, all of them.
+    fn push(&mut self, buffer: &mlua::Buffer, count: Option<f64>) -> mlua::Result<()> {
+        // Bytes for each moment.
+        let frame = 4 * self.stream.channels() as usize;
+        let len = match count {
+            None if buffer.len().is_multiple_of(frame) => buffer.len(),
+            None => {
+                return Err(mlua::Error::runtime(format!(
+                    "a stream's samples are 4 bytes for each of its {}, which a buffer of {} isn't",
+                    channels(self.stream.channels()),
+                    buffer.len()
+                )));
+            }
+            Some(count) if count.fract() == 0.0 && count >= 0.0 => {
+                // Past what a buffer holds, it saturates, so it's refused as any too large is.
+                let len = (count as usize).saturating_mul(frame);
+                if len > buffer.len() {
+                    return Err(mlua::Error::runtime(format!(
+                        "a buffer of {} bytes holds {} samples for each of {}, not {count}",
+                        buffer.len(),
+                        buffer.len() / frame,
+                        channels(self.stream.channels()),
+                    )));
+                }
+                len
+            }
+            Some(count) => {
+                return Err(mlua::Error::runtime(format!(
+                    "how many samples to push must be a whole number from 0, not {count}"
+                )));
+            }
+        };
+        let mut bytes = vec![0; len];
+        buffer
+            .clone()
+            .cursor()
+            .read_exact(&mut bytes)
+            .map_err(mlua::Error::external)?;
+        self.stream
+            .push(&samples(&bytes))
+            .map_err(mlua::Error::external)
+    }
+}
+
+/// How many channels, in words.
+fn channels(count: u32) -> &'static str {
+    if count == 1 {
+        "1 channel"
+    } else {
+        "2 channels"
+    }
+}
+
+impl mlua::UserData for ScriptStream {
+    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_method_mut(
+            "push",
+            |_, this, (samples, count): (mlua::Buffer, Option<f64>)| {
+                this.lent.context(|_| ())?;
+                this.push(&samples, count)
+            },
+        );
+        methods.add_method_mut("finish", |_, this, ()| {
+            this.lent.context(|_| ())?;
+            this.stream.finish();
+            Ok(())
+        });
+        methods.add_method("queued", |_, this, ()| {
+            this.lent.context(|_| this.stream.queued())
+        });
+        methods.add_method("played", |_, this, ()| {
+            this.lent.context(|_| this.stream.played())
+        });
+        methods.add_method_mut(
+            "set_volume",
+            |_, this, (volume, fade): (f32, Option<f32>)| {
+                if let Some(problem) = setting_problem("volume", volume) {
+                    return Err(mlua::Error::runtime(problem));
+                }
+                this.lent.context(|_| ())?;
+                this.stream.set_volume(volume, fade.unwrap_or(0.0));
+                Ok(())
+            },
+        );
+        add_stream_fade(methods, "pause", Stream::pause);
+        add_stream_fade(methods, "resume", Stream::resume);
+        add_stream_fade(methods, "stop", Stream::stop);
+        methods.add_method("is_playing", |_, this, ()| {
+            this.lent.context(|_| this.stream.is_playing())
+        });
+        methods.add_method("is_paused", |_, this, ()| {
+            this.lent.context(|_| this.stream.is_paused())
+        });
+    }
+}
+
+/// Adds the method `name`, doing `act` to the stream over a fade of seconds it takes.
+fn add_stream_fade<M: UserDataMethods<ScriptStream>>(
+    methods: &mut M,
+    name: &'static str,
+    act: fn(&mut Stream, f32),
+) {
+    methods.add_method_mut(name, move |_, this, fade: Option<f32>| {
+        this.lent.context(|_| ())?;
+        act(&mut this.stream, fade.unwrap_or(0.0));
+        Ok(())
+    });
 }

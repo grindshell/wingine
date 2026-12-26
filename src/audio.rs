@@ -14,8 +14,12 @@
 //! tracks in and out, and hears its beats, sections, markers and notes as they pass.
 //!
 //! Files can be WAV or OGG Vorbis, and a sound can be made of samples instead
-//! ([`Sound::from_samples`]), for games that work their sounds out. Volumes are linear: 1 plays a sound as recorded, 0.5 at half
-//! the amplitude, and 0 is silent.
+//! ([`Sound::from_samples`]), for games that work their sounds out. One that never ends, or that
+//! changes with the game as it plays, such as music arranged as a fight goes, a voice or an
+//! engine's note, is a [`Stream`] ([`Audio::play_stream`]), which the game pushes samples to a
+//! little ahead of their being heard.
+//!
+//! Volumes are linear: 1 plays a sound as recorded, 0.5 at half the amplitude, and 0 is silent.
 //!
 //! Without a sound device, and always when running headless, audio is silent. The mixer still
 //! runs, in step with game time, so sounds start, play and finish as they would otherwise; only
@@ -24,7 +28,7 @@
 //! On the web, where kira can't stream, music is decoded into memory when it starts, as a sound
 //! effect is, and sounds are read from the page's [files](crate::files).
 
-use std::{fmt, path::Path, time::Duration};
+use std::{fmt, path::Path, sync::Arc, time::Duration};
 
 #[cfg(not(target_arch = "wasm32"))]
 use kira::sound::{
@@ -48,6 +52,11 @@ use crate::{
     Error, Result,
     music::{Performance, PlayingSong, Song, SongSettings},
 };
+
+pub(crate) mod fader;
+mod stream;
+
+pub use stream::{Stream, StreamSettings};
 
 /// Music playing.
 #[cfg(not(target_arch = "wasm32"))]
@@ -76,6 +85,8 @@ pub struct Audio {
     /// their performances.
     songs: Vec<PlayingSong>,
     next_performance: u64,
+    /// The streams the mixer has, in the order they started.
+    streams: Vec<Arc<stream::Feed>>,
 }
 
 /// A sound effect playing, as [`Audio::play`] started it, by which the game changes, pauses or
@@ -206,6 +217,7 @@ impl Audio {
             music: None,
             songs: Vec::new(),
             next_performance: 0,
+            streams: Vec::new(),
         }
     }
 
@@ -444,6 +456,43 @@ impl Audio {
         }
     }
 
+    /// Starts a stream, which plays what the game [pushes](Stream::push) to it from then on:
+    /// `rate` samples a second for each of its channels, as `settings` say. Its volume is under
+    /// that of sound effects, or of music if it's [music](StreamSettings::music). Streams play
+    /// alongside everything else, and one another.
+    ///
+    /// Fails if `rate` isn't from 1 to [`Sound::MAX_RATE`], if it has other than 1 channel or 2,
+    /// if a setting isn't a number, or if too many sounds are playing at once.
+    pub fn play_stream(&mut self, rate: u32, settings: StreamSettings) -> Result<Stream> {
+        let (stream, feed, live) = Stream::start(rate, &settings)?;
+        let track = if settings.music {
+            &mut self.music_track
+        } else {
+            &mut self.sound_track
+        };
+        track
+            .play(live)
+            .map_err(|err| Error::PlayAudio(err.to_string()))?;
+        self.streams.push(feed);
+        Ok(stream)
+    }
+
+    /// How many streams are playing: started, and neither stopped nor finished and through what
+    /// was pushed. Paused ones count, and so do those with nothing to play yet.
+    pub fn streams_playing(&self) -> usize {
+        self.streams
+            .iter()
+            .filter(|stream| stream.is_playing())
+            .count()
+    }
+
+    /// Stops every stream, fading them out over `fade` seconds.
+    pub fn stop_streams(&mut self, fade: f32) {
+        for stream in &self.streams {
+            stream.stop(fade);
+        }
+    }
+
     /// Sets the volume of everything. A volume that isn't a number changes nothing, and logs a
     /// warning, as for a voice.
     pub fn set_volume(&mut self, volume: f32) {
@@ -468,21 +517,23 @@ impl Audio {
         }
     }
 
-    /// Stops every sound effect, the music and every song at once, and sets every volume back to
-    /// 1, as for a game starting again in the same window.
+    /// Stops every sound effect, the music and every song and stream at once, and sets every
+    /// volume back to 1, as for a game starting again in the same window.
     pub(crate) fn reset(&mut self) {
         self.stop_sounds(0.0);
         self.stop_music(0.0);
         self.stop_songs(0.0);
         self.songs.clear();
+        self.stop_streams(0.0);
         self.set_volume(1.0);
         self.set_sound_volume(1.0);
         self.set_music_volume(1.0);
     }
 
     /// Called once an update: renders `dt` seconds of silent output, forgets sound effects that
-    /// have finished, and takes in what happened in each song, forgetting songs that are over. A
-    /// sound device renders on its own thread instead.
+    /// have finished, takes in what happened in each song, forgetting songs that are over, and
+    /// lets go of what each stream has played, and of streams that are over. A sound device
+    /// renders on its own thread instead.
     pub(crate) fn advance(&mut self, dt: f32) {
         if let Output::Silent {
             manager,
@@ -502,6 +553,7 @@ impl Audio {
             song.hear();
         }
         self.songs.retain(|song| !song.is_over());
+        self.streams.retain(|stream| stream.advance());
     }
 }
 
@@ -574,53 +626,22 @@ impl Sound {
     /// one for each channel, if one isn't a number, which would fill the mix with NaNs, if `rate`
     /// isn't from 1 to [`Sound::MAX_RATE`], or if `channels` isn't 1 or 2.
     pub fn from_samples(samples: &[f32], rate: u32, channels: u32) -> Result<Self> {
-        let problem = if !(1..=Self::MAX_RATE).contains(&rate) {
-            Some(format!(
-                "its rate must be from 1 to {}, not {rate}",
-                Self::MAX_RATE
-            ))
-        } else if !(1..=2).contains(&channels) {
-            Some(format!("it has 1 channel or 2, not {channels}"))
-        } else if samples.is_empty() {
-            Some("it has no samples".to_owned())
-        } else if !samples.len().is_multiple_of(channels as usize) {
-            Some(format!(
-                "its {} samples aren't one for each of 2 channels",
-                samples.len()
-            ))
-        } else {
-            samples
-                .iter()
-                .position(|sample| !sample.is_finite())
-                .map(|at| format!("sample {at} must be a number, not {}", samples[at]))
-        };
+        let problem = format_problem(rate, channels)
+            .or_else(|| samples.is_empty().then(|| "it has no samples".to_owned()));
         if let Some(problem) = problem {
             return Err(Error::Sound(problem));
         }
-        let frames = if channels == 1 {
-            samples
-                .iter()
-                .map(|&sample| Frame::from_mono(sample))
-                .collect()
-        } else {
-            samples
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|&[left, right]| Frame::new(left, right))
-                .collect()
-        };
         Ok(Self {
             data: StaticSoundData {
                 sample_rate: rate,
-                frames,
+                frames: frames(samples, channels).map_err(Error::Sound)?,
                 settings: StaticSoundSettings::default(),
                 slice: None,
             },
         })
     }
 
-    /// The most samples a second a made sound can have.
+    /// The most samples a second a made sound or a stream can have.
     pub const MAX_RATE: u32 = 192_000;
 
     /// How long the sound lasts at its normal speed, in seconds.
@@ -635,6 +656,47 @@ impl fmt::Debug for Sound {
             .field("duration", &self.duration())
             .finish_non_exhaustive()
     }
+}
+
+/// What's wrong with a sound of `rate` samples a second for each of its `channels`, if anything.
+fn format_problem(rate: u32, channels: u32) -> Option<String> {
+    if !(1..=Sound::MAX_RATE).contains(&rate) {
+        Some(format!(
+            "its rate must be from 1 to {}, not {rate}",
+            Sound::MAX_RATE
+        ))
+    } else if !(1..=2).contains(&channels) {
+        Some(format!("it has 1 channel or 2, not {channels}"))
+    } else {
+        None
+    }
+}
+
+/// `samples` as the mixer takes them, a frame for each moment, from 1 channel or 2; or what's
+/// wrong with them: there isn't one for each channel, or one isn't a number.
+fn frames<F: FromIterator<Frame>>(samples: &[f32], channels: u32) -> Result<F, String> {
+    if !samples.len().is_multiple_of(channels as usize) {
+        return Err(format!(
+            "its {} samples aren't one for each of 2 channels",
+            samples.len()
+        ));
+    }
+    if let Some(at) = samples.iter().position(|sample| !sample.is_finite()) {
+        return Err(format!("sample {at} must be a number, not {}", samples[at]));
+    }
+    Ok(if channels == 1 {
+        samples
+            .iter()
+            .map(|&sample| Frame::from_mono(sample))
+            .collect()
+    } else {
+        samples
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&[left, right]| Frame::new(left, right))
+            .collect()
+    })
 }
 
 fn is_playing(state: PlaybackState) -> bool {
@@ -908,12 +970,73 @@ mod tests {
         audio.set_volume(0.0);
         audio.play_music(format!("{SOUNDS}music.ogg"), 0.0).unwrap();
         let performance = audio.play_song(&song(), SongSettings::default()).unwrap();
+        let mut stream = audio
+            .play_stream(48_000, StreamSettings::default())
+            .unwrap();
+        stream.push(&[0.5; 48_000]).unwrap();
         std::thread::sleep(Duration::from_millis(500));
         let position = audio.music.as_ref().unwrap().position();
         assert!(position > 0.2, "the device rendered {position}s of music");
         audio.advance(0.5);
         let beat = audio.song(performance).unwrap().position().beat;
         assert!(beat > 0.4, "the device rendered {beat} beats of the song");
+        let played = stream.played();
+        assert!(played > 0.2, "the device rendered {played}s of the stream");
+    }
+
+    #[test]
+    fn streams_play_what_theyre_pushed_in_game_time() {
+        let mut audio = Audio::silent();
+        let mut stream = audio
+            .play_stream(48_000, StreamSettings::default())
+            .unwrap();
+        run(&mut audio, 0.5);
+        assert_eq!(audio.streams_playing(), 1, "with nothing to play yet");
+        stream.push(&[0.25; 24_000]).unwrap();
+        assert_eq!(stream.queued(), 0.5);
+        run(&mut audio, 0.2);
+        // The mixer renders whole buffers, so it's up to one behind.
+        let buffer = BUFFER_FRAMES as f64 / f64::from(SILENT_SAMPLE_RATE);
+        let played = stream.played();
+        assert!((0.2 - buffer..=0.2 + 1e-6).contains(&played), "{played}");
+        assert!((stream.queued() + played - 0.5).abs() < 1e-9);
+
+        // Finished, it ends with what it was pushed, and the mixer lets it go.
+        stream.finish();
+        run(&mut audio, 0.2);
+        assert_eq!(audio.streams_playing(), 1);
+        run(&mut audio, 0.2);
+        assert_eq!(audio.streams_playing(), 0);
+        assert!(!stream.is_playing() && audio.streams.is_empty());
+        assert_eq!(stream.played(), 0.5);
+        assert_eq!(audio.sounds_playing(), 0, "a stream is no sound effect");
+    }
+
+    #[test]
+    fn every_stream_stops_at_once_and_on_a_reset() {
+        let mut audio = Audio::silent();
+        let music = StreamSettings {
+            music: true,
+            ..Default::default()
+        };
+        let mut hum = audio.play_stream(8000, StreamSettings::default()).unwrap();
+        let mut theme = audio.play_stream(8000, music).unwrap();
+        hum.push(&[0.5; 8000]).unwrap();
+        theme.pause(0.0);
+        assert!(theme.is_paused());
+        run(&mut audio, 0.1);
+        assert_eq!(audio.streams_playing(), 2, "paused ones count");
+        audio.stop_streams(0.05);
+        assert_eq!(audio.streams_playing(), 0);
+        assert!(!hum.is_playing() && !theme.is_playing() && !theme.is_paused());
+        run(&mut audio, 0.1);
+        assert!(audio.streams.is_empty(), "the mixer let them go");
+
+        let mut hum = audio.play_stream(8000, StreamSettings::default()).unwrap();
+        audio.reset();
+        hum.push(&[0.5]).unwrap();
+        assert!(!hum.is_playing() && hum.queued() == 0.0);
+        assert!(audio.play_stream(0, StreamSettings::default()).is_err());
     }
 
     const SONG: &str = r#"return {

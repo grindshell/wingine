@@ -2086,6 +2086,122 @@ fn voices_change_pause_and_stop_the_sounds_they_play() {
     }
 }
 
+#[test]
+fn streams_play_what_scripts_push_as_they_play() {
+    let folder = game(
+        "streams",
+        &[(
+            "main.luau",
+            "local wg = require('@wingine')
+            local RATE = 8000
+            samples = buffer.create(RATE * 4)
+            tone = wg.audio.play_stream(RATE, { volume = 0.5 })
+            feeding = true
+            -- Keeps a tenth of a second queued.
+            function update()
+                if feeding then
+                    tone:push(samples, math.max(math.ceil((0.1 - tone:queued()) * RATE), 0))
+                end
+            end",
+        )],
+    );
+    let mut simulation = simulation(&folder);
+    simulation.run_for(1.0);
+    let played: f64 = simulation.eval("tone:played()");
+    assert!((0.95..=1.05).contains(&played), "{played} s of 1 played");
+    let queued: f64 = simulation.eval("tone:queued()");
+    assert!((0.05..=0.1).contains(&queued), "{queued} s queued");
+    assert_eq!(simulation.context().audio().streams_playing(), 1);
+    assert_eq!(simulation.context().audio().sounds_playing(), 0);
+
+    // With nothing more pushed, it plays out what it has and waits.
+    simulation.exec("feeding = false");
+    simulation.run_for(0.5);
+    assert!(simulation.eval::<bool>("tone:queued() == 0 and tone:is_playing()"));
+    let played: f64 = simulation.eval("tone:played()");
+    assert!(played < 1.2, "silence isn't played: {played}");
+
+    simulation.exec("tone:push(samples) tone:pause(0.01)");
+    simulation.run_for(0.5);
+    assert!(simulation.eval::<bool>("tone:is_paused() and tone:queued() > 0.9"));
+    simulation.exec("tone:resume() tone:set_volume(1, 0.1) tone:finish()");
+    simulation.run_for(0.5);
+    assert!(simulation.eval::<bool>("tone:is_playing() and not tone:is_paused()"));
+    simulation.run_for(0.6);
+    assert!(simulation.eval::<bool>("not tone:is_playing() and tone:queued() == 0"));
+    assert_eq!(simulation.context().audio().streams_playing(), 0);
+    // Over, it stays over, whatever it's asked.
+    simulation.exec("tone:push(samples) tone:resume() tone:pause() tone:stop() tone:finish()");
+    assert!(simulation.eval::<bool>("not tone:is_playing() and not tone:is_paused()"));
+
+    simulation.exec(
+        "local wg = require('@wingine')
+        wide = wg.audio.play_stream(8000, { channels = 2, music = true, fade_in = 0.1 })
+        wide:push(samples)
+        half = wide:queued()
+        wg.audio.stop_sounds()
+        still = wg.audio.streams_playing()
+        wg.audio.stop_streams(0.1)",
+    );
+    assert_eq!(simulation.eval::<f64>("half"), 0.5, "two samples a moment");
+    assert_eq!(simulation.eval::<usize>("still"), 1);
+    assert!(simulation.eval::<bool>("not wide:is_playing()"));
+
+    for (code, problem) in [
+        ("play_stream(0)", "rate must be a whole number"),
+        ("play_stream(8000.5)", "rate must be a whole number"),
+        ("play_stream(1e6)", "rate must be from 1 to 192000"),
+        ("play_stream(8000, { channels = 3 })", "1 channel or 2"),
+        (
+            "play_stream(8000, { volume = 0/0 })",
+            "volume must be a number",
+        ),
+        ("play_stream(8000):push(buffer.create(6))", "4 bytes"),
+        (
+            "play_stream(8000, { channels = 2 }):push(buffer.create(12))",
+            "2 channels",
+        ),
+        (
+            "play_stream(8000):push(buffer.create(8), 3)",
+            "holds 2 samples",
+        ),
+        (
+            "play_stream(8000):push(buffer.create(8), 0.5)",
+            "whole number",
+        ),
+        (
+            "play_stream(8000):push(buffer.create(8), 1e300)",
+            "holds 2 samples",
+        ),
+        (
+            "play_stream(8000):push(buffer.fromstring(string.rep('\\255', 4)))",
+            "sample 0 must be a number",
+        ),
+        (
+            "play_stream(8000):set_volume(math.huge)",
+            "volume must be a number",
+        ),
+    ] {
+        let code = format!("local wg = require('@wingine') wg.audio.{code}");
+        let err = simulation.try_exec(&code).unwrap_err().to_string();
+        assert!(err.contains(problem), "{code}: {err}");
+    }
+}
+
+#[test]
+fn a_stream_nothing_holds_finishes() {
+    let folder = game("stream_dropped", &[("main.luau", "")]);
+    let mut simulation = simulation(&folder);
+    simulation.exec(
+        "local wg = require('@wingine')
+        wg.audio.play_stream(8000):push(buffer.create(8000))",
+    );
+    assert_eq!(simulation.context().audio().streams_playing(), 1);
+    simulation.exec("for _ = 1, 100 do buffer.create(1000000) end");
+    simulation.run_for(1.0);
+    assert_eq!(simulation.context().audio().streams_playing(), 0);
+}
+
 /// A song at 120 beats a minute, so a beat is half a second: a bar of `a`, then `b`, which loops.
 const SONG: &str = r#"return {
     format = 1,
@@ -12038,7 +12154,8 @@ mod reload {
                 "local wg = require('@wingine')
                 wg.input.bind('jump', { 'Space' })
                 wg.audio.play(wg.audio.load('sounds/blip.wav'))
-                wg.audio.play_music('sounds/blip.wav')",
+                wg.audio.play_music('sounds/blip.wav')
+                hum = wg.audio.play_stream(8000)",
             )],
         );
         let sounds = folder.join("sounds");
@@ -12048,6 +12165,7 @@ mod reload {
         let mut simulation = simulation(&folder);
         simulation.step();
         assert_eq!(simulation.context().audio().sounds_playing(), 1);
+        assert_eq!(simulation.context().audio().streams_playing(), 1);
         assert!(simulation.context().audio().music_playing());
 
         fs::write(
@@ -12059,6 +12177,7 @@ mod reload {
         simulation.step();
         assert_eq!(simulation.context().audio().sounds_playing(), 0);
         assert!(!simulation.context().audio().music_playing());
+        assert_eq!(simulation.context().audio().streams_playing(), 0);
         simulation.hold(Key::Space, 0.1);
         assert!(!simulation.eval::<bool>("jumping"), "the action is unbound");
     }

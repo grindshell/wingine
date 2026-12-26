@@ -10,6 +10,8 @@
 --   fireflies add their light to what's under them.
 -- - The fire lights the camp as brightly as it burns: its glow's tint follows how many flames
 --   are alive.
+-- - Its crackling, in `crackle.luau`, is a stream of samples worked out as it burns, and dies with
+--   it.
 -- - Fireworks are emitters the script makes with `graphics.new_particles`: a rocket's trail,
 --   moved as it climbs, which leaves its sparks behind, then a burst where it was sent, in each of
 --   the colors in turn.
@@ -19,6 +21,7 @@
 -- game's state is in the global table `bonfire`, where tests can see it.
 
 local wg = require("@wingine")
+local crackle = require("./crackle")
 
 wg.input.bind("fire", { "Space" })
 
@@ -74,6 +77,8 @@ bonfire.sparks = level:find("camp/sparks")
 bonfire.smoke = level:find("camp/smoke")
 bonfire.glow = level:find("camp/glow")
 bonfire.lit = true
+-- The fire's sound.
+bonfire.crackle = crackle
 -- Rockets in the air, and those whose sparks haven't all faded.
 bonfire.rockets = {} :: { Rocket }
 -- How many rockets have gone up, which picks the next one's color.
@@ -133,6 +138,7 @@ function update(dt: number)
     fly(dt)
     local burning = math.min(bonfire.flames:particle_count() / FULL_FIRE, 1)
     bonfire.glow:set_tint(wg.graphics.color(GLOW, burning))
+    crackle.update(burning)
 end
 
 function draw()

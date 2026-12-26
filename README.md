@@ -57,7 +57,7 @@ and games laid out in [scenes](docs/scenes.md). Scenes and scripts are edited in
   glyph at a time.
 - **Input** from the keyboard, mouse and gamepads, bound to named actions players can rebind.
 - **Audio** with [kira](https://github.com/tesselode/kira): sound effects to change, pause and
-  stop as they play, and music that crossfades.
+  stop as they play, music that crossfades, and streams of samples a game works out as it plays.
 - **Songs** of the engine's own instruments, sections of patterns of notes, baked to WAV or played
   live: faster, into another section at the next bar, with layers faded in as the game asks, and
   their beats, markers and notes heard by scripts to time what they do.
@@ -255,6 +255,9 @@ stars, smoke, flames, sparks and fireflies are a scene's particles nodes, a nigh
 the scene darkens it, and the fire's and the moon's glows are screened over that.
 
 ![Fireworks bursting over the camp, by the fire's glow and the moon's](docs/screenshots/bonfire.png)
+
+Its crackling is a [stream](docs/api/audio.md#streams), worked out in Luau as the fire burns, from
+[`crackle.luau`](examples/bonfire/crackle.luau).
 
 Space puts the fire out and lights it again, and a click in the sky sends up a firework.
 

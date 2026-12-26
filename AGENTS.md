@@ -272,12 +272,18 @@ references in their own right.
   (`Gui::hears_key`), since egui focuses its first widget on Tab even when none has focus, which
   would take Tab, and the keys after it, from a game showing an interface. `GuiCanvas` renders a
   `Canvas` into a texture egui shows.
-- `src/audio.rs`: `Audio`, `Sound` and `Voice`. kira's state catches up only when its mixer
+- `src/audio.rs`: `Audio`, `Sound`, `Voice` and `Stream`. kira's state catches up only when its mixer
   renders, so `Audio` keeps what the game asked of each voice (`Playing`), and a voice is over as
   soon as it's stopped. A `Sound` is a file's, or made of samples a game works out
   (`Sound::from_samples`, Luau's `audio.make`, which takes a `buffer` of 32-bit floats),
   checked to be numbers, since one NaN would fill the mix. Headless, and without a sound device,
   audio plays to a silent mixer advanced by game time, so tests can check what's playing.
+  - A `Stream` (`audio/stream.rs`, Luau's `audio.play_stream`) plays what the game pushes to it: a
+    chain of chunks the audio thread walks, which the game's side holds until it has moved on, so
+    nothing is allocated, freed or waited for there. How much has played is an atomic, so
+    `queued()` is as of now. At the mixer's own rate its samples come out to the bit.
+  - `audio/fader.rs` is the volume, fades and pausing of what the engine renders itself: streams
+    and live songs.
 - `src/music/`: songs (`*.song.luau`), whose module docs are the format's reference.
   - `SongFile` (`file.rs`) is the plain data the editor edits, read through `scene::file`'s
     helpers and written canonically by `scene::writer`'s `Writer`, with a format version of its
@@ -412,9 +418,9 @@ references in their own right.
 - `Textures` caches images, fonts and models by path, so each is read once, and the `scene`
   table its files and the scene built of each, until `graphics.unload` forgets them all: what
   scripts still hold stays, and the rest is freed.
-- `ui.menu`, `audio.play` and `audio.play_song` hand out userdata holding the `Lent`, so they're
-  documented with their tables. A performance's `on`, `off` and `wait_for` are Luau
-  (`SONG_LISTENERS`, in `runtime/audio.rs`) over its `events`. A game's `gui(ui)` gets egui's
+- `ui.menu`, `audio.play`, `audio.play_song` and `audio.play_stream` hand out userdata holding the
+  `Lent`, so they're documented with their tables. A performance's `on`, `off` and `wait_for`
+  are Luau (`SONG_LISTENERS`, in `runtime/audio.rs`) over its `events`. A game's `gui(ui)` gets egui's
   `Ui` borrowed through `Lua::scope`, so a `Ui` kept past its call fails rather than dangle, and
   `ui:canvas` lends its function a `Paint` the same way. `Ui`'s methods are functions that borrow
   the `Ui` they're called on, not mlua mutable methods, which refuse to run inside themselves, so
@@ -566,7 +572,8 @@ game's tests check: after editing one, write it again with `SceneFile::write`.
   2D physics seen from above, a rigged character, a 2.5D cellar whose candles smoke in 3D, a 3D
   course with physics and a figure the game poses by its clips, mixed, masked and bent, over a
   hidden node the world walks, a level seen from the side with 2D bodies (both with their run's hash
-  pinned), a night of particles and blend modes with fireworks, and a type specimen of the
+  pinned), a night of particles and blend modes with fireworks, whose fire's crackling is a stream
+  worked out as it burns, and a type specimen of the
   engine's fonts.
 - `bandstand/`: a rhythm game played to a song played live: layers faded in as the player keeps
   time, the chorus at the next bar after a long streak, quicker each verse, the lights flashing

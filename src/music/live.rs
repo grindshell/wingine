@@ -32,7 +32,13 @@ use kira::{
 };
 
 use super::{At, Sequencer, Song, SongData, SongEvent};
-use crate::{Error, Result, audio::setting_problem};
+use crate::{
+    Error, Result,
+    audio::{
+        fader::{Fade, Fader},
+        setting_problem,
+    },
+};
 
 /// How many changes may wait for the audio thread.
 const COMMANDS: usize = 256;
@@ -42,9 +48,6 @@ const EVENTS: usize = 4096;
 
 /// Frames rendered at a time, within what the mixer asks for.
 const CHUNK: usize = 256;
-
-/// The least time stopping, pausing or resuming a song takes, in seconds, so it never clicks.
-const MIN_FADE: f32 = 0.005;
 
 /// A song playing, as [`Audio::play_song`](crate::audio::Audio::play_song) started it. Copying it
 /// is free. Once the song is stopped, or the update after it ends, it refers to nothing, and
@@ -115,13 +118,7 @@ enum Command {
         track: usize,
         listen: bool,
     },
-    Volume {
-        volume: f32,
-        fade: f32,
-    },
-    Pause(f32),
-    Resume(f32),
-    Stop(f32),
+    Fade(Fade),
 }
 
 /// What the audio thread keeps for the game to read whenever it next looks, rather than queue:
@@ -229,20 +226,13 @@ impl PlayingSong {
             tempo: data.tempo,
         };
         let shared = Arc::new(Shared::at(position));
-        let volume = settings.volume.max(0.0);
-        let mut gain = Gain::at(0.0);
-        gain.to(volume, settings.fade_in);
         let live = LiveSong(Box::new(SongSound {
             start: Some((Arc::clone(data), section, settings.beat)),
             sequencer: None,
             commands: received,
             heard: hearer,
             shared: Arc::clone(&shared),
-            gain,
-            volume,
-            then: Then::Play,
-            paused: false,
-            stopped: false,
+            fader: Fader::new(settings.volume.max(0.0), settings.fade_in),
             scratch: [[0.0; 2]; CHUNK],
         }));
         let playing = Self {
@@ -347,17 +337,17 @@ impl PlayingSong {
             log::warn!("couldn't change a song's volume: {problem}");
             return;
         }
-        self.send(Command::Volume {
+        self.send(Command::Fade(Fade::Volume {
             volume,
             fade: fade.max(0.0),
-        });
+        }));
     }
 
     /// Pauses it, fading it out over `fade` seconds, until it's resumed.
     pub fn pause(&mut self, fade: f32) {
         if !self.paused {
             self.paused = true;
-            self.send(Command::Pause(fade));
+            self.send(Command::Fade(Fade::Pause(fade)));
         }
     }
 
@@ -365,7 +355,7 @@ impl PlayingSong {
     pub fn resume(&mut self, fade: f32) {
         if self.paused {
             self.paused = false;
-            self.send(Command::Resume(fade));
+            self.send(Command::Fade(Fade::Resume(fade)));
         }
     }
 
@@ -373,7 +363,7 @@ impl PlayingSong {
     pub fn stop(&mut self, fade: f32) {
         if !self.stopped {
             self.stopped = true;
-            self.send(Command::Stop(fade));
+            self.send(Command::Fade(Fade::Stop(fade)));
         }
     }
 
@@ -443,58 +433,6 @@ impl SoundData for LiveSong {
     }
 }
 
-/// What happens once a song's volume has faded to where it's going.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Then {
-    Play,
-    Pause,
-    Stop,
-}
-
-/// A volume fading toward where it's going.
-#[derive(Clone, Copy, Debug)]
-struct Gain {
-    volume: f32,
-    target: f32,
-    /// How far it moves a second.
-    speed: f32,
-}
-
-impl Gain {
-    fn at(volume: f32) -> Self {
-        Self {
-            volume,
-            target: volume,
-            speed: 0.0,
-        }
-    }
-
-    /// Fades to `target` over `fade` seconds.
-    fn to(&mut self, target: f32, fade: f32) {
-        self.target = target;
-        self.speed = if fade > 0.0 {
-            (target - self.volume).abs() / fade
-        } else {
-            f32::INFINITY
-        };
-    }
-
-    /// Its volume after `dt` more seconds.
-    fn next(&mut self, dt: f32) -> f32 {
-        let step = self.speed * dt;
-        self.volume = if (self.target - self.volume).abs() <= step {
-            self.target
-        } else {
-            self.volume + step.copysign(self.target - self.volume)
-        };
-        self.volume
-    }
-
-    fn arrived(&self) -> bool {
-        self.volume == self.target
-    }
-}
-
 /// A song on the audio thread.
 struct SongSound {
     /// The song, and the section and beat it starts at, until it starts.
@@ -503,12 +441,7 @@ struct SongSound {
     commands: Receiver<Command>,
     heard: SyncSender<SongEvent>,
     shared: Arc<Shared>,
-    gain: Gain,
-    /// The volume it plays at, unless it's fading out.
-    volume: f32,
-    then: Then,
-    paused: bool,
-    stopped: bool,
+    fader: Fader,
     scratch: [[f32; 2]; CHUNK],
 }
 
@@ -526,34 +459,7 @@ impl SongSound {
                 fade,
             } => sequencer.set_track_volume(track, volume, fade),
             Command::Listen { track, listen } => sequencer.listen(track, listen),
-            Command::Volume { volume, fade } => {
-                self.volume = volume;
-                if self.then == Then::Play && !self.paused {
-                    self.gain.to(volume, fade);
-                }
-            }
-            Command::Pause(fade) => {
-                if self.then == Then::Play {
-                    self.then = Then::Pause;
-                    self.gain.to(0.0, fade.max(MIN_FADE));
-                }
-            }
-            Command::Resume(fade) => {
-                if self.then != Then::Stop {
-                    self.paused = false;
-                    self.then = Then::Play;
-                    self.gain.to(self.volume, fade.max(MIN_FADE));
-                }
-            }
-            Command::Stop(fade) => {
-                self.then = Then::Stop;
-                self.gain.to(0.0, fade.max(MIN_FADE));
-                // Paused, it renders nothing, so no fade would ever arrive to stop it, and the
-                // mixer would keep it, and its place among the track's sounds, for good.
-                if self.paused {
-                    self.stopped = true;
-                }
-            }
+            Command::Fade(fade) => self.fader.start(fade),
         }
     }
 }
@@ -561,7 +467,7 @@ impl SongSound {
 impl Sound for SongSound {
     fn process(&mut self, out: &mut [Frame], dt: f64, _info: &Info) {
         out.fill(Frame::ZERO);
-        if self.stopped {
+        if self.fader.is_stopped() {
             return;
         }
         if let Some((song, section, beat)) = self.start.take() {
@@ -573,7 +479,7 @@ impl Sound for SongSound {
         }
         let dt = dt as f32;
         for chunk in out.chunks_mut(CHUNK) {
-            if self.paused || self.stopped {
+            if self.fader.is_silent() {
                 break;
             }
             let Some(sequencer) = &mut self.sequencer else {
@@ -593,18 +499,12 @@ impl Sound for SongSound {
                 }
             });
             for (frame, [left, right]) in chunk.iter_mut().zip(scratch.iter()) {
-                let volume = self.gain.next(dt);
+                let volume = self.fader.next(dt);
                 *frame = Frame::new(left * volume, right * volume);
             }
-            if self.gain.arrived() {
-                match self.then {
-                    Then::Play => {}
-                    Then::Pause => self.paused = true,
-                    Then::Stop => self.stopped = true,
-                }
-            }
+            self.fader.settle();
             if sequencer.is_finished() {
-                self.stopped = true;
+                self.fader.end();
             }
         }
         if let Some(sequencer) = &self.sequencer {
@@ -618,7 +518,7 @@ impl Sound for SongSound {
     }
 
     fn finished(&self) -> bool {
-        self.stopped
+        self.fader.is_stopped()
     }
 }
 
@@ -678,7 +578,7 @@ mod tests {
         render(&mut sound, 4800, 48_000);
         playing.pause(0.01);
         render(&mut sound, 1000, 48_000);
-        assert!(sound.paused);
+        assert!(sound.fader.is_paused());
         let paused = sound.sequencer.as_ref().unwrap().frame();
         assert!(render(&mut sound, 4800, 48_000).iter().all(|&s| s == 0.0));
         assert_eq!(
@@ -702,7 +602,7 @@ mod tests {
         render(&mut sound, 4800, 48_000);
         playing.pause(0.01);
         render(&mut sound, 1000, 48_000);
-        assert!(sound.paused);
+        assert!(sound.fader.is_paused());
         playing.stop(0.5);
         render(&mut sound, 128, 48_000);
         assert!(
@@ -716,7 +616,7 @@ mod tests {
         render(&mut sound, 4800, 48_000);
         playing.pause(1.0);
         render(&mut sound, 1000, 48_000);
-        assert!(!sound.paused);
+        assert!(!sound.fader.is_paused());
         playing.stop(0.01);
         render(&mut sound, 1000, 48_000);
         assert!(sound.finished());
@@ -731,7 +631,7 @@ mod tests {
         // More buffers than events may wait, with nothing happening: where it is fills no queue.
         playing.pause(0.0);
         render(&mut sound, 128 * (EVENTS + 100), 48_000);
-        assert!(sound.paused);
+        assert!(sound.fader.is_paused());
         playing.resume(0.0);
         render(&mut sound, frames + 1024, 48_000);
         assert!(sound.finished());

@@ -29,6 +29,20 @@ test("space puts the fire out and lights it again", function()
     assert(bonfire.flames:particle_count() > 10, "burning again")
 end)
 
+test("the fire crackles without a gap, and falls quiet once it's out", function()
+    local crackle = bonfire.crackle
+    sim.step()
+    assert(crackle.stream:queued() > 0.05, "a little ahead")
+    wg.wait(1)
+    -- The mixer takes a sixtieth of a second at a time, or so.
+    assert(crackle.stream:played() > 0.95, `{crackle.stream:played()} seconds played of 1`)
+    assert(crackle.level > 0.5, "burning")
+    sim.tap("Space")
+    wg.wait(3)
+    assert(crackle.level < 0.01, "out")
+    assert(crackle.stream:is_playing(), "until it's lit again")
+end)
+
 test("a click in the sky sends a firework up to burst there", function()
     sim.step()
     sim.click(100, 40)

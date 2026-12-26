@@ -1,8 +1,9 @@
 # `audio`
 
-Sound effects, music and songs. Files can be WAV or OGG Vorbis, and a sound effect can be
+Sound effects, music, songs and streams. Files can be WAV or OGG Vorbis, and a sound effect can be
 [made of samples](#audiomake) instead. [Songs](#songs) are written in song files of the engine's
 own instruments, as [Songs](../music.md) describes, and play live, changing as the game asks.
+[Streams](#streams) are sound the game works out as it plays.
 
 Sound effects are loaded into memory once, start at once, and can overlap, even with themselves.
 Each plays once, or loops, as a [voice](#voice), by which the game changes, pauses or stops it as
@@ -12,8 +13,8 @@ volume.
 
 Volumes are linear: 1 plays a sound as recorded, 0.5 at half its amplitude, and 0 is silent.
 
-Everything in `audio`, and voices' and performances' methods, work while the game loads, in
-`update` and its tasks, and in `gui`, apart from `audio.load`, `audio.make` and
+Everything in `audio`, and voices', performances' and streams' methods, work while the game loads,
+in `update` and its tasks, and in `gui`, apart from `audio.load`, `audio.make` and
 `audio.load_song`, which work any time: see [when functions work](README.md#when-functions-work). Without a sound device, and when a game runs
 without a window, audio is silent, but sounds still start, play and finish on time.
 
@@ -71,6 +72,8 @@ loaded, and plays at any `speed`, so one made sound can be many pitches.
 Samples past -1 and 1 clip as they're heard. It's an error if the buffer is empty, or isn't whole
 samples for each channel; if a sample isn't a number; if `rate` isn't a whole number from 1 to
 192,000; or if `channels` isn't 1 or 2.
+
+A sound that changes with the game as it plays, or never ends, is a [stream](#streams) instead.
 
 ### `audio.play`
 
@@ -551,6 +554,158 @@ performance:song(): Song
 
 Returns the song playing.
 
+## Streams
+
+A stream is sound the game works out as it plays: music arranged as a fight goes, a voice speaking
+the line on screen, an engine's note. The game pushes samples to it a piece at a time, each piece
+following the last with no gap, and the stream plays them, or silence whenever it has none.
+
+```lua
+local wg = require("@wingine")
+
+local RATE = 22050
+-- Seconds kept queued: longer than a slow frame takes, but no longer, since it's also how late the
+-- sound follows the game.
+local AHEAD = 0.1
+
+local engine = wg.audio.play_stream(RATE, { volume = 0.3 })
+local samples = buffer.create(math.ceil(AHEAD * RATE) * 4)
+local phase = 0
+
+function update(dt: number)
+    -- A note that rises with the car's speed.
+    local step = (60 + car.speed * 2) / RATE
+    local count = math.max(math.ceil((AHEAD - engine:queued()) * RATE), 0)
+    for i = 0, count - 1 do
+        phase = (phase + step) % 1
+        buffer.writef32(samples, i * 4, phase * 2 - 1)
+    end
+    engine:push(samples, count)
+end
+```
+
+Working out samples in Luau takes time from the frame: a millisecond or so for each second of a
+simple sound, and many times that for a mix of voices, in a script that's `--!native`. At 60
+frames a second, each frame works out a sixtieth of a second of sound.
+
+A stream plays until the game [stops](#streamset_volume-streampause-streamresume-and-streamstop) or
+[finishes](#streamfinish) it, alongside music, songs and other streams.
+[`audio.stop_streams`](#audiostop_streams) and [`audio.streams_playing`](#audiostreams_playing) are
+for streams alone, as `audio.stop_sounds` and `audio.pause_sounds` leave them be.
+
+### `audio.play_stream`
+
+```lua
+wg.audio.play_stream(rate: number, settings: StreamSettings?): Stream
+```
+
+Starts a stream of `rate` samples a second for each of its channels, and returns it. It's silent
+until the game pushes samples to it. Any rate plays at its own pitch, whatever the device's: a lower
+one costs less to work out, but has no sound above half of it, so 22,050 keeps what's under 11 kHz.
+`settings` is a table with any of these:
+
+| Setting | What it does | Default |
+|---|---|---|
+| `channels` | Samples for each moment: 1, heard from both speakers alike, or 2, one for the left then one for the right. | 1 |
+| `volume` | Linear volume: 1 is as pushed. | 1 |
+| `fade_in` | Seconds the stream fades in over, from silence. | 0: at once |
+| `music` | Whether it's music, so `audio.set_music_volume` sets its volume, rather than `audio.set_sound_volume`. | `false` |
+
+It's an error if `rate` isn't a whole number from 1 to 192,000, if `channels` isn't 1 or 2, if the
+volume or fade isn't a number, or if too many sounds are playing at once to start another.
+
+### `audio.streams_playing`
+
+```lua
+wg.audio.streams_playing(): number
+```
+
+Returns how many streams are playing: paused ones too, and those with nothing to play yet.
+
+### `audio.stop_streams`
+
+```lua
+wg.audio.stop_streams(fade: number?)
+```
+
+Stops every stream, fading them out over `fade` seconds (by default, 0: at once).
+
+### `Stream`
+
+A stream playing, from [`audio.play_stream`](#audioplay_stream). Once it's over, changing it does
+nothing. Keep it for as long as it plays: a stream nothing holds any more finishes, or stops if it's
+paused.
+
+#### `stream:push`
+
+```lua
+stream:push(samples: buffer, count: number?)
+```
+
+Queues samples to play after all those pushed before. `samples` is a `buffer` of 32-bit floats from
+-1 to 1, as [`audio.make`](#audiomake) takes them, and `count` is how many of them to push for each
+channel, from the buffer's start: by default, all of them. They're copied, so one buffer, made as
+long as the longest push, can be filled again each time.
+
+There's no limit to how much is queued, so a game that has a whole line or tune to play can push it
+at once. Samples past -1 and 1 clip as they're heard. It's an error if a sample isn't a number, if
+the buffer has fewer than `count` samples for each channel, or, without `count`, if it isn't whole
+samples for each. Pushing to a stream that's over or finished does nothing.
+
+#### `stream:queued`
+
+```lua
+stream:queued(): number
+```
+
+Returns how many seconds of what was pushed are still to play: 0 once the stream is over. A game
+keeps this a little above the longest it goes between pushes, since the stream is silent once it
+runs out, and carries on when it's pushed more.
+
+It's as of now, since the mixer takes samples on a thread of its own as the game runs: a few
+milliseconds at a time, and a little before they're heard. Without a sound device, and when a game
+runs without a window, it moves with the game's time instead, so it's the same every run.
+
+#### `stream:played`
+
+```lua
+stream:played(): number
+```
+
+Returns how many seconds of what was pushed have played, leaving out any silence for want of
+samples: how far into its sound the stream is, for showing a line as it's spoken, say.
+
+#### `stream:finish`
+
+```lua
+stream:finish()
+```
+
+Says nothing more will be pushed, so the stream is over once it has played what was.
+
+#### `stream:set_volume`, `stream:pause`, `stream:resume` and `stream:stop`
+
+```lua
+stream:set_volume(volume: number, fade: number?)
+stream:pause(fade: number?)
+stream:resume(fade: number?)
+stream:stop(fade: number?)
+```
+
+As a [voice's](#voice): each over `fade` seconds. A paused stream keeps what's queued, and takes
+more, until it's resumed. A stopped one is over at once, as far as the game can tell, however much
+was queued.
+
+#### `stream:is_playing` and `stream:is_paused`
+
+```lua
+stream:is_playing(): boolean
+stream:is_paused(): boolean
+```
+
+Whether the stream isn't over: neither stopped, nor finished and through what was pushed. A paused
+stream is still playing, and so is one with nothing to play yet. And whether it's paused.
+
 ## Volume
 
 ### `audio.set_volume`
@@ -559,7 +714,7 @@ Returns the song playing.
 wg.audio.set_volume(volume: number)
 ```
 
-Sets the volume of everything: sound effects and music.
+Sets the volume of everything: sound effects, music, songs and streams.
 
 ### `audio.set_sound_volume`
 
@@ -567,7 +722,8 @@ Sets the volume of everything: sound effects and music.
 wg.audio.set_sound_volume(volume: number)
 ```
 
-Sets the volume of sound effects, apart from music, such as from an options menu.
+Sets the volume of sound effects, and of streams that aren't music, apart from music, such as from
+an options menu.
 
 ### `audio.set_music_volume`
 
@@ -575,7 +731,7 @@ Sets the volume of sound effects, apart from music, such as from an options menu
 wg.audio.set_music_volume(volume: number)
 ```
 
-Sets the volume of music, apart from sound effects.
+Sets the volume of music, songs and streams that are music, apart from sound effects.
 
 A volume that isn't a number, such as `math.huge`, is an error for each of the three.
 

@@ -71,7 +71,7 @@ VM, reading every script, scene, image, sound and model again. The editor's Play
 way too, so saving a scene in the editor shows it in the game playing. The engine looks at the
 folder's files four times a second, but not at hidden ones, whose names start with `.`.
 
-A reload starts the game afresh: sound effects and music stop, volumes go back to 1, actions are
+A reload starts the game afresh: sound effects, music and streams stop, volumes go back to 1, actions are
 unbound, its interface's [fonts](api/gui.md#scale-and-appearance) go back to egui's, and tasks
 end. Saves stay, since they're files outside the game's folder. `conf.luau` is
 read again for its [`libraries`](project-structure.md#libraries), but the window's settings, its
