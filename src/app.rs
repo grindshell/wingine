@@ -1010,6 +1010,26 @@ fn best_video_mode(
         .map(|(index, _)| index)
 }
 
+/// Puts the text egui copied or cut on the system's clipboard, which on the web egui-winit keeps to
+/// itself. A browser lets a page do so for a moment after a key or a click.
+#[cfg(all(target_arch = "wasm32", feature = "egui"))]
+fn copy_to_page(output: &egui::PlatformOutput) {
+    for command in &output.commands {
+        let egui::OutputCommand::CopyText(text) = command else {
+            continue;
+        };
+        let Some(window) = web_sys::window() else {
+            return;
+        };
+        let written = window.navigator().clipboard().write_text(text);
+        wasm_bindgen_futures::spawn_local(async move {
+            if let Err(err) = wasm_bindgen_futures::JsFuture::from(written).await {
+                log::warn!("the browser didn't take the text copied: {err:?}");
+            }
+        });
+    }
+}
+
 impl<G: Game> State<G> {
     /// Builds the game in `window`, which [`create_window`] opened with `surface`, once `gpu` has
     /// been found for it.
@@ -1351,6 +1371,8 @@ impl<G: Game> State<G> {
         {
             let mut platform_output = std::mem::take(&mut self.ctx.gui.platform_output);
             self.take_input_method(&mut platform_output, output);
+            #[cfg(target_arch = "wasm32")]
+            copy_to_page(&platform_output);
             self.gui_window
                 .handle_platform_output(&self.window, platform_output);
         }

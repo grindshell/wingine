@@ -123,6 +123,9 @@ version.
 - kira can't stream there, so music is decoded into memory when it starts, as a sound effect is.
 - Native library files can't be loaded: games have only libraries linked into the program with
   `runtime::link_library`.
+- Text copied or cut in the game's interface goes on the system's clipboard. Pasting is the
+  page's to bring in, since a browser gives a page the clipboard only in its own paste event,
+  which the canvas keeps from happening.
 - Browsers start audio only after the player has interacted with the page, so a page starts the
   game from a click, or sounds stay silent.
 - The browser doesn't act on keys pressed while the game's canvas has focus, so Ctrl and plus
